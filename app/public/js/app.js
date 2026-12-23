@@ -132,6 +132,17 @@
       $('join-submit-btn').disabled = true;
     }
 
+    const hashKey = E2EE.readKeyFromHash();
+    if (hashKey) {
+      $('join-e2ee-key').value = hashKey;
+    }
+    window.addEventListener('hashchange', () => {
+      const nextKey = E2EE.readKeyFromHash();
+      if (nextKey && !state.room) {
+        $('join-e2ee-key').value = nextKey;
+      }
+    });
+
     try {
       const res = await fetch('/api/config', { cache: 'no-store' });
       if (res.ok) {
@@ -148,11 +159,6 @@
     const roomInput = $('join-room');
     roomInput.value = (state.config.allowCustomRooms && urlRoom) ? urlRoom : state.config.defaultRoom;
     roomInput.readOnly = !state.config.allowCustomRooms;
-
-    const hashKey = E2EE.readKeyFromHash();
-    if (hashKey) {
-      $('join-e2ee-key').value = hashKey;
-    }
 
     const savedName = sessionStorage.getItem('webinar_display_name') || '';
     if (savedName) $('join-name').value = savedName;
@@ -604,18 +610,21 @@
       }
     });
 
-    room.on(LK.RoomEvent.EncryptionError, (err) => {
-      console.warn('E2EE EncryptionError:', err?.message || err);
+    room.on(LK.RoomEvent.EncryptionError, (err, participantIdentity) => {
+      console.warn('E2EE EncryptionError:', participantIdentity || '', err?.message || err);
       $('e2ee-alert-text').textContent =
         'E2EE decryption failed: a participant may be using a different key. Compare Safety Codes.';
       $('e2ee-alert-strip').classList.remove('hidden');
       const badge = $('e2ee-badge-btn');
       badge.classList.remove('secure');
       badge.classList.add('bad');
-      const msg = String(err?.message || '');
-      const match = msg.match(/for\s+([^\s:]+)/i);
-      if (match && match[1]) {
-        state.decryptionErrorPeers.add(match[1]);
+      const offenderId =
+        (typeof participantIdentity === 'string' && participantIdentity) ||
+        (String(err?.message || '').match(/\b([hu]-[0-9a-f]{10})\b/i) || [])[1] ||
+        (String(err?.message || '').match(/for\s+([^\s:]+)/i) || [])[1] ||
+        '';
+      if (offenderId) {
+        state.decryptionErrorPeers.add(offenderId);
         renderAllParticipants();
       }
     });
