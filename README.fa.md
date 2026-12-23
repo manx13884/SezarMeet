@@ -209,6 +209,7 @@ sudo chmod 644 coturn/certs/fullchain.pem coturn/certs/privkey.pem
 <div dir="ltr">
 
 ```bash
+# Commands
 # اگر LiveKit فعال است:
 sudo ufw allow 18881/tcp comment "webinar-livekit-tcp"
 sudo ufw allow 18882/udp comment "webinar-livekit-udp"
@@ -314,6 +315,7 @@ sudo ss -tulnp | grep -E ':(18440|18880|18881|18882|18900|18901)\b'
 <div dir="ltr">
 
 ```bash
+# Commands
 # نمایش یا تغییر کد تأیید سرور (Pairing Code)
 docker exec -it webinar-lk-web node scripts/admin.js show-pairing-code
 docker exec -it webinar-lk-web node scripts/admin.js rotate-pairing-code
@@ -381,6 +383,7 @@ python3 tests/verify-e2ee.py
 <div dir="ltr">
 
 ```bash
+# Commands
 # آپدیت کانتینرها (بدون پاک‌شدن .env و کاربران)
 cd /opt/livekit-webinar
 git pull

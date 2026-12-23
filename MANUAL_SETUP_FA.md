@@ -36,6 +36,7 @@
 ## 🧭 معماری و نقشه پورت‌های ایزوله
 
 ```text
+SezarMeet Architecture
   کاربران (وب یا دسکتاپ Windows/Linux — حداکثر ۴ نفر)
           │
           ├── HTTPS / WSS (TCP 443) ──► Nginx فعلی سرور
@@ -70,6 +71,7 @@
 1. یک سرور **Ubuntu 22.04 / 24.04** یا **Debian 12** (حداقل ۲ هسته CPU و ۴ گیگابایت رم).
 2. یک ساب‌دامین اختصاصی (مثلاً `webinar.example.com`‏) که رکورد **DNS نوع A** آن به **IP عمومی سرور** اشاره کند:
    ```bash
+# Commands
    # بررسی در سرور یا سیستم خودتان:
    dig +short webinar.example.com
    ```
@@ -137,6 +139,7 @@ sudo systemctl enable --now docker
 فایل ZIP پروژه را به سرور منتقل و در مسیر `/opt/livekit-webinar` استخراج کنید:
 
 ```bash
+# Commands
 # روی سیستم خودتان (آپلود با scp):
 scp livekit-webinar.zip user@YOUR_SERVER_IP:/tmp/
 
@@ -185,6 +188,7 @@ nano /opt/livekit-webinar/.env
 محتوای زیر را جای‌گذاری کنید و مقادیر `CHANGE_ME` را تغییر دهید:
 
 ```env
+# SezarMeet environment configuration
 # دامنه اختصاصی وبینار
 APP_DOMAIN=webinar.example.com
 
@@ -299,6 +303,7 @@ sudo nano /etc/nginx/sites-available/livekit-webinar.conf
 محتوای زیر را جای‌گذاری و `webinar.example.com` را با دامنه واقعی خود عوض کنید:
 
 ```nginx
+# SezarMeet Nginx configuration
 # نام map یکتا است تا با هیچ map دیگری در کانفیگ‌های Synapse تداخل نکند
 map $http_upgrade $webinar_lk_connection_upgrade {
     default upgrade;
@@ -406,6 +411,7 @@ docker compose ps
 تست‌های سلامت سریع روی سرور:
 
 ```bash
+# Commands
 # ۱) سلامت وب‌اپ
 curl -sf http://127.0.0.1:18440/api/health && echo ""
 
@@ -537,6 +543,7 @@ rtc:
 در فایل `.env` می‌توانید رفتار سرور را دقیق کنترل کنید:
 
 ```env
+# SezarMeet environment configuration
 # نام نمایشی سرور در کلاینت
 SERVER_NAME=SezarMeet
 
@@ -571,6 +578,7 @@ TURN_TLS_SECRET=
 **مدیریت کاربران، کد تأیید سرور و لینک‌های دعوت با CLI:**
 
 ```bash
+# Commands
 # نمایش یا چرخاندن کد تأیید سرور (Pairing Code)
 docker exec -it webinar-lk-web node scripts/admin.js show-pairing-code
 docker exec -it webinar-lk-web node scripts/admin.js rotate-pairing-code
@@ -614,6 +622,7 @@ sudo ufw allow 18910:18940/udp comment "webinar-turn-relay"
 **خاموش / روشن کردن مستقل هر موتور (صرفه‌جویی در RAM و پورت):**
 در فایل `.env`‏:
 ```env
+# SezarMeet environment configuration
 # هر دو فعال (پیش‌فرض):
 COMPOSE_PROFILES=livekit,turn
 LIVEKIT_ENABLED=true
