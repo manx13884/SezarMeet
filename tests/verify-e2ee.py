@@ -168,6 +168,10 @@ def join_peer(page, base_url: str, name: str, room: str, password: str, e2ee_key
     page.goto(url, wait_until="domcontentloaded")
     page.wait_for_selector("#e2ee-support-chip.ok", timeout=10000)
 
+    if page.is_visible("#tab-guest"):
+        page.click("#tab-guest")
+    page.wait_for_selector("#join-form:not(.hidden)", timeout=5000)
+
     page.fill("#join-name", name)
     page.fill("#join-password", password)
     # Key should already be populated from #k= hash fragment
@@ -269,6 +273,9 @@ keys:
             "HOST_PASSWORD": host_pw,
             "GUEST_PASSWORD": guest_pw,
             "MAX_PARTICIPANTS": "4",
+            "DATA_DIR": str(tmp_dir / "data"),
+            "AUTH_MODE": "both",
+            "WEB_CLIENT_ENABLED": "true",
         })
         web_proc = subprocess.Popen(
             ["node", "app/server.js"],

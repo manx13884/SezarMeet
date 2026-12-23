@@ -21,14 +21,33 @@ const SHARED_DIR = path.join(__dirname, 'shared');
 const RENDERER_DIR = path.join(__dirname, 'renderer');
 const BUILD_DIR = path.join(__dirname, '..', 'build');
 
-const ALLOWED_API_PATHS = new Set([
+const ALLOWED_EXACT_API_PATHS = new Set([
   '/api/health',
   '/api/config',
   '/api/token',
+  '/api/auth/pair',
+  '/api/auth/login',
+  '/api/auth/me',
+  '/api/auth/change-password',
+  '/api/auth/logout',
   '/api/host/lock',
   '/api/host/mute',
+  '/api/host/mute-all',
   '/api/host/kick',
+  '/api/invites',
+  '/api/invites/check',
+  '/api/messages/pubkey',
+  '/api/messages/peers',
+  '/api/messages/send',
+  '/api/messages/inbox',
+  '/api/admin/users',
+  '/api/admin/pairing/rotate',
 ]);
+
+const ALLOWED_PATTERN_API_PATHS = [
+  /^\/api\/invites\/[a-zA-Z0-9_-]{1,80}$/,
+  /^\/api\/admin\/users\/[a-zA-Z0-9_-]{1,80}$/,
+];
 
 const FORBIDDEN_E2EE_FIELDS = [
   'e2eeKey',
@@ -42,7 +61,11 @@ const FORBIDDEN_E2EE_FIELDS = [
   'passphrase',
   'secretKey',
   'secret_key',
+  'privateKey',
+  'private_key',
 ];
+
+const FORBIDDEN_PLAINTEXT_MSG_FIELDS = ['text', 'message', 'body', 'content', 'plaintext'];
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -72,11 +95,11 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
-let pendingDisplaySource = null; // { id, audio }
+let pendingDisplaySource = null; // { id, audio, audioOnly }
 let pendingDeepLink = null;
 let callState = { inRoom: false, micOn: true, camOn: true };
 
-// ==================== PREFERENCES (NO SECRETS EVER STORED) ====================
+// ==================== PREFERENCES (NO PASSWORDS OR E2EE KEYS EVER STORED) ====================
 function prefsPath() {
   return path.join(app.getPath('userData'), 'prefs.json');
 }
@@ -90,6 +113,12 @@ function loadPrefs() {
       displayName: typeof data.displayName === 'string' ? data.displayName.slice(0, 40) : '',
       lastRoom: typeof data.lastRoom === 'string' ? data.lastRoom.slice(0, 48) : 'team-room',
       minimizeToTray: Boolean(data.minimizeToTray),
+      transportOverride:
+        data.transportOverride === 'auto' || data.transportOverride === 'tcp' || data.transportOverride === 'tls'
+          ? data.transportOverride
+          : '',
+      deviceToken: typeof data.deviceToken === 'string' ? data.deviceToken.slice(0, 512) : '',
+      sessionToken: typeof data.sessionToken === 'string' ? data.sessionToken.slice(0, 512) : '',
     };
   } catch {
     return {
@@ -97,17 +126,36 @@ function loadPrefs() {
       displayName: '',
       lastRoom: 'team-room',
       minimizeToTray: false,
+      transportOverride: '',
+      deviceToken: '',
+      sessionToken: '',
     };
   }
 }
 
 function savePrefs(partial) {
   const current = loadPrefs();
+  const nextServerUrl =
+    typeof partial?.serverUrl === 'string' ? partial.serverUrl.trim().slice(0, 200) : current.serverUrl;
+  const serverChanged = Boolean(nextServerUrl !== current.serverUrl && partial && 'serverUrl' in partial);
   const next = {
-    serverUrl: typeof partial?.serverUrl === 'string' ? partial.serverUrl.trim().slice(0, 200) : current.serverUrl,
+    serverUrl: nextServerUrl,
     displayName: typeof partial?.displayName === 'string' ? partial.displayName.trim().slice(0, 40) : current.displayName,
     lastRoom: typeof partial?.lastRoom === 'string' ? partial.lastRoom.trim().toLowerCase().slice(0, 48) : current.lastRoom,
     minimizeToTray: typeof partial?.minimizeToTray === 'boolean' ? partial.minimizeToTray : current.minimizeToTray,
+    transportOverride:
+      partial && 'transportOverride' in partial
+        ? (partial.transportOverride === 'auto' || partial.transportOverride === 'tcp' || partial.transportOverride === 'tls'
+          ? partial.transportOverride
+          : '')
+        : current.transportOverride,
+    // Reset server-scoped tokens if the server URL changes
+    deviceToken: serverChanged
+      ? ''
+      : (typeof partial?.deviceToken === 'string' ? partial.deviceToken.slice(0, 512) : current.deviceToken),
+    sessionToken: serverChanged
+      ? ''
+      : (typeof partial?.sessionToken === 'string' ? partial.sessionToken.slice(0, 512) : current.sessionToken),
   };
   try {
     fs.mkdirSync(path.dirname(prefsPath()), { recursive: true });
@@ -133,6 +181,14 @@ function normalizeServerOrigin(rawUrl) {
   return parsed.origin;
 }
 
+function isAllowedApiPathname(pathname) {
+  if (typeof pathname !== 'string' || !pathname.startsWith('/api/') || pathname.includes('..')) {
+    return false;
+  }
+  if (ALLOWED_EXACT_API_PATHS.has(pathname)) return true;
+  return ALLOWED_PATTERN_API_PATHS.some((re) => re.test(pathname));
+}
+
 function extractDeepLink(argv) {
   return argv.find((a) => typeof a === 'string' && a.startsWith('secureroom://')) || null;
 }
@@ -146,6 +202,7 @@ function parseDeepLink(rawUrl) {
     return {
       serverUrl: u.searchParams.get('server') || '',
       room: u.searchParams.get('room') || '',
+      inviteToken: u.searchParams.get('invite') || '',
       key: hashParams.get('k') || '',
     };
   } catch {
@@ -163,7 +220,6 @@ function registerAppProtocol() {
     let relPath = decodeURIComponent(reqUrl.pathname || '/');
     if (relPath === '/' || relPath === '') relPath = '/index.html';
 
-    // Map /vendor/* and /shared/* to synced shared bundle; everything else to renderer/
     let baseDir = RENDERER_DIR;
     let subPath = relPath.replace(/^\/+/, '');
     if (subPath.startsWith('vendor/')) {
@@ -207,10 +263,7 @@ function getIconPath(name) {
 function updateTrayMenu() {
   if (!tray) return;
   const items = [
-    {
-      label: 'Open Secure Room',
-      click: () => showWindow(),
-    },
+    { label: 'Open Secure Room', click: () => showWindow() },
     { type: 'separator' },
     {
       label: callState.micOn ? 'Mute Microphone (Ctrl+Shift+M)' : 'Unmute Microphone (Ctrl+Shift+M)',
@@ -261,8 +314,8 @@ function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1180,
     height: 760,
-    minWidth: 820,
-    minHeight: 560,
+    minWidth: 840,
+    minHeight: 580,
     frame: false,
     backgroundColor: '#0c0f14',
     show: false,
@@ -279,7 +332,6 @@ function createMainWindow() {
     },
   });
 
-  // Block external popups and unexpected navigation
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (ev, targetUrl) => {
     if (!targetUrl.startsWith(APP_ORIGIN)) {
@@ -327,7 +379,7 @@ function configureSessionSecurity() {
     return allowedPermissions.has(permission);
   });
 
-  // Hook getDisplayMedia to our native desktopCapturer source picker
+  // Hook getDisplayMedia to our native desktopCapturer source picker (supports standalone system audio on Windows)
   ses.setDisplayMediaRequestHandler(async (_request, callback) => {
     try {
       const selected = pendingDisplaySource;
@@ -337,13 +389,18 @@ function configureSessionSecurity() {
         return;
       }
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-      const match = sources.find((s) => s.id === selected.id);
+      let match = null;
+      if (selected.id === 'primary-screen') {
+        match = sources.find((s) => s.id.startsWith('screen:')) || sources[0];
+      } else {
+        match = sources.find((s) => s.id === selected.id);
+      }
       if (!match) {
         callback({});
         return;
       }
       const result = { video: match };
-      if (selected.audio && process.platform === 'win32') {
+      if ((selected.audio || selected.audioOnly) && process.platform === 'win32') {
         result.audio = 'loopback';
       }
       callback(result);
@@ -373,6 +430,7 @@ function registerIpcHandlers() {
     platform: process.platform,
     electron: process.versions.electron,
     chrome: process.versions.chrome,
+    supportsLoopbackAudio: process.platform === 'win32',
   }));
 
   ipcMain.handle('prefs:get', () => loadPrefs());
@@ -416,6 +474,7 @@ function registerIpcHandlers() {
     pendingDisplaySource = {
       id: selection.id,
       audio: Boolean(selection.audio),
+      audioOnly: Boolean(selection.audioOnly),
     };
     return true;
   });
@@ -425,19 +484,30 @@ function registerIpcHandlers() {
     return true;
   });
 
-  // Zero-knowledge main-process API bridge (avoids needing CORS on the user's server)
+  // Zero-knowledge main-process API bridge (no CORS needed on the user's server)
   ipcMain.handle('api:request', async (_ev, payload) => {
     try {
       const origin = normalizeServerOrigin(payload?.serverUrl);
-      const apiPath = typeof payload?.path === 'string' ? payload.path : '';
-      if (!ALLOWED_API_PATHS.has(apiPath)) {
+      const rawPath = typeof payload?.path === 'string' ? payload.path : '';
+      let targetUrl;
+      try {
+        targetUrl = new URL(rawPath, origin);
+      } catch {
+        return { ok: false, status: 400, data: { error: 'Invalid API path.' } };
+      }
+      if (targetUrl.origin !== origin || !isAllowedApiPathname(targetUrl.pathname)) {
         return { ok: false, status: 400, data: { error: 'Endpoint not allowed.' } };
       }
 
-      const method = payload?.method === 'POST' ? 'POST' : 'GET';
+      const allowedMethods = ['GET', 'POST', 'DELETE'];
+      const method = allowedMethods.includes(payload?.method) ? payload.method : 'GET';
       const headers = { Accept: 'application/json' };
       if (typeof payload?.authorization === 'string' && payload.authorization.startsWith('Bearer ')) {
-        headers.Authorization = payload.authorization;
+        const cleanAuth = payload.authorization.replace(/[\r\n]/g, '').slice(0, 600);
+        headers.Authorization = cleanAuth;
+      }
+      if (typeof payload?.deviceToken === 'string' && payload.deviceToken.trim()) {
+        headers['X-Device-Token'] = payload.deviceToken.replace(/[\r\n]/g, '').trim().slice(0, 512);
       }
 
       let bodyStr;
@@ -451,6 +521,17 @@ function registerIpcHandlers() {
             };
           }
         }
+        if (targetUrl.pathname === '/api/messages/send') {
+          for (const field of FORBIDDEN_PLAINTEXT_MSG_FIELDS) {
+            if (Object.prototype.hasOwnProperty.call(payload.body, field)) {
+              return {
+                ok: false,
+                status: 400,
+                data: { error: 'Plaintext messages are forbidden. Encrypt client-side first.' },
+              };
+            }
+          }
+        }
         headers['Content-Type'] = 'application/json';
         bodyStr = JSON.stringify(payload.body);
       }
@@ -459,7 +540,7 @@ function registerIpcHandlers() {
       const timeout = setTimeout(() => controller.abort(), 12_000);
       let res;
       try {
-        res = await fetch(`${origin}${apiPath}`, {
+        res = await fetch(targetUrl.toString(), {
           method,
           headers,
           body: bodyStr,

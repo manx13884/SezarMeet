@@ -10,6 +10,8 @@ LIVEKIT_PORT="${LIVEKIT_PORT:-18880}"
 LIVEKIT_TCP_PORT="${LIVEKIT_TCP_PORT:-18881}"
 LIVEKIT_UDP_PORT="${LIVEKIT_UDP_PORT:-18882}"
 MAX_PARTICIPANTS="${MAX_PARTICIPANTS:-4}"
+WEB_CLIENT_ENABLED="${WEB_CLIENT_ENABLED:-true}"
+AUTH_MODE="${AUTH_MODE:-both}"
 
 usage() {
   cat <<EOF
@@ -23,6 +25,8 @@ Options:
   --lk-tcp <port>         LiveKit ICE/TCP fallback port (default: 18881)
   --lk-udp <port>         LiveKit ICE/UDP mux port (default: 18882)
   --max-users <n>         Max concurrent participants (default: 4)
+  --auth-mode <mode>      Access mode: both | registered | guest (default: both)
+  --web-client <bool>     Enable browser web client: true | false (default: true)
   --force                 Overwrite existing .env and livekit/livekit.yaml
   -h, --help              Show this help
 EOF
@@ -37,6 +41,8 @@ while [[ $# -gt 0 ]]; do
     --lk-tcp) LIVEKIT_TCP_PORT="${2:-}"; shift 2 ;;
     --lk-udp) LIVEKIT_UDP_PORT="${2:-}"; shift 2 ;;
     --max-users) MAX_PARTICIPANTS="${2:-}"; shift 2 ;;
+    --auth-mode) AUTH_MODE="${2:-}"; shift 2 ;;
+    --web-client) WEB_CLIENT_ENABLED="${2:-}"; shift 2 ;;
     --force) FORCE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
@@ -128,6 +134,8 @@ fi
 umask 077
 cat > "$ROOT_DIR/.env" <<EOF
 APP_DOMAIN=${DOMAIN}
+SERVER_NAME=Secure Room
+WEB_CLIENT_ENABLED=${WEB_CLIENT_ENABLED}
 APP_PORT=${APP_PORT}
 LIVEKIT_PORT=${LIVEKIT_PORT}
 LIVEKIT_TCP_PORT=${LIVEKIT_TCP_PORT}
@@ -136,8 +144,18 @@ LIVEKIT_NODE_IP=${NODE_IP}
 LIVEKIT_PUBLIC_URL=wss://${DOMAIN}
 LIVEKIT_API_KEY=${LIVEKIT_API_KEY}
 LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET}
+AUTH_MODE=${AUTH_MODE}
+REQUIRE_PAIRING_CODE=true
+SERVER_PAIRING_CODE=
+ADMIN_USERNAME=
+ADMIN_PASSWORD=
 HOST_PASSWORD=${HOST_PASSWORD}
 GUEST_PASSWORD=${GUEST_PASSWORD}
+DEFAULT_TRANSPORT_MODE=auto
+FORCE_TRANSPORT_MODE=false
+TURN_TLS_HOST=
+TURN_TLS_PORT=443
+TURN_TLS_SECRET=
 MAX_PARTICIPANTS=${MAX_PARTICIPANTS}
 DEFAULT_ROOM=team-room
 ALLOW_CUSTOM_ROOMS=true

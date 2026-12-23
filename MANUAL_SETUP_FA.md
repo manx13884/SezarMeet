@@ -440,12 +440,14 @@ docker compose logs --tail=50
 5. این لینک را به همراه **`GUEST_PASSWORD`** از یک کانال امن برای حداکثر ۳ هم‌تیمی بفرستید.
 
 ### 🖥️ نسخه دسکتاپ (Windows & Linux)
-- **Windows (نصاب):** `SecureRoom-1.0.0-x64-Setup.exe`
-- **Windows (پرتابل تک‌فایل):** `SecureRoom-1.0.0-x64-Portable.exe`
-- **Linux (پرتابل):** `chmod +x SecureRoom-1.0.0-x86_64.AppImage && ./SecureRoom-1.0.0-x86_64.AppImage`
-- **Linux (Debian / Ubuntu):** `sudo apt install ./SecureRoom-1.0.0-amd64.deb`
+- **Windows (نصاب):** `SecureRoom-2.0.0-x64-Setup.exe`
+- **Windows (پرتابل تک‌فایل):** `SecureRoom-2.0.0-x64-Portable.exe`
+- **Linux (پرتابل):** `chmod +x SecureRoom-2.0.0-x64.AppImage && ./SecureRoom-2.0.0-x64.AppImage`
+- **Linux (Debian / Ubuntu):** `sudo apt install ./SecureRoom-2.0.0-x64.deb`
 
-در اپلیکیشن دسکتاپ، فقط کافیست دکمه **`Paste Invite`** را بزنید تا **Server URL**، **Room ID** و **E2EE Key** خودکار پر شوند! (کلید و رمز عبور هرگز روی دیسک ذخیره نمی‌شوند.)
+> فایل‌های آماده نصب از بخش [GitHub Releases](https://github.com/manx13884/livekit-webinar-e2ee/releases) قابل دانلود هستند.
+
+در نسخه دسکتاپ v2.0، آدرس سرور را **فقط یک بار** وارد می‌کنید (و هر زمان خواستید از بخش **Settings** تغییر می‌دهید). در حالت کاربری ثبت‌شده (`AUTH_MODE=registered` یا `both`) پس از واردکردن **کد تأیید سرور (Pairing Code)** و نام کاربری/رمز عبور متصل می‌شوید و کلیدهای E2EE به‌صورت خودکار ساخته می‌شوند.
 
 | میانبر سراسری | عملکرد |
 | :--- | :--- |
@@ -527,6 +529,61 @@ rtc:
 
 ### ۳. کاهش مصرف رم با استفاده از LiveKit فعلی Element
 اگر زمانی خواستید حتی ۱۳–۱۰۰ مگابایت رم کانتینر `webinar-lk-sfu` هم آزاد شود، می‌توانید فقط سرویس `web` را اجرا کنید (`docker compose up -d web`) و در `.env` مقادیر `LIVEKIT_INTERNAL_URL`، `LIVEKIT_PUBLIC_URL` و `API Key/Secret` را به LiveKit فعلی Element متصل نمایید (در این حالت نیازی به پورت‌های `18880–18882` نیست).
+
+---
+
+### ۴. تنظیمات جدید نسخه ۲.۰ (حالت‌های احراز هویت، خاموش‌کردن نسخه وب، TURN/TLS و مدیریت کاربران)
+
+در فایل `.env` می‌توانید رفتار سرور را دقیق کنترل کنید:
+
+```env
+# نام نمایشی سرور در کلاینت
+SERVER_NAME=Secure Room
+
+# روشن/خاموش کردن نسخه وب (برای سرورهای صرفاً کلاینت نصبی روی false بگذارید)
+WEB_CLIENT_ENABLED=true
+
+# حالت دسترسی:
+#   both       = کاربران ثبت‌شده + لینک دعوت مهمان
+#   registered = فقط کاربران ثبت‌شده توسط ادمین (کد تأیید + نام کاربری/رمز)
+#   guest      = فقط مهمان با لینک دعوت یا رمز اتاق
+AUTH_MODE=both
+REQUIRE_PAIRING_CODE=true
+SERVER_PAIRING_CODE=
+
+# ساخت ادمین اولیه (فقط اگر state.json خالی باشد)
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=CHANGE_ME_STRONG_PASSWORD
+
+# مدیریت حالت اتصال پیش‌فرض / اجباری: auto | tcp | tls
+DEFAULT_TRANSPORT_MODE=auto
+FORCE_TRANSPORT_MODE=false
+
+# تنظیم اختیاری TURN/TLS روی پورت 443 (برای شبکه‌های محدود؛ با coturn موجود)
+TURN_TLS_HOST=
+TURN_TLS_PORT=443
+TURN_TLS_SECRET=
+```
+
+> [!TIP]
+> وقتی `WEB_CLIENT_ENABLED=false` باشد، بازکردن دامنه در مرورگر پیام `403 — Web client is disabled` می‌دهد، اما تمامی مسیرهای `/api/*` و `/rtc` برای **کلاینت‌های نصبی Windows و Linux** کاملاً فعال باقی می‌مانند.
+
+**مدیریت کاربران، کد تأیید سرور و لینک‌های دعوت با CLI:**
+
+```bash
+# نمایش یا چرخاندن کد تأیید سرور (Pairing Code)
+docker exec -it webinar-lk-web node scripts/admin.js show-pairing-code
+docker exec -it webinar-lk-web node scripts/admin.js rotate-pairing-code
+
+# افزودن کاربر / مشاهده لیست / ریست رمز عبور
+docker exec -it webinar-lk-web node scripts/admin.js add-user ali 'StrongPass123!' "Ali" user
+docker exec -it webinar-lk-web node scripts/admin.js list-users
+docker exec -it webinar-lk-web node scripts/admin.js reset-password ali 'NewPass456!'
+
+# ساخت لینک دعوت مهمان زمان‌دار (مثلاً 24 ساعت، حداکثر 4 بار استفاده)
+docker exec -it webinar-lk-web node scripts/admin.js create-invite team-room guest 24 4
+docker exec -it webinar-lk-web node scripts/admin.js list-invites
+```
 
 ---
 

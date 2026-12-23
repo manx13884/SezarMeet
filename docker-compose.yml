@@ -32,16 +32,31 @@ services:
       NODE_ENV: production
       HOST: "127.0.0.1"
       PORT: "${APP_PORT:-18440}"
+      DATA_DIR: "/data"
+      SERVER_NAME: "${SERVER_NAME:-Secure Room}"
+      WEB_CLIENT_ENABLED: "${WEB_CLIENT_ENABLED:-true}"
       PUBLIC_URL: "https://${APP_DOMAIN}"
       LIVEKIT_INTERNAL_URL: "http://127.0.0.1:${LIVEKIT_PORT:-18880}"
       LIVEKIT_PUBLIC_URL: "${LIVEKIT_PUBLIC_URL:-wss://${APP_DOMAIN}}"
       LIVEKIT_API_KEY: "${LIVEKIT_API_KEY}"
       LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET}"
-      HOST_PASSWORD: "${HOST_PASSWORD}"
-      GUEST_PASSWORD: "${GUEST_PASSWORD}"
+      AUTH_MODE: "${AUTH_MODE:-both}"
+      REQUIRE_PAIRING_CODE: "${REQUIRE_PAIRING_CODE:-true}"
+      SERVER_PAIRING_CODE: "${SERVER_PAIRING_CODE:-}"
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      HOST_PASSWORD: "${HOST_PASSWORD:-}"
+      GUEST_PASSWORD: "${GUEST_PASSWORD:-}"
+      DEFAULT_TRANSPORT_MODE: "${DEFAULT_TRANSPORT_MODE:-auto}"
+      FORCE_TRANSPORT_MODE: "${FORCE_TRANSPORT_MODE:-false}"
+      TURN_TLS_HOST: "${TURN_TLS_HOST:-}"
+      TURN_TLS_PORT: "${TURN_TLS_PORT:-443}"
+      TURN_TLS_SECRET: "${TURN_TLS_SECRET:-}"
       MAX_PARTICIPANTS: "${MAX_PARTICIPANTS:-4}"
       DEFAULT_ROOM: "${DEFAULT_ROOM:-team-room}"
       ALLOW_CUSTOM_ROOMS: "${ALLOW_CUSTOM_ROOMS:-true}"
+    volumes:
+      - webinar_data:/data
     mem_limit: 192m
     cpus: 0.5
     read_only: true
@@ -60,3 +75,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  webinar_data:

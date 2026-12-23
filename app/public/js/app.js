@@ -1,21 +1,38 @@
-/* Main application controller for Secure Room (LiveKit v2.26+ E2EE) */
+/* Secure Room v2.0 — Focused E2EE Webinar Platform (Web) */
 (function () {
   'use strict';
 
   const LK = window.LivekitClient;
   const E2EE = window.WebinarE2EE;
+  const Transport = window.WebinarTransport;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
-
   const $ = (id) => document.getElementById(id);
+
+  const LS_DEVICE = 'sr_device_token';
+  const LS_SESSION = 'sr_session_token';
+  const LS_TRANSPORT = 'sr_transport_mode';
+  const LS_NAME = 'sr_display_name';
 
   const state = {
     config: {
+      serverName: 'Secure Room',
+      authMode: 'both',
+      requiresPairing: false,
+      hasLegacyPasswords: true,
       defaultRoom: 'team-room',
       allowCustomRooms: true,
       maxParticipants: 4,
       e2eeMinKeyLength: 16,
+      transport: { defaultMode: 'auto', forceMode: false, turnTlsConfigured: false },
     },
+    activeTab: 'guest',
+    deviceToken: localStorage.getItem(LS_DEVICE) || '',
+    sessionToken: localStorage.getItem(LS_SESSION) || '',
+    transportOverride: localStorage.getItem(LS_TRANSPORT) || '',
+    user: null,
+    inviteToken: '',
+
     previewStream: null,
     previewAudioCtx: null,
     previewRaf: null,
@@ -31,21 +48,38 @@
     hostToken: null,
     locked: false,
     safetyCode: '',
+    effectiveTransportMode: 'auto',
 
     micOn: true,
     camOn: true,
     screenOn: false,
+    audioShareTrack: null,
+    audioShareOn: false,
+    handRaised: false,
+    raisedHands: new Set(),
+    pinnedIdentity: '',
     wbOpen: false,
     chatOpen: false,
+    participantsOpen: false,
     unreadChat: 0,
     whiteboard: null,
     statsTimer: null,
+    sessionTimer: null,
+    sessionStartedAt: 0,
     prevBytesSent: 0,
     prevBytesRecv: 0,
     prevStatsTs: 0,
     activeScreenTrack: null,
     activeScreenOwner: '',
+    desktopAudioPeers: new Set(),
     decryptionErrorPeers: new Set(),
+    pttActive: false,
+
+    // Companion E2EE Messenger
+    dmKeyPair: null,
+    dmPeers: [],
+    dmActivePeer: null,
+    dmPollTimer: null,
   };
 
   function toast(text, type = '') {
@@ -58,67 +92,66 @@
       el.style.opacity = '0';
       el.style.transition = 'opacity 180ms ease';
       setTimeout(() => el.remove(), 200);
-    }, 3000);
+    }, 2900);
   }
 
   function formatTime(ts) {
     try {
       return new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ts));
-    } catch {
-      return '';
-    }
+    } catch { return ''; }
+  }
+
+  function formatElapsed(sec) {
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    return `${m}:${s}`;
   }
 
   function showLobbyError(msg) {
     const el = $('lobby-error');
-    if (!msg) {
-      el.classList.add('hidden');
-      el.textContent = '';
-      return;
-    }
-    el.textContent = msg;
-    el.classList.remove('hidden');
+    el.textContent = msg || '';
+    el.classList.toggle('hidden', !msg);
   }
 
-  function parseRole(participant) {
-    try {
-      const m = participant.metadata ? JSON.parse(participant.metadata) : {};
-      return m.role === 'host' ? 'host' : 'guest';
-    } catch {
-      return 'guest';
-    }
-  }
-
-  function openModal(id) {
-    $(id).classList.remove('hidden');
-  }
-
-  function closeModal(id) {
-    $(id).classList.add('hidden');
-  }
+  function openModal(id) { $(id).classList.remove('hidden'); }
+  function closeModal(id) { $(id).classList.add('hidden'); }
 
   async function copyText(text) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
+    try { await navigator.clipboard.writeText(text); return true; } catch {
       const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      ta.remove();
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy'); ta.remove();
       return ok;
     }
   }
 
-  /* ==================== INIT & LOBBY ==================== */
+  function parseRole(p) {
+    try { return JSON.parse(p.metadata || '{}').role === 'host' ? 'host' : 'guest'; } catch { return 'guest'; }
+  }
+
+  function updateTransportChip() {
+    const eff = Transport.resolveEffectiveMode(state.transportOverride, state.config.transport);
+    const label = Transport.MODES[eff]?.label || eff;
+    $('transport-summary-chip').textContent = `Transport: ${label}`;
+    $('setting-transport').value = state.transportOverride || '';
+    const note = [];
+    if (state.config.transport.forceMode) {
+      note.push(`Server default: ${state.config.transport.defaultMode.toUpperCase()} (enforced unless overridden).`);
+    }
+    if (!state.config.transport.turnTlsConfigured) {
+      note.push('TURN/TLS on port 443 is not configured on this server; TCP/TLS falls back to ICE/TCP.');
+    }
+    $('setting-transport-note').textContent = note.join(' ');
+  }
+
+  /* ==================== INIT & AUTH UI ==================== */
   async function init() {
     bindModals();
     bindLobbyEvents();
     bindRoomEvents();
+    bindSettingsEvents();
+    bindDmEvents();
 
     const support = E2EE.checkSupport();
     const chip = $('e2ee-support-chip');
@@ -132,194 +165,284 @@
       $('join-submit-btn').disabled = true;
     }
 
-    const hashKey = E2EE.readKeyFromHash();
-    if (hashKey) {
-      $('join-e2ee-key').value = hashKey;
-    }
+    // Parse URL invite + auto-generate 256-bit key if missing
+    const urlInfo = E2EE.readInviteFromUrl();
+    $('join-e2ee-key').value = urlInfo.key || E2EE.generatePassphrase();
+    if (urlInfo.inviteToken) state.inviteToken = urlInfo.inviteToken;
     window.addEventListener('hashchange', () => {
-      const nextKey = E2EE.readKeyFromHash();
-      if (nextKey && !state.room) {
-        $('join-e2ee-key').value = nextKey;
-      }
+      const k = E2EE.readKeyFromHash();
+      if (k && !state.room) $('join-e2ee-key').value = k;
     });
+
+    const savedName = localStorage.getItem(LS_NAME) || '';
+    if (savedName) $('join-name').value = savedName;
 
     try {
       const res = await fetch('/api/config', { cache: 'no-store' });
-      if (res.ok) {
-        state.config = await res.json();
-      }
+      if (res.ok) state.config = await res.json();
     } catch {
       showLobbyError('Unable to reach server.');
     }
 
+    $('server-brand-title').textContent = state.config.serverName || 'Secure Room';
     $('lobby-max-users').textContent = String(state.config.maxParticipants || 4);
+    $('join-room').value = (state.config.allowCustomRooms && urlInfo.room) ? urlInfo.room : state.config.defaultRoom;
+    $('join-room').readOnly = !state.config.allowCustomRooms;
 
-    const params = new URLSearchParams(window.location.search);
-    const urlRoom = params.get('room');
-    const roomInput = $('join-room');
-    roomInput.value = (state.config.allowCustomRooms && urlRoom) ? urlRoom : state.config.defaultRoom;
-    roomInput.readOnly = !state.config.allowCustomRooms;
+    // Validate invite if present
+    if (state.inviteToken) {
+      await verifyLoadedInvite(state.inviteToken);
+    }
 
-    const savedName = sessionStorage.getItem('webinar_display_name') || '';
-    if (savedName) $('join-name').value = savedName;
+    // Validate existing registered user session
+    if (state.sessionToken && state.config.authMode !== 'guest') {
+      try {
+        const me = await fetch('/api/auth/me', { headers: { Authorization: `Bearer ${state.sessionToken}` } });
+        if (me.ok) {
+          const data = await me.json();
+          state.user = data.user;
+          await initCompanionCrypto();
+        } else {
+          state.sessionToken = '';
+          localStorage.removeItem(LS_SESSION);
+        }
+      } catch {}
+    }
 
+    if (state.config.authMode === 'registered') state.activeTab = 'account';
+    else if (state.config.authMode === 'guest') state.activeTab = 'guest';
+    else state.activeTab = urlInfo.inviteToken ? 'guest' : 'account';
+
+    updateAuthUI();
+    updateTransportChip();
     await startLobbyPreview();
+  }
+
+  async function verifyLoadedInvite(token) {
+    try {
+      const res = await fetch(`/api/invites/check?token=${encodeURIComponent(token)}`);
+      const data = await res.json();
+      if (res.ok && data.valid) {
+        $('invite-badge').classList.remove('hidden');
+        $('invite-badge-text').textContent = `Invite valid · room: ${data.room} (${data.remainingUses} left)`;
+        $('join-room').value = data.room;
+        $('join-password-field').classList.add('hidden');
+      } else {
+        state.inviteToken = '';
+        showLobbyError(data.error || 'Invite link is invalid or expired.');
+      }
+    } catch {}
+  }
+
+  function updateAuthUI() {
+    const mode = state.config.authMode;
+    $('auth-tabs').classList.toggle('hidden', mode !== 'both');
+    $('tab-account').classList.toggle('active', state.activeTab === 'account');
+    $('tab-guest').classList.toggle('active', state.activeTab === 'guest');
+
+    $('pair-form').classList.add('hidden');
+    $('login-form').classList.add('hidden');
+    $('join-form').classList.add('hidden');
+    $('signed-in-bar').classList.add('hidden');
+    $('guest-access-fields').classList.add('hidden');
+    $('lobby-dm-btn').classList.toggle('hidden', !state.user);
+    $('change-pw-form').classList.toggle('hidden', !state.user);
+
+    if (state.activeTab === 'account' && mode !== 'guest') {
+      if (state.user) {
+        $('join-form').classList.remove('hidden');
+        $('signed-in-bar').classList.remove('hidden');
+        $('signed-in-name').textContent = `${state.user.displayName} (@${state.user.username})`;
+        $('signed-in-role').textContent = state.user.role;
+        $('join-name-field').classList.add('hidden');
+        $('join-name').required = false;
+      } else if (state.config.requiresPairing && !state.deviceToken) {
+        $('pair-form').classList.remove('hidden');
+      } else {
+        $('login-form').classList.remove('hidden');
+      }
+    } else {
+      $('join-form').classList.remove('hidden');
+      $('join-name-field').classList.remove('hidden');
+      $('join-name').required = true;
+      $('guest-access-fields').classList.remove('hidden');
+      $('join-password-field').classList.toggle('hidden', Boolean(state.inviteToken) || !state.config.hasLegacyPasswords);
+    }
   }
 
   function bindModals() {
     document.querySelectorAll('[data-close-modal]').forEach((btn) => {
-      btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.closeModal;
+        closeModal(id);
+        if (id === 'dm-modal') stopDmPoll();
+      });
     });
-    document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
-      backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) backdrop.classList.add('hidden');
+    document.querySelectorAll('.modal-backdrop').forEach((bd) => {
+      bd.addEventListener('click', (e) => {
+        if (e.target === bd) {
+          bd.classList.add('hidden');
+          if (bd.id === 'dm-modal') stopDmPoll();
+        }
       });
     });
   }
 
-  async function populateDeviceSelects(micSelId, camSelId, spkSelId) {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+  async function populateDeviceSelects(micId, camId, spkId) {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
     const devices = await navigator.mediaDevices.enumerateDevices();
-    const fill = (id, kind, fallbackLabel) => {
-      const el = $(id);
-      if (!el) return;
-      const prev = el.value;
-      el.innerHTML = '';
+    const fill = (id, kind, fallback) => {
+      const el = $(id); if (!el) return;
+      const prev = el.value; el.innerHTML = '';
       const list = devices.filter((d) => d.kind === kind);
-      if (list.length === 0) {
-        const opt = document.createElement('option');
-        opt.value = '';
-        opt.textContent = fallbackLabel;
-        el.appendChild(opt);
-        return;
-      }
-      list.forEach((d, idx) => {
-        const opt = document.createElement('option');
-        opt.value = d.deviceId;
-        opt.textContent = d.label || `${fallbackLabel} ${idx + 1}`;
-        el.appendChild(opt);
-      });
+      if (!list.length) { const o = document.createElement('option'); o.value = ''; o.textContent = fallback; el.appendChild(o); return; }
+      list.forEach((d, idx) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || `${fallback} ${idx + 1}`; el.appendChild(o); });
       if (prev && list.some((d) => d.deviceId === prev)) el.value = prev;
     };
-    fill(micSelId, 'audioinput', 'Default microphone');
-    fill(camSelId, 'videoinput', 'Default camera');
-    if (spkSelId) fill(spkSelId, 'audiooutput', 'Default output');
+    fill(micId, 'audioinput', 'Default microphone');
+    fill(camId, 'videoinput', 'Default camera');
+    if (spkId) fill(spkId, 'audiooutput', 'Default output');
   }
 
   async function startLobbyPreview() {
     stopLobbyPreview();
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      $('preview-status-text').textContent = 'Camera/mic unavailable in this context';
-      return;
-    }
-
+    if (!navigator.mediaDevices?.getUserMedia) return;
     const audioId = $('lobby-mic-select').value;
     const videoId = $('lobby-cam-select').value;
-
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: state.previewMicOn ? (audioId ? { deviceId: { exact: audioId } } : true) : false,
-        video: state.previewCamOn
-          ? (videoId ? { deviceId: { exact: videoId }, width: { ideal: 640 }, height: { ideal: 360 } } : { width: { ideal: 640 }, height: { ideal: 360 } })
-          : false,
+        video: state.previewCamOn ? (videoId ? { deviceId: { exact: videoId }, width: { ideal: 640 }, height: { ideal: 360 } } : { width: { ideal: 640 }, height: { ideal: 360 } }) : false,
       });
       state.previewStream = stream;
-
-      const videoEl = $('preview-video');
-      videoEl.srcObject = stream;
-      const hasVideo = stream.getVideoTracks().length > 0;
-      $('preview-placeholder').classList.toggle('hidden', hasVideo && state.previewCamOn);
-      if (!hasVideo) $('preview-status-text').textContent = 'Camera is off';
-
-      const audioTracks = stream.getAudioTracks();
-      if (audioTracks.length > 0 && window.AudioContext) {
+      $('preview-video').srcObject = stream;
+      $('preview-placeholder').classList.toggle('hidden', stream.getVideoTracks().length > 0 && state.previewCamOn);
+      const aTracks = stream.getAudioTracks();
+      if (aTracks.length > 0 && window.AudioContext) {
         try {
           const ctx = new AudioContext();
-          const src = ctx.createMediaStreamSource(new MediaStream([audioTracks[0]]));
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 256;
-          src.connect(analyser);
+          const analyser = ctx.createAnalyser(); analyser.fftSize = 256;
+          ctx.createMediaStreamSource(new MediaStream([aTracks[0]])).connect(analyser);
           state.previewAudioCtx = ctx;
           const bins = new Uint8Array(analyser.frequencyBinCount);
           const pump = () => {
             if (!state.previewAudioCtx) return;
             analyser.getByteFrequencyData(bins);
-            let sum = 0;
-            for (let i = 0; i < bins.length; i++) sum += bins[i];
-            const pct = Math.min(100, Math.round((sum / bins.length / 90) * 100));
-            $('mic-meter-fill').style.width = `${state.previewMicOn ? pct : 0}%`;
+            let sum = 0; for (let i = 0; i < bins.length; i++) sum += bins[i];
+            $('mic-meter-fill').style.width = `${state.previewMicOn ? Math.min(100, Math.round((sum / bins.length / 90) * 100)) : 0}%`;
             state.previewRaf = requestAnimationFrame(pump);
           };
           pump();
         } catch {}
       }
-
       await populateDeviceSelects('lobby-mic-select', 'lobby-cam-select');
     } catch {
       $('preview-placeholder').classList.remove('hidden');
-      $('preview-status-text').textContent = 'Camera or mic permission denied';
+      $('preview-status-text').textContent = 'Camera/mic permission denied';
       await populateDeviceSelects('lobby-mic-select', 'lobby-cam-select');
     }
   }
 
   function stopLobbyPreview() {
-    if (state.previewRaf) {
-      cancelAnimationFrame(state.previewRaf);
-      state.previewRaf = null;
-    }
-    if (state.previewAudioCtx) {
-      state.previewAudioCtx.close().catch(() => {});
-      state.previewAudioCtx = null;
-    }
-    if (state.previewStream) {
-      state.previewStream.getTracks().forEach((t) => t.stop());
-      state.previewStream = null;
-    }
-    const videoEl = $('preview-video');
-    if (videoEl) videoEl.srcObject = null;
+    if (state.previewRaf) { cancelAnimationFrame(state.previewRaf); state.previewRaf = null; }
+    if (state.previewAudioCtx) { state.previewAudioCtx.close().catch(() => {}); state.previewAudioCtx = null; }
+    if (state.previewStream) { state.previewStream.getTracks().forEach((t) => t.stop()); state.previewStream = null; }
+    if ($('preview-video')) $('preview-video').srcObject = null;
   }
 
   function bindLobbyEvents() {
+    $('tab-account').addEventListener('click', () => { state.activeTab = 'account'; showLobbyError(''); updateAuthUI(); });
+    $('tab-guest').addEventListener('click', () => { state.activeTab = 'guest'; showLobbyError(''); updateAuthUI(); });
+
     $('preview-mic-btn').addEventListener('click', () => {
       state.previewMicOn = !state.previewMicOn;
       $('preview-mic-btn').classList.toggle('active', state.previewMicOn);
       $('preview-mic-btn').classList.toggle('off', !state.previewMicOn);
-      if (state.previewStream) {
-        state.previewStream.getAudioTracks().forEach((t) => { t.enabled = state.previewMicOn; });
-      }
+      if (state.previewStream) state.previewStream.getAudioTracks().forEach((t) => { t.enabled = state.previewMicOn; });
     });
-
     $('preview-cam-btn').addEventListener('click', async () => {
       state.previewCamOn = !state.previewCamOn;
       $('preview-cam-btn').classList.toggle('active', state.previewCamOn);
       $('preview-cam-btn').classList.toggle('off', !state.previewCamOn);
       await startLobbyPreview();
     });
-
     $('lobby-mic-select').addEventListener('change', startLobbyPreview);
     $('lobby-cam-select').addEventListener('change', startLobbyPreview);
 
     $('gen-key-btn').addEventListener('click', () => {
-      const k = E2EE.generatePassphrase();
-      $('join-e2ee-key').value = k;
-      $('join-e2ee-key').type = 'text';
-      toast('Generated 256-bit key. Copy the invite link to share it.', 'ok');
+      $('join-e2ee-key').value = E2EE.generatePassphrase();
+      toast('Rotated 256-bit E2EE room key.', 'ok');
     });
-
     $('toggle-key-vis-btn').addEventListener('click', () => {
       const inp = $('join-e2ee-key');
       inp.type = inp.type === 'password' ? 'text' : 'password';
+    });
+    $('clear-invite-btn').addEventListener('click', () => {
+      state.inviteToken = '';
+      $('invite-badge').classList.add('hidden');
+      updateAuthUI();
+    });
+
+    $('pair-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showLobbyError('');
+      const code = $('pair-code-input').value.trim();
+      const res = await fetch('/api/auth/pair', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return showLobbyError(data.error || 'Verification failed.');
+      state.deviceToken = data.deviceToken;
+      localStorage.setItem(LS_DEVICE, state.deviceToken);
+      toast('Server verified and paired.', 'ok');
+      updateAuthUI();
+    });
+
+    $('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showLobbyError('');
+      const username = $('login-username').value.trim();
+      const password = $('login-password').value;
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Device-Token': state.deviceToken },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (data.needsPairing) {
+          state.deviceToken = ''; localStorage.removeItem(LS_DEVICE);
+          updateAuthUI();
+        }
+        return showLobbyError(data.error || 'Sign-in failed.');
+      }
+      state.sessionToken = data.sessionToken;
+      state.user = data.user;
+      localStorage.setItem(LS_SESSION, state.sessionToken);
+      $('login-password').value = '';
+      await initCompanionCrypto();
+      toast(`Signed in as ${data.user.displayName}.`, 'ok');
+      updateAuthUI();
+    });
+
+    $('sign-out-btn').addEventListener('click', async () => {
+      if (state.sessionToken) {
+        fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${state.sessionToken}` } }).catch(() => {});
+      }
+      state.sessionToken = ''; state.user = null;
+      state.dmKeyPair = null; state.dmActivePeer = null; state.dmPeers = [];
+      stopDmPoll();
+      localStorage.removeItem(LS_SESSION);
+      updateAuthUI();
+      toast('Signed out.');
     });
 
     $('lobby-copy-invite-btn').addEventListener('click', async () => {
       const room = $('join-room').value.trim();
       const key = $('join-e2ee-key').value.trim();
-      if (!key || key.length < E2EE.MIN_KEY_LENGTH) {
-        toast(`Enter or generate an E2EE key (min. ${E2EE.MIN_KEY_LENGTH} chars).`, 'err');
-        return;
-      }
-      const ok = await copyText(E2EE.buildInviteLink(room, key));
-      toast(ok ? 'Invite link (#k=...) copied.' : 'Clipboard copy failed.', ok ? 'ok' : 'err');
+      const ok = await copyText(E2EE.buildInviteLink(room, key, state.inviteToken));
+      toast(ok ? 'Invite link (#k=...) copied.' : 'Copy failed.', ok ? 'ok' : 'err');
     });
 
     $('join-form').addEventListener('submit', async (e) => {
@@ -328,118 +451,129 @@
     });
   }
 
+  function bindSettingsEvents() {
+    $('lobby-settings-btn').addEventListener('click', () => {
+      populateDeviceSelects('room-mic-select', 'room-cam-select', 'room-speaker-select');
+      updateTransportChip();
+      openModal('settings-modal');
+    });
+    $('room-settings-btn').addEventListener('click', () => {
+      populateDeviceSelects('room-mic-select', 'room-cam-select', 'room-speaker-select');
+      updateTransportChip();
+      openModal('settings-modal');
+    });
+    $('setting-transport').addEventListener('change', (e) => {
+      state.transportOverride = e.target.value;
+      if (state.transportOverride) localStorage.setItem(LS_TRANSPORT, state.transportOverride);
+      else localStorage.removeItem(LS_TRANSPORT);
+      updateTransportChip();
+      toast('Transport mode saved (applies on next join).', 'ok');
+    });
+    $('room-mic-select').addEventListener('change', (e) => { if (state.room && e.target.value) state.room.switchActiveDevice('audioinput', e.target.value).catch(() => {}); });
+    $('room-cam-select').addEventListener('change', (e) => { if (state.room && e.target.value) state.room.switchActiveDevice('videoinput', e.target.value).catch(() => {}); });
+    $('room-speaker-select').addEventListener('change', (e) => { if (state.room && e.target.value) state.room.switchActiveDevice('audiooutput', e.target.value).catch(() => {}); });
+
+    $('change-pw-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const currentPassword = $('cp-current').value;
+      const newPassword = $('cp-new').value;
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.sessionToken}` },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return toast(data.error || 'Password change failed.', 'err');
+      state.sessionToken = data.sessionToken;
+      localStorage.setItem(LS_SESSION, state.sessionToken);
+      $('cp-current').value = ''; $('cp-new').value = '';
+      toast('Password updated and old sessions revoked.', 'ok');
+    });
+  }
+
   /* ==================== JOIN ROOM ==================== */
   async function joinRoom() {
     showLobbyError('');
     const support = E2EE.checkSupport();
-    if (!support.supported) {
-      showLobbyError(support.reason);
-      return;
-    }
+    if (!support.supported) return showLobbyError(support.reason);
 
-    const name = $('join-name').value.trim();
+    const isAccount = Boolean(state.user && state.activeTab === 'account');
+    const name = isAccount ? state.user.displayName : $('join-name').value.trim();
     const room = $('join-room').value.trim().toLowerCase();
     const password = $('join-password').value;
-    const e2eeKey = $('join-e2ee-key').value.trim();
+    let e2eeKey = $('join-e2ee-key').value.trim();
+    if (!e2eeKey || e2eeKey.length < E2EE.MIN_KEY_LENGTH) {
+      e2eeKey = E2EE.generatePassphrase();
+      $('join-e2ee-key').value = e2eeKey;
+    }
 
-    if (name.length < 2) {
-      showLobbyError('Display name must be at least 2 characters.');
-      return;
-    }
-    if (e2eeKey.length < E2EE.MIN_KEY_LENGTH) {
-      showLobbyError(`E2EE key must be at least ${E2EE.MIN_KEY_LENGTH} characters.`);
-      return;
-    }
+    if (!isAccount && name.length < 2) return showLobbyError('Display name must be at least 2 characters.');
 
     const btn = $('join-submit-btn');
-    btn.disabled = true;
-    btn.textContent = 'Connecting…';
+    btn.disabled = true; btn.textContent = 'Connecting…';
 
     try {
-      // Strictly never transmit e2eeKey to the backend server
-      const res = await fetch('/api/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, room, password }),
-      });
+      const headers = { 'Content-Type': 'application/json' };
+      const body = { name, room };
+      if (isAccount) headers.Authorization = `Bearer ${state.sessionToken}`;
+      else if (state.inviteToken) body.inviteToken = state.inviteToken;
+      else body.password = password;
+
+      // Zero-knowledge: NEVER include e2eeKey in body!
+      const res = await fetch('/api/token', { method: 'POST', headers, body: JSON.stringify(body) });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'Authentication failed.');
-      }
+      if (!res.ok) throw new Error(data.error || 'Authentication failed.');
 
-      sessionStorage.setItem('webinar_display_name', name);
-
+      if (!isAccount) localStorage.setItem(LS_NAME, name);
       const selectedMic = $('lobby-mic-select').value || undefined;
       const selectedCam = $('lobby-cam-select').value || undefined;
       stopLobbyPreview();
+
+      const effMode = Transport.resolveEffectiveMode(state.transportOverride, data.transport);
+      state.effectiveTransportMode = effMode;
+      const { connectOptions, usedFallbackTcp } = Transport.buildConnectOptions(effMode, data.transport?.turnServers || []);
+      if (usedFallbackTcp) {
+        toast('TURN/TLS not configured on server; using ICE/TCP mode.', 'err');
+      }
+
+      const publishDefaults = Transport.tunePublishDefaults(effMode, {
+        videoCodec: 'vp8',
+        simulcast: true,
+        screenShareEncoding: LK.ScreenSharePresets.h1080fps15.encoding,
+        dtx: true,
+        red: true,
+      });
 
       const e2eeCtx = await E2EE.createEncryptedRoomSetup(e2eeKey, {
         adaptiveStream: true,
         dynacast: true,
         singlePeerConnection: true,
         stopLocalTrackOnUnpublish: true,
-        audioCaptureDefaults: {
-          deviceId: selectedMic,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        videoCaptureDefaults: {
-          deviceId: selectedCam,
-          resolution: LK.VideoPresets.h720.resolution,
-        },
-        publishDefaults: {
-          videoCodec: 'vp8',
-          simulcast: true,
-          screenShareEncoding: LK.ScreenSharePresets.h1080fps15.encoding,
-          dtx: true,
-          red: true,
-        },
+        audioCaptureDefaults: { deviceId: selectedMic, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        videoCaptureDefaults: { deviceId: selectedCam, resolution: LK.VideoPresets.h720.resolution },
+        publishDefaults,
       });
 
       const lkRoom = new LK.Room(e2eeCtx.roomOptions);
       await lkRoom.setE2EEEnabled(true);
 
-      state.room = lkRoom;
-      state.e2eeCtx = e2eeCtx;
-      state.e2eeKey = e2eeKey;
-      state.roomName = data.room;
-      state.displayName = data.name;
-      state.role = data.role;
-      state.hostToken = data.hostToken;
-      state.locked = Boolean(data.locked);
-      state.micOn = state.previewMicOn;
-      state.camOn = state.previewCamOn;
-      state.screenOn = false;
-      state.wbOpen = false;
-      state.chatOpen = false;
-      state.unreadChat = 0;
-      state.decryptionErrorPeers.clear();
+      state.room = lkRoom; state.e2eeCtx = e2eeCtx; state.e2eeKey = e2eeKey;
+      state.roomName = data.room; state.displayName = data.name; state.role = data.role;
+      state.hostToken = data.hostToken; state.locked = Boolean(data.locked);
+      state.micOn = state.previewMicOn; state.camOn = state.previewCamOn;
+      state.screenOn = false; state.audioShareOn = false; state.audioShareTrack = null;
+      state.handRaised = false; state.raisedHands.clear(); state.pinnedIdentity = '';
+      state.wbOpen = false; state.chatOpen = false; state.participantsOpen = false;
+      state.unreadChat = 0; state.desktopAudioPeers.clear(); state.decryptionErrorPeers.clear();
       state.safetyCode = await E2EE.computeSafetyCode(data.room, e2eeKey);
 
       wireLiveKitRoom(lkRoom);
+      await lkRoom.connect(data.url, data.token, connectOptions);
 
-      await lkRoom.connect(data.url, data.token);
+      window.history.replaceState(null, '', E2EE.buildInviteLink(data.room, e2eeKey));
 
-      const inviteUrl = E2EE.buildInviteLink(data.room, e2eeKey);
-      window.history.replaceState(null, '', inviteUrl);
-
-      if (state.micOn) {
-        try {
-          await lkRoom.localParticipant.setMicrophoneEnabled(true);
-        } catch {
-          state.micOn = false;
-          toast('Could not enable microphone.', 'err');
-        }
-      }
-      if (state.camOn) {
-        try {
-          await lkRoom.localParticipant.setCameraEnabled(true);
-        } catch {
-          state.camOn = false;
-          toast('Could not enable camera.', 'err');
-        }
-      }
+      if (state.micOn) { try { await lkRoom.localParticipant.setMicrophoneEnabled(true); } catch { state.micOn = false; } }
+      if (state.camOn) { try { await lkRoom.localParticipant.setCameraEnabled(true); } catch { state.camOn = false; } }
 
       enterRoomUI();
     } catch (err) {
@@ -447,50 +581,47 @@
       showLobbyError(err?.message || 'Connection failed.');
       startLobbyPreview();
     } finally {
-      btn.disabled = false;
-      btn.textContent = 'Join Secure Room';
+      btn.disabled = false; btn.textContent = 'Join Webinar';
     }
   }
 
   function enterRoomUI() {
     $('lobby-screen').classList.add('hidden');
     $('room-screen').classList.remove('hidden');
-
     $('room-title').textContent = state.roomName;
     $('safety-code-short').textContent = state.safetyCode.slice(0, 9);
     $('modal-sas-code').textContent = state.safetyCode;
+    $('stat-mode').textContent = state.effectiveTransportMode.toUpperCase();
     $('e2ee-alert-strip').classList.add('hidden');
 
-    const lockBtn = $('host-lock-btn');
-    if (state.role === 'host' && state.hostToken) {
-      lockBtn.classList.remove('hidden');
-      updateLockUI();
-    } else {
-      lockBtn.classList.add('hidden');
-    }
+    const isHost = state.role === 'host' && state.hostToken;
+    $('host-lock-btn').classList.toggle('hidden', !isHost);
+    $('mute-all-btn').classList.toggle('hidden', !isHost);
+    if (isHost) updateLockUI();
+
+    state.sessionStartedAt = Date.now();
+    $('session-timer').textContent = '00:00';
+    state.sessionTimer = setInterval(() => {
+      $('session-timer').textContent = formatElapsed(Math.floor((Date.now() - state.sessionStartedAt) / 1000));
+    }, 1000);
 
     initWhiteboard();
     syncDockUI();
     renderAllParticipants();
-    updateParticipantCount();
     updateStageMode();
     startStatsLoop();
     populateDeviceSelects('room-mic-select', 'room-cam-select', 'room-speaker-select');
-
     sendData({ t: 'wb:req' }, true);
   }
 
   function updateLockUI() {
-    const btn = $('host-lock-btn');
-    const txt = $('host-lock-text');
-    btn.classList.toggle('warn', state.locked);
-    txt.textContent = state.locked ? 'Locked' : 'Open';
+    $('host-lock-btn').classList.toggle('warn', state.locked);
+    $('host-lock-text').textContent = state.locked ? 'Locked' : 'Open';
   }
 
   function initWhiteboard() {
     if (state.whiteboard) state.whiteboard.destroy();
-    const wbHost = $('whiteboard-panel');
-    state.whiteboard = new window.E2EEWhiteboard(wbHost, {
+    state.whiteboard = new window.E2EEWhiteboard($('whiteboard-panel'), {
       onSend: (msg, reliable) => sendData(msg, reliable),
       getLocalId: () => state.room?.localParticipant?.identity || 'local',
       getLocalName: () => state.displayName,
@@ -503,29 +634,34 @@
     room.on(LK.RoomEvent.ParticipantConnected, (p) => {
       toast(`${p.name || 'Participant'} joined.`, 'ok');
       renderAllParticipants();
-      updateParticipantCount();
       if (shouldSendSnapshot()) {
         const items = state.whiteboard?.getSnapshot() || [];
-        if (items.length > 0) {
-          sendData({ t: 'wb:snapshot', items }, true, [p.identity]);
-        }
+        if (items.length) sendData({ t: 'wb:snapshot', items }, true, [p.identity]);
       }
+      if (state.handRaised) sendData({ t: 'hand', raised: true }, true, [p.identity]);
     });
 
     room.on(LK.RoomEvent.ParticipantDisconnected, (p) => {
-      toast(`${p.name || 'Participant'} left.`);
       state.decryptionErrorPeers.delete(p.identity);
-      if (state.activeScreenOwner === p.identity) {
-        clearScreenShare();
-      }
+      state.raisedHands.delete(p.identity);
+      state.desktopAudioPeers.delete(p.identity);
+      if (state.pinnedIdentity === p.identity) state.pinnedIdentity = '';
+      if (state.activeScreenOwner === p.identity) clearScreenShare();
+      updateDesktopAudioPill();
       renderAllParticipants();
-      updateParticipantCount();
     });
 
     room.on(LK.RoomEvent.TrackSubscribed, (track, pub, participant) => {
       if (track.kind === LK.Track.Kind.Audio) {
         const el = track.attach();
         el.dataset.sid = pub.trackSid;
+        el.dataset.source = track.source;
+        if (track.source === LK.Track.Source.ScreenShareAudio) {
+          el.volume = Number($('desktop-audio-volume').value || 100) / 100;
+          state.desktopAudioPeers.add(participant.identity);
+          updateDesktopAudioPill();
+          toast(`${participant.name || 'Participant'} is sharing desktop audio.`, 'ok');
+        }
         $('audio-container').appendChild(el);
       } else if (track.source === LK.Track.Source.ScreenShare) {
         showScreenShare(track, participant);
@@ -533,9 +669,13 @@
       renderAllParticipants();
     });
 
-    room.on(LK.RoomEvent.TrackUnsubscribed, (track) => {
+    room.on(LK.RoomEvent.TrackUnsubscribed, (track, _pub, participant) => {
       if (track.kind === LK.Track.Kind.Audio) {
         track.detach().forEach((el) => el.remove());
+        if (track.source === LK.Track.Source.ScreenShareAudio) {
+          state.desktopAudioPeers.delete(participant.identity);
+          updateDesktopAudioPill();
+        }
       } else if (track.source === LK.Track.Source.ScreenShare) {
         clearScreenShare();
       }
@@ -544,31 +684,24 @@
 
     room.on(LK.RoomEvent.LocalTrackPublished, (pub) => {
       if (pub.source === LK.Track.Source.ScreenShare && pub.track) {
-        state.screenOn = true;
-        showScreenShare(pub.track, room.localParticipant);
-        syncDockUI();
+        state.screenOn = true; showScreenShare(pub.track, room.localParticipant); syncDockUI();
       }
       renderAllParticipants();
     });
-
     room.on(LK.RoomEvent.LocalTrackUnpublished, (pub) => {
       if (pub.source === LK.Track.Source.ScreenShare) {
         state.screenOn = false;
-        if (state.activeScreenOwner === room.localParticipant.identity) {
-          clearScreenShare();
-        }
+        if (state.activeScreenOwner === room.localParticipant.identity) clearScreenShare();
         syncDockUI();
       }
       renderAllParticipants();
     });
 
-    room.on(LK.RoomEvent.TrackMuted, () => renderAllParticipants());
-    room.on(LK.RoomEvent.TrackUnmuted, () => renderAllParticipants());
+    room.on(LK.RoomEvent.TrackMuted, renderAllParticipants);
+    room.on(LK.RoomEvent.TrackUnmuted, renderAllParticipants);
     room.on(LK.RoomEvent.ActiveSpeakersChanged, (speakers) => {
       const ids = new Set(speakers.map((s) => s.identity));
-      document.querySelectorAll('.video-tile').forEach((tile) => {
-        tile.classList.toggle('speaking', ids.has(tile.dataset.identity));
-      });
+      document.querySelectorAll('.video-tile').forEach((tile) => tile.classList.toggle('speaking', ids.has(tile.dataset.identity)));
     });
 
     room.on(LK.RoomEvent.DataReceived, (payload, participant) => {
@@ -576,305 +709,279 @@
         const msg = JSON.parse(decoder.decode(payload));
         const senderId = participant?.identity || '';
         const senderName = participant?.name || 'Member';
-
         if (msg.t === 'chat') {
-          appendChatMessage({
-            sender: senderName,
-            text: String(msg.text || '').slice(0, 1000),
-            ts: msg.ts || Date.now(),
-            self: false,
-          });
-          if (!state.chatOpen) {
-            state.unreadChat += 1;
-            updateChatBadge();
-          }
+          appendChatMessage({ sender: senderName, text: String(msg.text || '').slice(0, 1000), ts: msg.ts || Date.now(), self: false });
+          if (!state.chatOpen) { state.unreadChat += 1; updateChatBadge(); }
+        } else if (msg.t === 'hand') {
+          if (msg.raised) { state.raisedHands.add(senderId); toast(`${senderName} raised their hand.`); }
+          else state.raisedHands.delete(senderId);
+          renderAllParticipants();
+        } else if (msg.t === 'react' && typeof msg.emoji === 'string') {
+          showReaction(msg.emoji.slice(0, 4), senderName);
         } else if (msg.t === 'wb:req' && senderId && shouldSendSnapshot()) {
           const items = state.whiteboard?.getSnapshot() || [];
-          if (items.length > 0) {
-            sendData({ t: 'wb:snapshot', items }, true, [senderId]);
-          }
+          if (items.length) sendData({ t: 'wb:snapshot', items }, true, [senderId]);
         } else if (msg.t && msg.t.startsWith('wb:')) {
           state.whiteboard?.handleMessage(msg, senderId);
-          if (msg.t === 'wb:add' && !state.wbOpen) {
-            toast(`${senderName} drew on the whiteboard.`);
-          }
-        } else if (msg.t === 'ui:wb' && typeof msg.open === 'boolean') {
-          if (msg.open && !state.wbOpen && !state.activeScreenTrack) {
-            state.wbOpen = true;
-            updateStageMode();
-            syncDockUI();
-          }
+        } else if (msg.t === 'ui:wb' && msg.open && !state.wbOpen && !state.activeScreenTrack) {
+          state.wbOpen = true; updateStageMode(); syncDockUI();
         }
-      } catch {
-        // Malformed or undecryptable payload safely ignored
-      }
+      } catch {}
     });
 
     room.on(LK.RoomEvent.EncryptionError, (err, participantIdentity) => {
-      console.warn('E2EE EncryptionError:', participantIdentity || '', err?.message || err);
-      $('e2ee-alert-text').textContent =
-        'E2EE decryption failed: a participant may be using a different key. Compare Safety Codes.';
       $('e2ee-alert-strip').classList.remove('hidden');
       const badge = $('e2ee-badge-btn');
-      badge.classList.remove('secure');
-      badge.classList.add('bad');
-      const offenderId =
-        (typeof participantIdentity === 'string' && participantIdentity) ||
-        (String(err?.message || '').match(/\b([hu]-[0-9a-f]{10})\b/i) || [])[1] ||
-        (String(err?.message || '').match(/for\s+([^\s:]+)/i) || [])[1] ||
-        '';
-      if (offenderId) {
-        state.decryptionErrorPeers.add(offenderId);
-        renderAllParticipants();
-      }
+      badge.classList.remove('secure'); badge.classList.add('bad');
+      const id = (typeof participantIdentity === 'string' && participantIdentity) || (String(err?.message || '').match(/\b([hu]-[0-9a-f]{10})\b/i) || [])[1] || '';
+      if (id) { state.decryptionErrorPeers.add(id); renderAllParticipants(); }
     });
 
     room.on(LK.RoomEvent.Disconnected, () => {
-      if (state.room) {
-        leaveRoom(false);
-        toast('Disconnected from session.');
-      }
+      if (state.room) { leaveRoom(false); toast('Disconnected from session.'); }
     });
+  }
+
+  function updateDesktopAudioPill() {
+    $('desktop-audio-pill').classList.toggle('hidden', state.desktopAudioPeers.size === 0);
+  }
+
+  function showReaction(emoji, name) {
+    const layer = $('reaction-layer');
+    const el = document.createElement('div');
+    el.className = 'reaction-float';
+    el.style.left = `${15 + Math.random() * 70}%`;
+    const e = document.createTextNode(emoji + ' ');
+    const n = document.createElement('span'); n.textContent = name;
+    el.append(e, n);
+    layer.appendChild(el);
+    setTimeout(() => el.remove(), 2650);
   }
 
   function shouldSendSnapshot() {
     if (!state.room) return false;
     if (state.role === 'host') return true;
-    const allIds = [
-      state.room.localParticipant.identity,
-      ...Array.from(state.room.remoteParticipants.keys()),
-    ].sort();
-    return allIds[0] === state.room.localParticipant.identity;
+    const ids = [state.room.localParticipant.identity, ...Array.from(state.room.remoteParticipants.keys())].sort();
+    return ids[0] === state.room.localParticipant.identity;
   }
 
   async function sendData(obj, reliable = true, destinationIdentities = undefined) {
     if (!state.room || state.room.state !== LK.ConnectionState.Connected) return;
-    try {
-      const bytes = encoder.encode(JSON.stringify(obj));
-      await state.room.localParticipant.publishData(bytes, {
-        reliable,
-        destinationIdentities,
-      });
-    } catch {}
+    try { await state.room.localParticipant.publishData(encoder.encode(JSON.stringify(obj)), { reliable, destinationIdentities }); } catch {}
   }
 
-  /* ==================== PARTICIPANTS & STAGE ==================== */
-  function updateParticipantCount() {
+  /* ==================== STANDALONE DESKTOP AUDIO SHARE ==================== */
+  async function toggleAudioShare() {
     if (!state.room) return;
-    const count = 1 + state.room.remoteParticipants.size;
-    $('participant-count-text').textContent = `${count} / ${state.config.maxParticipants}`;
+    if (state.audioShareOn) {
+      if (state.audioShareTrack) {
+        try { await state.room.localParticipant.unpublishTrack(state.audioShareTrack, true); } catch {}
+        try { state.audioShareTrack.stop(); } catch {}
+        state.audioShareTrack = null;
+      }
+      state.audioShareOn = false;
+      syncDockUI();
+      toast('Stopped sharing audio.');
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      return toast('Audio sharing is not supported in this browser.', 'err');
+    }
+    try {
+      // Request display media with audio; immediately discard video so ONLY desktop/tab audio is sent!
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      stream.getVideoTracks().forEach((vt) => vt.stop());
+      const audioTrack = stream.getAudioTracks()[0];
+      if (!audioTrack) {
+        return toast('No audio track selected. Enable "Share audio" in the dialog.', 'err');
+      }
+      audioTrack.addEventListener('ended', () => {
+        if (state.audioShareOn) toggleAudioShare();
+      });
+      await state.room.localParticipant.publishTrack(audioTrack, {
+        name: 'desktop-audio',
+        source: LK.Track.Source.ScreenShareAudio,
+        dtx: false,
+        red: true,
+      });
+      state.audioShareTrack = audioTrack;
+      state.audioShareOn = true;
+      syncDockUI();
+      toast('Sharing standalone desktop/tab audio (E2EE).', 'ok');
+    } catch (err) {
+      if (err?.name !== 'NotAllowedError') toast('Audio share cancelled or failed.', 'err');
+    }
   }
 
+  /* ==================== PARTICIPANTS / RENDER ==================== */
   function renderAllParticipants() {
     if (!state.room) return;
+    const participants = [state.room.localParticipant, ...Array.from(state.room.remoteParticipants.values())];
+    $('participant-count-text').textContent = `${participants.length} / ${state.config.maxParticipants}`;
+
     const area = $('video-area');
-    const participants = [
-      state.room.localParticipant,
-      ...Array.from(state.room.remoteParticipants.values()),
-    ];
     area.dataset.count = String(Math.min(4, Math.max(1, participants.length)));
+    area.classList.toggle('has-pin', Boolean(state.pinnedIdentity));
     area.innerHTML = '';
 
+    const ordered = state.pinnedIdentity
+      ? [...participants].sort((a, b) => (a.identity === state.pinnedIdentity ? -1 : b.identity === state.pinnedIdentity ? 1 : 0))
+      : participants;
+
+    for (const p of ordered) area.appendChild(buildParticipantTile(p));
+
+    // Also update compact Participants drawer list
+    const list = $('participants-list');
+    list.innerHTML = '';
     for (const p of participants) {
-      area.appendChild(buildParticipantTile(p));
+      const row = document.createElement('div');
+      row.className = 'part-row';
+      const hand = state.raisedHands.has(p.identity) ? '✋ ' : '';
+      const role = parseRole(p) === 'host' ? ' · Host' : '';
+      const label = document.createElement('span');
+      label.textContent = `${hand}${p.name || 'User'}${p.isLocal ? ' (You)' : ''}${role}`;
+      const acts = document.createElement('div');
+      acts.className = 'part-row-actions';
+      const micPub = p.getTrackPublication(LK.Track.Source.Microphone);
+      if (state.role === 'host' && state.hostToken && !p.isLocal) {
+        if (micPub && !micPub.isMuted) {
+          const mb = document.createElement('button'); mb.type = 'button'; mb.className = 'link-btn'; mb.textContent = 'Mute';
+          mb.addEventListener('click', () => hostAction('/api/host/mute', { identity: p.identity, trackSid: micPub.trackSid, muted: true }));
+          acts.appendChild(mb);
+        }
+        const kb = document.createElement('button'); kb.type = 'button'; kb.className = 'link-btn danger-link'; kb.textContent = 'Kick';
+        kb.addEventListener('click', () => hostAction('/api/host/kick', { identity: p.identity }));
+        acts.appendChild(kb);
+      }
+      row.append(label, acts);
+      list.appendChild(row);
     }
   }
 
   function buildParticipantTile(p) {
     const isLocal = p.isLocal;
     const tile = document.createElement('div');
-    tile.className = `video-tile${isLocal ? ' local' : ''}`;
+    tile.className = `video-tile${isLocal ? ' local' : ''}${state.pinnedIdentity === p.identity ? ' pinned' : ''}`;
     tile.dataset.identity = p.identity;
 
     const camPub = p.getTrackPublication(LK.Track.Source.Camera);
     const micPub = p.getTrackPublication(LK.Track.Source.Microphone);
-    const hasActiveVideo = camPub && camPub.track && !camPub.isMuted;
-
-    if (hasActiveVideo) {
-      const v = camPub.track.attach();
-      v.autoplay = true;
-      v.playsInline = true;
-      v.muted = true;
+    if (camPub?.track && !camPub.isMuted) {
+      const v = camPub.track.attach(); v.autoplay = true; v.playsInline = true; v.muted = true;
       tile.appendChild(v);
     } else {
-      const avatar = document.createElement('div');
-      avatar.className = 'tile-avatar';
-      const circle = document.createElement('div');
-      circle.className = 'avatar-circle';
-      circle.textContent = (p.name || '?').trim().charAt(0).toUpperCase();
-      avatar.appendChild(circle);
-      tile.appendChild(avatar);
+      const av = document.createElement('div'); av.className = 'tile-avatar';
+      const c = document.createElement('div'); c.className = 'avatar-circle';
+      c.textContent = (p.name || '?').trim().charAt(0).toUpperCase();
+      av.appendChild(c); tile.appendChild(av);
     }
 
+    if (state.raisedHands.has(p.identity)) {
+      const h = document.createElement('div'); h.className = 'tile-hand-badge'; h.textContent = '✋ Hand';
+      tile.appendChild(h);
+    }
     if (state.decryptionErrorPeers.has(p.identity)) {
-      const errOverlay = document.createElement('div');
-      errOverlay.className = 'tile-error-overlay';
-      errOverlay.textContent = 'E2EE key mismatch';
-      tile.appendChild(errOverlay);
+      const e = document.createElement('div'); e.className = 'tile-error-overlay'; e.textContent = 'E2EE key mismatch';
+      tile.appendChild(e);
     }
 
+    const actions = document.createElement('div'); actions.className = 'tile-actions';
+    const pinBtn = document.createElement('button'); pinBtn.type = 'button'; pinBtn.className = 'mini-badge';
+    pinBtn.title = state.pinnedIdentity === p.identity ? 'Unpin' : 'Pin speaker';
+    pinBtn.textContent = state.pinnedIdentity === p.identity ? '◆' : '◇';
+    pinBtn.addEventListener('click', () => {
+      state.pinnedIdentity = state.pinnedIdentity === p.identity ? '' : p.identity;
+      renderAllParticipants();
+    });
+    actions.appendChild(pinBtn);
     if (state.role === 'host' && state.hostToken && !isLocal) {
-      const hostBar = document.createElement('div');
-      hostBar.className = 'tile-host-actions';
-      if (micPub && !micPub.isMuted) {
-        const muteBtn = document.createElement('button');
-        muteBtn.type = 'button';
-        muteBtn.className = 'mini-badge';
-        muteBtn.title = 'Mute participant';
-        muteBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6"/></svg>';
-        muteBtn.addEventListener('click', () => hostAction('/api/host/mute', {
-          identity: p.identity,
-          trackSid: micPub.trackSid,
-          muted: true,
-        }));
-        hostBar.appendChild(muteBtn);
-      }
-      const kickBtn = document.createElement('button');
-      kickBtn.type = 'button';
-      kickBtn.className = 'mini-badge muted';
-      kickBtn.title = 'Remove participant';
-      kickBtn.textContent = '×';
-      kickBtn.addEventListener('click', () => {
-        if (confirm(`Remove ${p.name || 'this participant'} from the room?`)) {
-          hostAction('/api/host/kick', { identity: p.identity });
-        }
-      });
-      hostBar.appendChild(kickBtn);
-      tile.appendChild(hostBar);
+      const kb = document.createElement('button'); kb.type = 'button'; kb.className = 'mini-badge muted'; kb.textContent = '×';
+      kb.addEventListener('click', () => { if (confirm(`Remove ${p.name || 'participant'}?`)) hostAction('/api/host/kick', { identity: p.identity }); });
+      actions.appendChild(kb);
     }
+    tile.appendChild(actions);
 
-    const footer = document.createElement('div');
-    footer.className = 'tile-footer';
-
-    const nameEl = document.createElement('span');
-    nameEl.className = 'tile-name';
-    const roleTag = parseRole(p) === 'host' ? ' · Host' : '';
-    nameEl.textContent = `${p.name || 'Participant'}${isLocal ? ' (You)' : ''}${roleTag}`;
-
-    const badges = document.createElement('span');
-    badges.className = 'tile-badges';
+    const footer = document.createElement('div'); footer.className = 'tile-footer';
+    const nm = document.createElement('span'); nm.className = 'tile-name';
+    nm.textContent = `${p.name || 'User'}${isLocal ? ' (You)' : ''}${parseRole(p) === 'host' ? ' · Host' : ''}`;
+    const badges = document.createElement('span'); badges.className = 'tile-badges';
     if (!micPub || micPub.isMuted) {
-      const m = document.createElement('span');
-      m.className = 'mini-badge muted';
-      m.title = 'Microphone muted';
-      m.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
+      const m = document.createElement('span'); m.className = 'mini-badge muted';
+      m.innerHTML = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/></svg>';
       badges.appendChild(m);
     }
-
-    footer.append(nameEl, badges);
-    tile.appendChild(footer);
+    footer.append(nm, badges); tile.appendChild(footer);
     return tile;
   }
 
   function showScreenShare(track, participant) {
-    state.activeScreenTrack = track;
-    state.activeScreenOwner = participant.identity;
-    const videoEl = $('screenshare-video');
-    track.attach(videoEl);
+    state.activeScreenTrack = track; state.activeScreenOwner = participant.identity;
+    track.attach($('screenshare-video'));
     $('screenshare-label').textContent = `${participant.name || 'Participant'}'s screen`;
     updateStageMode();
   }
 
   function clearScreenShare() {
-    if (state.activeScreenTrack) {
-      try { state.activeScreenTrack.detach($('screenshare-video')); } catch {}
-    }
-    state.activeScreenTrack = null;
-    state.activeScreenOwner = '';
-    $('screenshare-video').srcObject = null;
-    updateStageMode();
+    if (state.activeScreenTrack) { try { state.activeScreenTrack.detach($('screenshare-video')); } catch {} }
+    state.activeScreenTrack = null; state.activeScreenOwner = '';
+    $('screenshare-video').srcObject = null; updateStageMode();
   }
 
   function updateStageMode() {
     const stage = $('stage');
-    const wbPanel = $('whiteboard-panel');
-    const ssPanel = $('screenshare-panel');
-
     stage.classList.remove('mode-grid', 'mode-whiteboard', 'mode-screenshare');
-    wbPanel.classList.add('hidden');
-    ssPanel.classList.add('hidden');
-
+    $('whiteboard-panel').classList.add('hidden');
+    $('screenshare-panel').classList.add('hidden');
     if (state.wbOpen) {
-      stage.classList.add('mode-whiteboard');
-      wbPanel.classList.remove('hidden');
+      stage.classList.add('mode-whiteboard'); $('whiteboard-panel').classList.remove('hidden');
       setTimeout(() => state.whiteboard?.resize(), 30);
     } else if (state.activeScreenTrack) {
-      stage.classList.add('mode-screenshare');
-      ssPanel.classList.remove('hidden');
+      stage.classList.add('mode-screenshare'); $('screenshare-panel').classList.remove('hidden');
     } else {
       stage.classList.add('mode-grid');
     }
   }
 
-  /* ==================== CHAT ==================== */
   function appendChatMessage({ sender, text, ts, self }) {
     const list = $('chat-messages');
-    const empty = list.querySelector('.chat-empty');
-    if (empty) empty.remove();
-
-    const box = document.createElement('div');
-    box.className = `chat-msg${self ? ' self' : ''}`;
-
-    const meta = document.createElement('div');
-    meta.className = 'chat-msg-meta';
-    const s = document.createElement('strong');
-    s.textContent = sender;
-    const t = document.createElement('span');
-    t.textContent = formatTime(ts);
+    const empty = list.querySelector('.chat-empty'); if (empty) empty.remove();
+    const box = document.createElement('div'); box.className = `chat-msg${self ? ' self' : ''}`;
+    const meta = document.createElement('div'); meta.className = 'chat-msg-meta';
+    const s = document.createElement('strong'); s.textContent = sender;
+    const t = document.createElement('span'); t.textContent = formatTime(ts);
     meta.append(s, t);
-
-    const body = document.createElement('div');
-    body.className = 'chat-msg-text';
-    body.dir = 'auto';
-    body.textContent = text;
-
-    box.append(meta, body);
-    list.appendChild(box);
-    list.scrollTop = list.scrollHeight;
+    const body = document.createElement('div'); body.className = 'chat-msg-text'; body.dir = 'auto'; body.textContent = text;
+    box.append(meta, body); list.appendChild(box); list.scrollTop = list.scrollHeight;
   }
 
   function updateChatBadge() {
     const b = $('chat-unread-badge');
-    if (state.unreadChat > 0) {
-      b.textContent = String(state.unreadChat);
-      b.classList.remove('hidden');
-    } else {
-      b.classList.add('hidden');
-    }
+    b.textContent = String(state.unreadChat);
+    b.classList.toggle('hidden', state.unreadChat <= 0);
   }
 
-  /* ==================== HOST ACTIONS ==================== */
-  async function hostAction(endpoint, payload) {
+  async function hostAction(endpoint, body = {}) {
     if (!state.hostToken) return null;
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${state.hostToken}`,
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toast(data.error || 'Host action failed.', 'err');
-        return null;
-      }
-      return data;
-    } catch {
-      toast('Unable to reach server.', 'err');
-      return null;
-    }
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.hostToken}` },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { toast(data.error || 'Host action failed.', 'err'); return null; }
+    return data;
   }
 
-  /* ==================== ROOM CONTROLS ==================== */
   function syncDockUI() {
     $('dock-mic-btn').classList.toggle('active', state.micOn);
     $('dock-mic-btn').classList.toggle('off', !state.micOn);
     $('dock-cam-btn').classList.toggle('active', state.camOn);
     $('dock-cam-btn').classList.toggle('off', !state.camOn);
     $('dock-screen-btn').classList.toggle('active', state.screenOn);
+    $('dock-audio-share-btn').classList.toggle('active', state.audioShareOn);
     $('dock-wb-btn').classList.toggle('active', state.wbOpen);
+    $('dock-hand-btn').classList.toggle('warn', state.handRaised);
     $('dock-chat-btn').classList.toggle('active', state.chatOpen);
   }
 
@@ -882,265 +989,312 @@
     $('dock-mic-btn').addEventListener('click', async () => {
       if (!state.room) return;
       state.micOn = !state.micOn;
-      try {
-        await state.room.localParticipant.setMicrophoneEnabled(state.micOn);
-      } catch {
-        state.micOn = !state.micOn;
-        toast('Failed to toggle microphone.', 'err');
-      }
-      syncDockUI();
-      renderAllParticipants();
+      try { await state.room.localParticipant.setMicrophoneEnabled(state.micOn); } catch { state.micOn = !state.micOn; }
+      syncDockUI(); renderAllParticipants();
     });
-
     $('dock-cam-btn').addEventListener('click', async () => {
       if (!state.room) return;
       state.camOn = !state.camOn;
-      try {
-        await state.room.localParticipant.setCameraEnabled(state.camOn);
-      } catch {
-        state.camOn = !state.camOn;
-        toast('Failed to toggle camera.', 'err');
-      }
-      syncDockUI();
-      renderAllParticipants();
+      try { await state.room.localParticipant.setCameraEnabled(state.camOn); } catch { state.camOn = !state.camOn; }
+      syncDockUI(); renderAllParticipants();
     });
-
     $('dock-screen-btn').addEventListener('click', async () => {
       if (!state.room) return;
       const next = !state.screenOn;
       try {
-        await state.room.localParticipant.setScreenShareEnabled(next, {
-          audio: true,
-          contentHint: 'detail',
-        });
+        await state.room.localParticipant.setScreenShareEnabled(next, { audio: true, contentHint: 'detail' });
         state.screenOn = next;
-        if (next && state.wbOpen) {
-          state.wbOpen = false;
-          updateStageMode();
-        }
-      } catch (err) {
-        if (err?.name !== 'NotAllowedError') {
-          toast('Failed to share screen.', 'err');
-        }
-      }
+        if (next && state.wbOpen) { state.wbOpen = false; updateStageMode(); }
+      } catch (err) { if (err?.name !== 'NotAllowedError') toast('Screen share failed.', 'err'); }
       syncDockUI();
+    });
+    $('dock-audio-share-btn').addEventListener('click', toggleAudioShare);
+    $('desktop-audio-volume').addEventListener('input', (e) => {
+      const vol = Number(e.target.value) / 100;
+      document.querySelectorAll('#audio-container audio[data-source="screen_share_audio"]').forEach((a) => { a.volume = vol; });
     });
 
     $('dock-wb-btn').addEventListener('click', () => {
-      state.wbOpen = !state.wbOpen;
-      updateStageMode();
-      syncDockUI();
+      state.wbOpen = !state.wbOpen; updateStageMode(); syncDockUI();
       if (state.wbOpen) sendData({ t: 'ui:wb', open: true }, true);
+    });
+    $('dock-hand-btn').addEventListener('click', () => {
+      state.handRaised = !state.handRaised;
+      const id = state.room?.localParticipant?.identity;
+      if (id) {
+        if (state.handRaised) state.raisedHands.add(id);
+        else state.raisedHands.delete(id);
+      }
+      sendData({ t: 'hand', raised: state.handRaised }, true);
+      syncDockUI(); renderAllParticipants();
+    });
+    $('dock-react-btn').addEventListener('click', () => $('react-popover').classList.toggle('hidden'));
+    document.querySelectorAll('[data-react]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const emoji = btn.dataset.react;
+        showReaction(emoji, 'You');
+        sendData({ t: 'react', emoji }, false);
+        $('react-popover').classList.add('hidden');
+      });
+    });
+
+    $('participants-btn').addEventListener('click', () => {
+      state.participantsOpen = !state.participantsOpen;
+      $('participants-drawer').classList.toggle('hidden', !state.participantsOpen);
+      if (state.participantsOpen) { state.chatOpen = false; $('chat-drawer').classList.add('hidden'); syncDockUI(); }
+    });
+    $('participants-close-btn').addEventListener('click', () => { state.participantsOpen = false; $('participants-drawer').classList.add('hidden'); });
+    $('mute-all-btn').addEventListener('click', async () => {
+      const res = await hostAction('/api/host/mute-all', {});
+      if (res) toast(`Muted ${res.mutedCount} participant(s).`, 'ok');
     });
 
     $('dock-chat-btn').addEventListener('click', () => {
       state.chatOpen = !state.chatOpen;
       $('chat-drawer').classList.toggle('hidden', !state.chatOpen);
       if (state.chatOpen) {
-        state.unreadChat = 0;
-        updateChatBadge();
-        $('chat-input').focus();
+        state.participantsOpen = false; $('participants-drawer').classList.add('hidden');
+        state.unreadChat = 0; updateChatBadge(); $('chat-input').focus();
       }
       syncDockUI();
     });
-
-    $('chat-close-btn').addEventListener('click', () => {
-      state.chatOpen = false;
-      $('chat-drawer').classList.add('hidden');
-      syncDockUI();
-    });
-
+    $('chat-close-btn').addEventListener('click', () => { state.chatOpen = false; $('chat-drawer').classList.add('hidden'); syncDockUI(); });
     $('chat-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const input = $('chat-input');
-      const text = input.value.trim();
-      if (!text) return;
-      input.value = '';
+      const text = $('chat-input').value.trim(); if (!text) return;
+      $('chat-input').value = '';
       const ts = Date.now();
       appendChatMessage({ sender: 'You', text, ts, self: true });
       await sendData({ t: 'chat', text, ts }, true);
     });
 
-    $('dock-devices-btn').addEventListener('click', () => {
-      populateDeviceSelects('room-mic-select', 'room-cam-select', 'room-speaker-select');
-      openModal('devices-modal');
-    });
-
-    $('room-mic-select').addEventListener('change', (e) => {
-      if (state.room && e.target.value) state.room.switchActiveDevice('audioinput', e.target.value).catch(() => {});
-    });
-    $('room-cam-select').addEventListener('change', (e) => {
-      if (state.room && e.target.value) state.room.switchActiveDevice('videoinput', e.target.value).catch(() => {});
-    });
-    $('room-speaker-select').addEventListener('change', (e) => {
-      if (state.room && e.target.value) state.room.switchActiveDevice('audiooutput', e.target.value).catch(() => {});
-    });
-
     $('e2ee-badge-btn').addEventListener('click', () => openModal('security-modal'));
     $('stats-pill-btn').addEventListener('click', () => openModal('stats-modal'));
     $('e2ee-alert-close').addEventListener('click', () => $('e2ee-alert-strip').classList.add('hidden'));
-
-    const doCopyInvite = async () => {
-      const ok = await copyText(E2EE.buildInviteLink(state.roomName, state.e2eeKey));
-      toast(ok ? 'Invite link (#k=...) copied.' : 'Clipboard copy failed.', ok ? 'ok' : 'err');
-    };
-    $('room-copy-invite-btn').addEventListener('click', doCopyInvite);
-    $('modal-copy-invite-btn').addEventListener('click', doCopyInvite);
-
     $('host-lock-btn').addEventListener('click', async () => {
       const res = await hostAction('/api/host/lock', { locked: !state.locked });
-      if (res) {
-        state.locked = res.locked;
-        updateLockUI();
-        toast(state.locked ? 'Room locked.' : 'Room unlocked.', 'ok');
+      if (res) { state.locked = res.locked; updateLockUI(); toast(state.locked ? 'Room locked.' : 'Room unlocked.', 'ok'); }
+    });
+
+    $('room-copy-invite-btn').addEventListener('click', () => {
+      $('create-signed-invite-btn').classList.toggle('hidden', !(state.role === 'host' && state.hostToken));
+      openModal('invite-modal');
+    });
+    $('copy-raw-invite-btn').addEventListener('click', async () => {
+      await copyText(E2EE.buildInviteLink(state.roomName, state.e2eeKey));
+      toast('Room invite link (#k=...) copied.', 'ok');
+    });
+    $('create-signed-invite-btn').addEventListener('click', async () => {
+      const ttlHours = Number($('inv-ttl').value) || 24;
+      const maxUses = Number($('inv-uses').value) || 4;
+      const res = await hostAction('/api/invites', { room: state.roomName, role: 'guest', ttlHours, maxUses });
+      if (res?.invite?.token) {
+        const link = E2EE.buildInviteLink(res.invite.room, state.e2eeKey, res.invite.token);
+        await copyText(link);
+        closeModal('invite-modal');
+        toast('Expiring guest invite link copied.', 'ok');
       }
     });
 
     $('dock-leave-btn').addEventListener('click', () => leaveRoom(true));
 
-    document.addEventListener('keydown', (e) => {
-      if (!state.wbOpen || !state.whiteboard) return;
-      if (document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) state.whiteboard.redo();
-        else state.whiteboard.undo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        state.whiteboard.redo();
+    // Push-to-Talk (hold Space while muted) + Whiteboard Undo/Redo
+    document.addEventListener('keydown', async (e) => {
+      if (!state.room) return;
+      if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+      if (e.code === 'Space' && !e.repeat && !state.micOn && !state.pttActive) {
+        e.preventDefault(); state.pttActive = true;
+        try { await state.room.localParticipant.setMicrophoneEnabled(true); } catch {}
+        toast('Push-to-Talk active');
+      } else if (state.wbOpen && state.whiteboard && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault(); if (e.shiftKey) state.whiteboard.redo(); else state.whiteboard.undo();
+      } else if (state.wbOpen && state.whiteboard && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault(); state.whiteboard.redo();
+      }
+    });
+    document.addEventListener('keyup', async (e) => {
+      if (e.code === 'Space' && state.pttActive && state.room) {
+        state.pttActive = false;
+        try { await state.room.localParticipant.setMicrophoneEnabled(false); } catch {}
       }
     });
   }
 
-  /* ==================== LIVE LATENCY / NETWORK STATS ==================== */
+  /* ==================== COMPANION E2EE MESSENGER ==================== */
+  async function initCompanionCrypto() {
+    if (!state.user || !state.sessionToken) return;
+    try {
+      state.dmKeyPair = await E2EE.getOrCreateIdentityKeyPair(`dm-${state.user.id}`);
+      await fetch('/api/messages/pubkey', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.sessionToken}` },
+        body: JSON.stringify({ pubKeyJwk: state.dmKeyPair.publicJwk }),
+      });
+    } catch {}
+  }
+
+  function bindDmEvents() {
+    $('lobby-dm-btn').addEventListener('click', async () => {
+      openModal('dm-modal');
+      await loadDmPeers();
+      startDmPoll();
+    });
+    $('dm-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!state.dmActivePeer || !state.dmActivePeer.pubKeyJwk || !state.dmKeyPair) return;
+      const text = $('dm-input').value.trim(); if (!text) return;
+      $('dm-input').value = '';
+      try {
+        const enc = await E2EE.encryptDirectMessage(state.dmKeyPair.privateKey, state.dmActivePeer.pubKeyJwk, text);
+        const res = await fetch('/api/messages/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.sessionToken}` },
+          body: JSON.stringify({ to: state.dmActivePeer.id, ciphertext: enc.ciphertext, iv: enc.iv, senderPubJwk: state.dmKeyPair.publicJwk }),
+        });
+        if (!res.ok) return toast('Failed to send encrypted message.', 'err');
+        await loadDmMessages();
+      } catch { toast('Encryption error.', 'err'); }
+    });
+  }
+
+  async function loadDmPeers() {
+    if (!state.sessionToken) return;
+    const res = await fetch('/api/messages/peers', { headers: { Authorization: `Bearer ${state.sessionToken}` } });
+    if (!res.ok) return;
+    const data = await res.json();
+    state.dmPeers = data.peers || [];
+    const list = $('dm-peer-list'); list.innerHTML = '';
+    if (!state.dmPeers.length) {
+      const e = document.createElement('div'); e.className = 'chat-empty'; e.textContent = 'No other registered users yet.';
+      list.appendChild(e); return;
+    }
+    for (const peer of state.dmPeers) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `dm-peer-btn${state.dmActivePeer?.id === peer.id ? ' active' : ''}`;
+      const nm = document.createElement('strong'); nm.textContent = peer.displayName;
+      const sub = document.createElement('span'); sub.className = 'dm-peer-sub';
+      sub.textContent = peer.keyFingerprint ? `🔑 ${peer.keyFingerprint}` : 'No key yet';
+      b.append(nm, sub);
+      b.addEventListener('click', async () => {
+        state.dmActivePeer = peer;
+        $('dm-thread-header').textContent = `${peer.displayName}${peer.keyFingerprint ? ` · ${peer.keyFingerprint}` : ''}`;
+        const ready = Boolean(peer.pubKeyJwk);
+        $('dm-input').disabled = !ready; $('dm-send-btn').disabled = !ready;
+        await loadDmPeers();
+        await loadDmMessages();
+      });
+      list.appendChild(b);
+    }
+  }
+
+  async function loadDmMessages() {
+    if (!state.dmActivePeer || !state.dmKeyPair) return;
+    const res = await fetch(`/api/messages/inbox?with=${encodeURIComponent(state.dmActivePeer.id)}`, {
+      headers: { Authorization: `Bearer ${state.sessionToken}` },
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const box = $('dm-messages'); box.innerHTML = '';
+    if (!data.messages.length) {
+      const e = document.createElement('div'); e.className = 'chat-empty'; e.textContent = 'No messages yet.';
+      box.appendChild(e); return;
+    }
+    for (const m of data.messages) {
+      const isSelf = m.from === state.user.id;
+      const peerKey = isSelf ? state.dmActivePeer.pubKeyJwk : m.senderPubJwk;
+      let text = '[Undecryptable]';
+      try {
+        if (peerKey) text = await E2EE.decryptDirectMessage(state.dmKeyPair.privateKey, peerKey, m.ciphertext, m.iv);
+      } catch {}
+      const item = document.createElement('div'); item.className = `chat-msg${isSelf ? ' self' : ''}`;
+      const meta = document.createElement('div'); meta.className = 'chat-msg-meta';
+      const s = document.createElement('strong'); s.textContent = isSelf ? 'You' : state.dmActivePeer.displayName;
+      const t = document.createElement('span'); t.textContent = formatTime(m.ts);
+      meta.append(s, t);
+      const body = document.createElement('div'); body.className = 'chat-msg-text'; body.dir = 'auto'; body.textContent = text;
+      item.append(meta, body); box.appendChild(item);
+    }
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function startDmPoll() {
+    stopDmPoll();
+    state.dmPollTimer = setInterval(() => {
+      if (state.dmActivePeer) loadDmMessages();
+    }, 3000);
+  }
+  function stopDmPoll() {
+    if (state.dmPollTimer) { clearInterval(state.dmPollTimer); state.dmPollTimer = null; }
+  }
+
+  /* ==================== STATS & CLEANUP ==================== */
   function startStatsLoop() {
     if (state.statsTimer) clearInterval(state.statsTimer);
-    state.prevBytesSent = 0;
-    state.prevBytesRecv = 0;
-    state.prevStatsTs = Date.now();
-
+    state.prevBytesSent = 0; state.prevBytesRecv = 0; state.prevStatsTs = Date.now();
     state.statsTimer = setInterval(async () => {
       if (!state.room || state.room.state !== LK.ConnectionState.Connected) return;
       try {
-        const pc =
-          state.room.engine?.pcManager?.subscriber?.pc ||
-          state.room.engine?.pcManager?.publisher?.pc;
-        if (!pc || typeof pc.getStats !== 'function') return;
-
+        const pc = state.room.engine?.pcManager?.subscriber?.pc || state.room.engine?.pcManager?.publisher?.pc;
+        if (!pc?.getStats) return;
         const stats = await pc.getStats();
-        let rttMs = null;
-        let proto = '';
-        let candType = '';
-        let bytesSent = 0;
-        let bytesRecv = 0;
-        let packetsRecv = 0;
-        let packetsLost = 0;
-
-        const candidates = new Map();
-        stats.forEach((r) => {
-          if (r.type === 'local-candidate' || r.type === 'remote-candidate') {
-            candidates.set(r.id, r);
-          }
-        });
-
+        let rttMs = null, proto = '', candType = '', tx = 0, rx = 0, pr = 0, pl = 0;
+        const cands = new Map();
+        stats.forEach((r) => { if (r.type === 'local-candidate' || r.type === 'remote-candidate') cands.set(r.id, r); });
         stats.forEach((r) => {
           if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded') && r.currentRoundTripTime !== undefined) {
             rttMs = Math.round(r.currentRoundTripTime * 1000);
-            const lc = candidates.get(r.localCandidateId);
-            const rc = candidates.get(r.remoteCandidateId);
+            const lc = cands.get(r.localCandidateId), rc = cands.get(r.remoteCandidateId);
             proto = (rc?.protocol || lc?.protocol || '').toUpperCase();
             candType = lc?.candidateType || rc?.candidateType || '';
-          } else if (r.type === 'outbound-rtp' && typeof r.bytesSent === 'number') {
-            bytesSent += r.bytesSent;
-          } else if (r.type === 'inbound-rtp' && typeof r.bytesReceived === 'number') {
-            bytesRecv += r.bytesReceived;
-            packetsRecv += r.packetsReceived || 0;
-            packetsLost += r.packetsLost || 0;
-          }
+          } else if (r.type === 'outbound-rtp' && typeof r.bytesSent === 'number') tx += r.bytesSent;
+          else if (r.type === 'inbound-rtp' && typeof r.bytesReceived === 'number') { rx += r.bytesReceived; pr += r.packetsReceived || 0; pl += r.packetsLost || 0; }
         });
-
-        const pubPc = state.room.engine?.pcManager?.publisher?.pc;
-        if (pubPc && pubPc !== pc) {
-          const pubStats = await pubPc.getStats();
-          pubStats.forEach((r) => {
-            if (r.type === 'outbound-rtp' && typeof r.bytesSent === 'number') bytesSent += r.bytesSent;
-            if (rttMs === null && r.type === 'candidate-pair' && r.nominated && r.currentRoundTripTime !== undefined) {
-              rttMs = Math.round(r.currentRoundTripTime * 1000);
-              const lc = pubStats.get(r.localCandidateId);
-              const rc = pubStats.get(r.remoteCandidateId);
-              proto = (rc?.protocol || lc?.protocol || '').toUpperCase();
-              candType = lc?.candidateType || rc?.candidateType || '';
-            }
-          });
-        }
-
-        const now = Date.now();
-        const dtSec = Math.max(0.5, (now - state.prevStatsTs) / 1000);
-        const txKbps = state.prevBytesSent > 0 ? Math.max(0, Math.round(((bytesSent - state.prevBytesSent) * 8) / dtSec / 1000)) : 0;
-        const rxKbps = state.prevBytesRecv > 0 ? Math.max(0, Math.round(((bytesRecv - state.prevBytesRecv) * 8) / dtSec / 1000)) : 0;
-        state.prevBytesSent = bytesSent;
-        state.prevBytesRecv = bytesRecv;
-        state.prevStatsTs = now;
-
-        const lossPct = packetsRecv + packetsLost > 0 ? ((packetsLost / (packetsRecv + packetsLost)) * 100).toFixed(1) : '0.0';
-        const transportLabel = proto
-          ? candType === 'relay'
-            ? `${proto} Relay`
-            : `${proto} Direct`
+        const now = Date.now(), dt = Math.max(0.5, (now - state.prevStatsTs) / 1000);
+        const txK = state.prevBytesSent > 0 ? Math.max(0, Math.round(((tx - state.prevBytesSent) * 8) / dt / 1000)) : 0;
+        const rxK = state.prevBytesRecv > 0 ? Math.max(0, Math.round(((rx - state.prevBytesRecv) * 8) / dt / 1000)) : 0;
+        state.prevBytesSent = tx; state.prevBytesRecv = rx; state.prevStatsTs = now;
+        const loss = pr + pl > 0 ? ((pl / (pr + pl)) * 100).toFixed(1) : '0.0';
+        const transport = proto
+          ? (candType === 'relay' ? (state.effectiveTransportMode === 'tls' ? 'TCP/TLS Relay' : `${proto} Relay`) : `${proto} Direct`)
           : '--';
-
         $('latency-text').textContent = rttMs !== null ? `${rttMs} ms` : '-- ms';
-        $('transport-text').textContent = transportLabel;
+        $('transport-text').textContent = transport;
         $('stat-rtt').textContent = rttMs !== null ? `${rttMs} ms` : '-- ms';
-        $('stat-transport').textContent = transportLabel;
-        $('stat-tx').textContent = `${txKbps} kbps`;
-        $('stat-rx').textContent = `${rxKbps} kbps`;
-        $('stat-loss').textContent = `${lossPct} %`;
-
+        $('stat-transport').textContent = transport;
+        $('stat-tx').textContent = `${txK} kbps`;
+        $('stat-rx').textContent = `${rxK} kbps`;
+        $('stat-loss').textContent = `${loss} %`;
         const pill = $('stats-pill-btn');
         pill.classList.remove('secure', 'warn', 'bad');
-        if (rttMs !== null) {
-          if (rttMs < 90) pill.classList.add('secure');
-          else if (rttMs < 200) pill.classList.add('warn');
-          else pill.classList.add('bad');
-        }
+        if (rttMs !== null) pill.classList.add(rttMs < 90 ? 'secure' : rttMs < 200 ? 'warn' : 'bad');
       } catch {}
     }, 2000);
   }
 
-  /* ==================== CLEANUP / LEAVE ==================== */
   function cleanupSession() {
-    if (state.statsTimer) {
-      clearInterval(state.statsTimer);
-      state.statsTimer = null;
-    }
-    if (state.whiteboard) {
-      state.whiteboard.destroy();
-      state.whiteboard = null;
-    }
-    if (state.e2eeCtx) {
-      state.e2eeCtx.cleanup();
-      state.e2eeCtx = null;
-    }
+    if (state.statsTimer) { clearInterval(state.statsTimer); state.statsTimer = null; }
+    if (state.sessionTimer) { clearInterval(state.sessionTimer); state.sessionTimer = null; }
+    if (state.whiteboard) { state.whiteboard.destroy(); state.whiteboard = null; }
+    if (state.e2eeCtx) { state.e2eeCtx.cleanup(); state.e2eeCtx = null; }
+    if (state.audioShareTrack) { try { state.audioShareTrack.stop(); } catch {} state.audioShareTrack = null; }
+    Transport.clearCandidateFilter();
     $('audio-container').innerHTML = '';
     clearScreenShare();
   }
 
-  async function leaveRoom(callDisconnect) {
-    const r = state.room;
-    state.room = null;
-    if (r && callDisconnect) {
-      try { await r.disconnect(); } catch {}
-    }
+  async function leaveRoom(disconnect) {
+    const r = state.room; state.room = null;
+    if (r && disconnect) { try { await r.disconnect(); } catch {} }
     cleanupSession();
-
     $('room-screen').classList.add('hidden');
     $('lobby-screen').classList.remove('hidden');
-    $('chat-messages').innerHTML = '<div class="chat-empty">Messages are encrypted client-side and never stored on the server.</div>';
+    $('chat-messages').innerHTML = '<div class="chat-empty">Room messages are encrypted in-browser and never stored on the server.</div>';
     $('chat-drawer').classList.add('hidden');
-    const badge = $('e2ee-badge-btn');
-    badge.classList.add('secure');
-    badge.classList.remove('bad');
+    $('participants-drawer').classList.add('hidden');
+    $('desktop-audio-pill').classList.add('hidden');
+    $('e2ee-badge-btn').classList.add('secure');
+    $('e2ee-badge-btn').classList.remove('bad');
     state.hostToken = null;
     await startLobbyPreview();
   }

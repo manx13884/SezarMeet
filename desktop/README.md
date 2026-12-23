@@ -1,17 +1,20 @@
-# Secure Room Desktop (Windows & Linux)
+# Secure Room Desktop v2.0 (Windows & Linux)
 
-A fast, dense, native-feeling **Electron** desktop client for **LiveKit E2EE Secure Room**, fully wire-compatible with the web app (`AES-256-GCM` via `RTCRtpScriptTransform` + `livekit-client.e2ee.worker.js`).
+A fast, dense, native-feeling **Electron** desktop client for **LiveKit E2EE Secure Room v2.0**, fully wire-compatible with the web app (`AES-256-GCM` via `RTCRtpScriptTransform` + `livekit-client.e2ee.worker.js`).
 
-## Highlights
-- **Custom frameless titlebar** (`30px` chrome with window controls and active `server / room` breadcrumb).
-- **Native screen & window picker** via `desktopCapturer` with live thumbnails (plus optional Windows system audio loopback).
-- **System tray & global shortcuts:** `Ctrl+Shift+M` (mute/unmute), `Ctrl+Shift+V` (camera on/off), optional minimize-to-tray on close.
-- **Zero-knowledge & hardened:**
-  - `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`.
-  - Runs from privileged local `app://secure-room` origin (zero open local ports, full `isSecureContext`).
-  - Zero-knowledge IPC API bridge: requires HTTPS (except `127.0.0.1`/`localhost`), rejects forbidden E2EE key fields before any HTTP request leaves the app, and needs **no CORS changes** on your server.
-  - Only saves non-secret preferences (`serverUrl`, `displayName`, `lastRoom`, `minimizeToTray`) — **passwords and E2EE keys stay strictly in RAM**.
-- **Paste Invite & Deep Links:** Click **Paste Invite** (or open a `secureroom://join?server=https://...&room=...#k=...` link) to populate Server URL, Room ID, and E2EE key in one click.
+## Highlights (v2.0)
+- **One-time Server URL setup:** Enter your webinar server URL once on first launch; edit anytime inside **Settings** (changing server URL cleanly resets server-scoped pairing/session tokens).
+- **Works on desktop-only servers:** Connects directly to `/api/*` via the hardened IPC bridge even when the server sets `WEB_CLIENT_ENABLED=false`.
+- **Dual Auth Modes (`both` | `registered` | `guest`):**
+  - **Account mode:** Server pairing/verification code → Username & Password → change password anytime in Settings.
+  - **Guest / Invite mode:** Join with expiring invite links (`secureroom://` deep links or room passwords).
+- **Auto-generated 256-bit E2EE keys** (zero-knowledge IPC bridge blocks E2EE keys from ever leaving the client).
+- **Transport Mode Override:** Uses server default/enforced mode (`auto`, `tcp`, `tls`) automatically, with manual override in **Settings** (`Auto UDP Direct`, `TCP Only`, `TCP/TLS Port 443`).
+- **Native Screen, Single-Window & Standalone Audio Sharing:**
+  - `desktopCapturer` thumbnail picker for entire screens or **single application windows**.
+  - Dedicated **Audio** dock button for **standalone desktop audio share** (no video, Windows loopback native) plus combined screen+audio share and remote audio volume slider.
+- **Companion E2EE Messenger:** Basic encrypted direct messages (non-extractable **ECDH P-256 + HKDF-SHA256 + AES-256-GCM**) for registered users.
+- **Custom frameless titlebar** (`30px`), system tray, global shortcuts (`Ctrl+Shift+M`, `Ctrl+Shift+V`), Push-to-Talk (`Space` when muted), raise hand, reactions, pin speaker, Mute All, and `secureroom://` deep links.
 
 ## Build Commands
 
@@ -30,18 +33,17 @@ npm start
 ```bash
 npm run build:linux
 # Outputs in desktop/dist/:
-#   SecureRoom-1.0.0-x64.AppImage
-#   SecureRoom-1.0.0-x64.deb
+#   SecureRoom-2.0.0-x64.AppImage
+#   SecureRoom-2.0.0-x64.deb
 ```
 
 ### Build Windows packages (`NSIS` installer & `Portable` `.exe`)
-Run on Windows (or via the included GitHub Actions workflow `.github/workflows/desktop-build.yml`):
 ```bash
 npm run build:win
 # Outputs in desktop/dist/:
-#   SecureRoom-1.0.0-x64-nsis.exe
-#   SecureRoom-1.0.0-x64-portable.exe
+#   SecureRoom-2.0.0-x64-Setup.exe
+#   SecureRoom-2.0.0-x64-Portable.exe
 ```
 
-## Automated Cross-Platform Builds (CI)
-Push a version tag (`git tag v1.0.0 && git push --tags`) or manually trigger **Build Desktop Apps (Windows & Linux)** in GitHub Actions to produce ready-to-download Windows `.exe` and Linux `.AppImage` / `.deb` artifacts.
+## Automated Releases (GitHub Actions)
+Pushing a `v*` tag triggers [.github/workflows/desktop-build.yml](../.github/workflows/desktop-build.yml) to build native Windows and Linux installers and publish them + `SHA256SUMS.txt` directly to the **[GitHub Releases](https://github.com/manx13884/livekit-webinar-e2ee/releases)** page.

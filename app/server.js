@@ -2,34 +2,55 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
+import { AccessToken, RoomServiceClient, TrackSource, TrackType } from 'livekit-server-sdk';
+import {
+  StateStore,
+  safeEqualString,
+  verifyPasswordHash,
+} from './lib/store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, 'public');
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number.parseInt(process.env.PORT || '18440', 10);
+const SERVER_NAME = (process.env.SERVER_NAME || 'Secure Room').trim().slice(0, 60);
+const WEB_CLIENT_ENABLED = (process.env.WEB_CLIENT_ENABLED || 'true').toLowerCase() !== 'false';
 const LIVEKIT_INTERNAL_URL = process.env.LIVEKIT_INTERNAL_URL || 'http://127.0.0.1:18880';
 const LIVEKIT_PUBLIC_URL = process.env.LIVEKIT_PUBLIC_URL || '';
 const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || '';
 const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || '';
 const HOST_PASSWORD = process.env.HOST_PASSWORD || '';
 const GUEST_PASSWORD = process.env.GUEST_PASSWORD || '';
+
+// Auth modes: 'both' (registered + invite links), 'registered' (admin accounts only), 'guest' (invite links only)
+const rawAuthMode = (process.env.AUTH_MODE || 'both').toLowerCase().trim();
+const AUTH_MODE = ['both', 'registered', 'guest'].includes(rawAuthMode) ? rawAuthMode : 'both';
+const REQUIRE_PAIRING_CODE = (process.env.REQUIRE_PAIRING_CODE || 'true').toLowerCase() !== 'false';
+
+// Transport defaults: 'auto' (UDP Direct + fallback), 'tcp' (ICE/TCP), 'tls' (TURN/TLS port 443 relay)
+const rawTransport = (process.env.DEFAULT_TRANSPORT_MODE || 'auto').toLowerCase().trim();
+const DEFAULT_TRANSPORT_MODE = ['auto', 'tcp', 'tls'].includes(rawTransport) ? rawTransport : 'auto';
+const FORCE_TRANSPORT_MODE = (process.env.FORCE_TRANSPORT_MODE || 'false').toLowerCase() === 'true';
+
+// Optional TURN/TLS configuration (e.g., existing coturn with static-auth-secret)
+const TURN_TLS_HOST = (process.env.TURN_TLS_HOST || '').trim();
+const TURN_TLS_PORT = Number.parseInt(process.env.TURN_TLS_PORT || '443', 10);
+const TURN_TLS_SECRET = process.env.TURN_TLS_SECRET || '';
+const TURN_TLS_CONFIGURED = Boolean(TURN_TLS_HOST && TURN_TLS_SECRET);
+
 const MAX_PARTICIPANTS = Math.max(2, Math.min(16, Number.parseInt(process.env.MAX_PARTICIPANTS || '4', 10)));
 const DEFAULT_ROOM = sanitizeRoom(process.env.DEFAULT_ROOM || 'team-room') || 'team-room';
 const ALLOW_CUSTOM_ROOMS = (process.env.ALLOW_CUSTOM_ROOMS || 'true').toLowerCase() === 'true';
-
-// Ephemeral HMAC key for short-lived host action tokens (never leaves server memory)
-const HOST_SESSION_SECRET = crypto.randomBytes(32);
 
 if (!LIVEKIT_API_KEY || !LIVEKIT_API_SECRET) {
   console.error('FATAL: LIVEKIT_API_KEY and LIVEKIT_API_SECRET must be set.');
   process.exit(1);
 }
-if (!HOST_PASSWORD) {
-  console.error('FATAL: HOST_PASSWORD must be set.');
-  process.exit(1);
-}
+
+const store = new StateStore();
+const SESSION_SECRET = store.getSessionSecret();
+const HOST_SESSION_SECRET = crypto.randomBytes(32);
 
 const roomService = new RoomServiceClient(
   LIVEKIT_INTERNAL_URL,
@@ -37,9 +58,9 @@ const roomService = new RoomServiceClient(
   LIVEKIT_API_SECRET
 );
 
-// In-memory state only (zero disk persistence, zero E2EE key storage)
 const lockedRooms = new Set();
 const rateLimitBuckets = new Map();
+
 const FORBIDDEN_E2EE_FIELDS = [
   'e2eeKey',
   'e2ee_key',
@@ -52,7 +73,11 @@ const FORBIDDEN_E2EE_FIELDS = [
   'passphrase',
   'secretKey',
   'secret_key',
+  'privateKey',
+  'private_key',
 ];
+
+const FORBIDDEN_PLAINTEXT_MSG_FIELDS = ['text', 'message', 'body', 'content', 'plaintext'];
 
 function sanitizeRoom(value) {
   if (typeof value !== 'string') return '';
@@ -66,15 +91,6 @@ function sanitizeDisplayName(value) {
   return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40);
 }
 
-function safeEqual(input, expected) {
-  if (typeof input !== 'string' || typeof expected !== 'string' || expected.length === 0) {
-    return false;
-  }
-  const a = crypto.createHash('sha256').update(input, 'utf8').digest();
-  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
-  return crypto.timingSafeEqual(a, b);
-}
-
 function checkRateLimit(ip, bucket = 'auth', maxAttempts = 20, windowMs = 60_000) {
   const key = `${bucket}:${ip}`;
   const now = Date.now();
@@ -83,9 +99,7 @@ function checkRateLimit(ip, bucket = 'auth', maxAttempts = 20, windowMs = 60_000
     rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
     return true;
   }
-  if (entry.count >= maxAttempts) {
-    return false;
-  }
+  if (entry.count >= maxAttempts) return false;
   entry.count += 1;
   return true;
 }
@@ -95,41 +109,132 @@ setInterval(() => {
   for (const [key, entry] of rateLimitBuckets.entries()) {
     if (now >= entry.resetAt) rateLimitBuckets.delete(key);
   }
+  store.pruneExpired();
 }, 120_000).unref();
 
-function signHostToken(room, identity) {
-  const payload = Buffer.from(
-    JSON.stringify({
-      r: room,
-      i: identity,
-      exp: Date.now() + 6 * 60 * 60 * 1000,
-    })
-  ).toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', HOST_SESSION_SECRET)
-    .update(payload)
-    .digest('base64url');
+function hmacSign(secret, obj) {
+  const payload = Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifyHostToken(token) {
+function hmacVerify(secret, token) {
   if (typeof token !== 'string' || !token.includes('.')) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
-  const expectedSig = crypto
-    .createHmac('sha256', HOST_SESSION_SECRET)
-    .update(payload)
-    .digest('base64url');
-  if (!safeEqual(sig, expectedSig)) return null;
+  const expected = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  if (!safeEqualString(sig, expected)) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (!data || typeof data.r !== 'string' || typeof data.exp !== 'number') return null;
-    if (Date.now() > data.exp) return null;
+    if (!data || typeof data.exp !== 'number' || Date.now() > data.exp) return null;
     return data;
   } catch {
     return null;
   }
+}
+
+function signDeviceToken() {
+  return hmacSign(SESSION_SECRET, {
+    k: 'dev',
+    pv: store.getPairingVersion(),
+    exp: Date.now() + 365 * 24 * 60 * 60 * 1000,
+  });
+}
+
+function verifyDeviceToken(token) {
+  const data = hmacVerify(SESSION_SECRET, token);
+  if (!data || data.k !== 'dev') return false;
+  return data.pv === store.getPairingVersion();
+}
+
+function signUserSession(user) {
+  return hmacSign(SESSION_SECRET, {
+    k: 'usr',
+    uid: user.id,
+    tv: user.tokenVersion || 1,
+    exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+  });
+}
+
+function verifyUserSession(token) {
+  const data = hmacVerify(SESSION_SECRET, token);
+  if (!data || data.k !== 'usr' || !data.uid) return null;
+  const user = store.findUserById(data.uid);
+  if (!user) return null;
+  if ((user.tokenVersion || 1) !== data.tv) return null;
+  return user;
+}
+
+function signHostToken(room, identity) {
+  return hmacSign(HOST_SESSION_SECRET, {
+    r: room,
+    i: identity,
+    exp: Date.now() + 6 * 60 * 60 * 1000,
+  });
+}
+
+function verifyHostToken(token) {
+  const data = hmacVerify(HOST_SESSION_SECRET, token);
+  if (!data || typeof data.r !== 'string') return null;
+  return data;
+}
+
+function extractBearer(req) {
+  const auth = req.headers.authorization || '';
+  return auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+}
+
+function requireUser(req, res, next) {
+  const user = verifyUserSession(extractBearer(req));
+  if (!user) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  }
+  req.user = user;
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  const user = verifyUserSession(extractBearer(req));
+  if (!user || user.role !== 'admin') {
+    return res.status(403).json({ error: 'Administrator privileges required.' });
+  }
+  req.user = user;
+  next();
+}
+
+function requireHost(req, res, next) {
+  const bearer = extractBearer(req);
+  const hostSess = verifyHostToken(bearer);
+  if (hostSess) {
+    req.hostSession = hostSess;
+    return next();
+  }
+  const user = verifyUserSession(bearer);
+  if (user && (user.role === 'admin' || user.role === 'host')) {
+    const room = sanitizeRoom(req.body?.room) || DEFAULT_ROOM;
+    req.hostSession = { r: room, i: user.id };
+    return next();
+  }
+  return res.status(403).json({ error: 'Invalid or expired host session.' });
+}
+
+function buildTurnCredentials(identity) {
+  if (!TURN_TLS_CONFIGURED) return [];
+  // Standard coturn REST API time-limited HMAC-SHA1 credential
+  const expiry = Math.floor(Date.now() / 1000) + 12 * 3600;
+  const username = `${expiry}:${identity}`;
+  const credential = crypto
+    .createHmac('sha1', TURN_TLS_SECRET)
+    .update(username)
+    .digest('base64');
+  return [
+    {
+      urls: [`turns:${TURN_TLS_HOST}:${TURN_TLS_PORT}?transport=tcp`],
+      username,
+      credential,
+    },
+  ];
 }
 
 function resolvePublicLiveKitUrl(req) {
@@ -143,15 +248,16 @@ function getClientIp(req) {
   return req.ip || req.socket.remoteAddress || 'unknown';
 }
 
-function requireHost(req, res, next) {
-  const auth = req.headers.authorization || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  const session = verifyHostToken(token);
-  if (!session) {
-    return res.status(403).json({ error: 'Invalid or expired host session.' });
+function rejectForbiddenKeys(body, res) {
+  for (const field of FORBIDDEN_E2EE_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(body, field)) {
+      res.status(400).json({
+        error: 'E2EE encryption keys must never be sent to the server.',
+      });
+      return true;
+    }
   }
-  req.hostSession = session;
-  next();
+  return false;
 }
 
 const app = express();
@@ -175,76 +281,306 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '32kb' }));
+app.use(express.json({ limit: '64kb' }));
 
-app.use(
-  '/vendor',
-  express.static(path.join(publicDir, 'vendor'), {
-    maxAge: '1d',
-    immutable: false,
-    setHeaders(res, filePath) {
-      if (filePath.endsWith('.js') || filePath.endsWith('.mjs')) {
-        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      }
-    },
-  })
-);
-app.use(express.static(publicDir, { maxAge: '1h' }));
+if (WEB_CLIENT_ENABLED) {
+  app.use(
+    '/vendor',
+    express.static(path.join(publicDir, 'vendor'), {
+      maxAge: '1d',
+      setHeaders(res, filePath) {
+        if (filePath.endsWith('.js') || filePath.endsWith('.mjs')) {
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        }
+      },
+    })
+  );
+  app.use(express.static(publicDir, { maxAge: '1h' }));
+} else {
+  const disabledHtml = `<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Desktop Client Required</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin:0; min-height:100vh; display:grid; place-items:center; background:#0b0f14; color:#e6edf3; font-family:system-ui,-apple-system,sans-serif; padding:24px; }
+    .card { max-width:420px; border:1px solid #26303d; background:#121821; border-radius:10px; padding:24px; }
+    h1 { margin:0 0 8px; font-size:17px; }
+    p { margin:0; color:#9aa7b4; font-size:13px; line-height:1.6; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Web client is disabled</h1>
+    <p>This server is configured for installed desktop clients only. Open the Secure Room desktop app (Windows / Linux) and connect using this server URL.</p>
+  </div>
+</body>
+</html>`;
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api/')) return next();
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.accepts('html')) {
+      return res.status(403).type('html').send(disabledHtml);
+    }
+    return res.status(403).json({
+      error: 'Web client is disabled on this server. Please use the Secure Room desktop client.',
+    });
+  });
+}
 
+// ==================== PUBLIC CONFIG & HEALTH ====================
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'webinar-lk-web' });
+  res.json({ ok: true, service: 'webinar-lk-web', version: '2.0.0', webClientEnabled: WEB_CLIENT_ENABLED });
 });
 
 app.get('/api/config', (_req, res) => {
   res.json({
+    version: '2.0.0',
+    serverName: SERVER_NAME,
+    webClientEnabled: WEB_CLIENT_ENABLED,
+    authMode: AUTH_MODE,
+    requiresPairing: REQUIRE_PAIRING_CODE && AUTH_MODE !== 'guest',
+    hasLegacyPasswords: Boolean(HOST_PASSWORD || GUEST_PASSWORD),
     defaultRoom: DEFAULT_ROOM,
     allowCustomRooms: ALLOW_CUSTOM_ROOMS,
     maxParticipants: MAX_PARTICIPANTS,
-    requiresPassword: true,
     e2eeRequired: true,
     e2eeKeySize: 256,
     e2eeMinKeyLength: 16,
+    transport: {
+      defaultMode: DEFAULT_TRANSPORT_MODE,
+      forceMode: FORCE_TRANSPORT_MODE,
+      turnTlsConfigured: TURN_TLS_CONFIGURED,
+    },
   });
 });
 
-app.post('/api/token', async (req, res) => {
+// ==================== SERVER PAIRING & REGISTERED AUTH ====================
+app.post('/api/auth/pair', (req, res) => {
   const ip = getClientIp(req);
-  if (!checkRateLimit(ip, 'token', 20, 60_000)) {
-    return res.status(429).json({ error: 'Too many attempts. Please wait a minute and try again.' });
+  if (!checkRateLimit(ip, 'pair', 12, 60_000)) {
+    return res.status(429).json({ error: 'Too many verification attempts. Please wait a minute.' });
   }
+  const code = String(req.body?.code || '').trim().toUpperCase();
+  if (!safeEqualString(code, store.getPairingCode())) {
+    return res.status(401).json({ error: 'Invalid server verification code.' });
+  }
+  return res.json({ ok: true, deviceToken: signDeviceToken() });
+});
 
+app.post('/api/auth/login', (req, res) => {
+  const ip = getClientIp(req);
+  if (!checkRateLimit(ip, 'login', 15, 60_000)) {
+    return res.status(429).json({ error: 'Too many login attempts. Please wait a minute.' });
+  }
+  if (AUTH_MODE === 'guest') {
+    return res.status(403).json({ error: 'Registered user sign-in is disabled on this server.' });
+  }
   const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rejectForbiddenKeys(body, res)) return;
 
-  // Strictly enforce zero-knowledge: reject any request trying to transmit E2EE key material
-  for (const field of FORBIDDEN_E2EE_FIELDS) {
-    if (Object.prototype.hasOwnProperty.call(body, field)) {
-      return res.status(400).json({
-        error: 'E2EE encryption keys must never be sent to the server.',
+  if (REQUIRE_PAIRING_CODE) {
+    const devToken = String(req.headers['x-device-token'] || body.deviceToken || '');
+    if (!verifyDeviceToken(devToken)) {
+      return res.status(403).json({
+        error: 'Device verification required. Enter the server pairing code first.',
+        needsPairing: true,
       });
     }
   }
 
-  const name = sanitizeDisplayName(body.name);
-  const password = typeof body.password === 'string' ? body.password : '';
-  const requestedRoom = ALLOW_CUSTOM_ROOMS ? sanitizeRoom(body.room) : DEFAULT_ROOM;
-  const room = requestedRoom || DEFAULT_ROOM;
+  const user = store.findUserByUsername(body.username);
+  if (!user || !verifyPasswordHash(body.password, user.passHash)) {
+    return res.status(401).json({ error: 'Invalid username or password.' });
+  }
 
-  if (!name || name.length < 2) {
+  const sessionToken = signUserSession(user);
+  return res.json({
+    sessionToken,
+    user: {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName,
+      role: user.role,
+      keyFingerprint: user.keyFingerprint || '',
+    },
+  });
+});
+
+app.get('/api/auth/me', requireUser, (req, res) => {
+  const u = req.user;
+  res.json({
+    user: {
+      id: u.id,
+      username: u.username,
+      displayName: u.displayName,
+      role: u.role,
+      keyFingerprint: u.keyFingerprint || '',
+    },
+  });
+});
+
+app.post('/api/auth/change-password', requireUser, (req, res) => {
+  const currentPassword = String(req.body?.currentPassword || '');
+  const newPassword = String(req.body?.newPassword || '');
+  if (!verifyPasswordHash(currentPassword, req.user.passHash)) {
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  }
+  if (newPassword.length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+  }
+  const updated = store.updateUserPassword(req.user.id, newPassword);
+  return res.json({
+    ok: true,
+    sessionToken: signUserSession(updated),
+  });
+});
+
+app.post('/api/auth/logout', requireUser, (req, res) => {
+  store.incrementTokenVersion(req.user.id);
+  res.json({ ok: true });
+});
+
+// ==================== ADMIN USER MANAGEMENT ====================
+app.get('/api/admin/users', requireAdmin, (_req, res) => {
+  res.json({
+    users: store.listUsers(),
+    pairingCode: store.getPairingCode(),
+  });
+});
+
+app.post('/api/admin/users', requireAdmin, (req, res) => {
+  try {
+    const user = store.createUser({
+      username: req.body?.username,
+      password: req.body?.password,
+      displayName: req.body?.displayName,
+      role: req.body?.role || 'user',
+    });
+    res.status(201).json({ user });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/admin/users/:id', requireAdmin, (req, res) => {
+  if (req.params.id === req.user.id) {
+    return res.status(400).json({ error: 'You cannot delete your own admin account.' });
+  }
+  const ok = store.deleteUser(req.params.id);
+  res.status(ok ? 200 : 404).json(ok ? { ok: true } : { error: 'User not found.' });
+});
+
+app.post('/api/admin/pairing/rotate', requireAdmin, (_req, res) => {
+  const pairingCode = store.rotatePairingCode();
+  res.json({ ok: true, pairingCode });
+});
+
+// ==================== INVITE LINKS ====================
+app.get('/api/invites/check', (req, res) => {
+  const inv = store.verifyInvite(String(req.query.token || ''), false);
+  if (!inv) {
+    return res.status(404).json({ valid: false, error: 'Invite link is invalid, expired, or exhausted.' });
+  }
+  res.json({
+    valid: true,
+    room: inv.room,
+    role: inv.role,
+    expiresAt: inv.expiresAt,
+    remainingUses: Math.max(0, inv.maxUses - inv.uses),
+  });
+});
+
+app.post('/api/invites', requireHost, (req, res) => {
+  const room = ALLOW_CUSTOM_ROOMS ? sanitizeRoom(req.body?.room) || DEFAULT_ROOM : DEFAULT_ROOM;
+  const inv = store.createInvite({
+    room,
+    role: req.body?.role === 'host' ? 'host' : 'guest',
+    ttlHours: Number(req.body?.ttlHours) || 24,
+    maxUses: Number(req.body?.maxUses) || 4,
+    createdBy: req.hostSession.i || 'host',
+  });
+  res.status(201).json({ invite: inv });
+});
+
+app.get('/api/invites', requireHost, (_req, res) => {
+  res.json({ invites: store.listInvites() });
+});
+
+app.delete('/api/invites/:id', requireHost, (req, res) => {
+  const ok = store.revokeInvite(req.params.id);
+  res.status(ok ? 200 : 404).json(ok ? { ok: true } : { error: 'Invite not found.' });
+});
+
+// ==================== LIVEKIT TOKEN ISSUANCE ====================
+app.post('/api/token', async (req, res) => {
+  const ip = getClientIp(req);
+  if (!checkRateLimit(ip, 'token', 25, 60_000)) {
+    return res.status(429).json({ error: 'Too many attempts. Please wait a minute.' });
+  }
+
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rejectForbiddenKeys(body, res)) return;
+
+  let role = null;
+  let displayName = sanitizeDisplayName(body.name);
+  let room = ALLOW_CUSTOM_ROOMS ? sanitizeRoom(body.room) : DEFAULT_ROOM;
+  let userId = null;
+
+  // Path 1: Registered user session token
+  const bearer = extractBearer(req);
+  if (bearer && AUTH_MODE !== 'guest') {
+    const user = verifyUserSession(bearer);
+    if (user) {
+      role = user.role === 'admin' || user.role === 'host' ? 'host' : 'guest';
+      displayName = displayName || user.displayName;
+      userId = user.id;
+    }
+  }
+
+  // Path 2: Signed Invite Token (guest / both modes) — validate without consuming until checks pass
+  let pendingInviteToken = '';
+  if (!role && body.inviteToken && AUTH_MODE !== 'registered') {
+    const inv = store.verifyInvite(String(body.inviteToken), false);
+    if (!inv) {
+      return res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
+    }
+    role = inv.role;
+    room = inv.room;
+    pendingInviteToken = String(body.inviteToken);
+  }
+
+  // Path 3: Shared room password fallback (guest / both modes)
+  if (!role && body.password && AUTH_MODE !== 'registered') {
+    const isHostPw = HOST_PASSWORD && safeEqualString(String(body.password), HOST_PASSWORD);
+    const isGuestPw = GUEST_PASSWORD && safeEqualString(String(body.password), GUEST_PASSWORD);
+    if (isHostPw) role = 'host';
+    else if (isGuestPw) role = 'guest';
+  }
+
+  if (!role) {
+    if (AUTH_MODE === 'registered') {
+      return res.status(401).json({ error: 'Please sign in with your registered account.' });
+    }
+    if (AUTH_MODE === 'guest') {
+      return res.status(401).json({ error: 'A valid invite link or room password is required.' });
+    }
+    return res.status(401).json({ error: 'Invalid credentials or invite link.' });
+  }
+
+  room = room || DEFAULT_ROOM;
+  if (!displayName || displayName.length < 2) {
     return res.status(400).json({ error: 'Display name must be at least 2 characters.' });
   }
-  if (ALLOW_CUSTOM_ROOMS && body.room && !requestedRoom) {
+  if (ALLOW_CUSTOM_ROOMS && body.room && !pendingInviteToken && !sanitizeRoom(body.room)) {
     return res.status(400).json({
       error: 'Room name may only contain lowercase letters, digits, hyphens, and underscores (2-48 chars).',
     });
   }
 
-  const isHost = safeEqual(password, HOST_PASSWORD);
-  const isGuest = GUEST_PASSWORD ? safeEqual(password, GUEST_PASSWORD) : false;
-
-  if (!isHost && !isGuest) {
-    return res.status(401).json({ error: 'Invalid room password.' });
-  }
-
+  const isHost = role === 'host';
   if (lockedRooms.has(room) && !isHost) {
     return res.status(423).json({ error: 'This room is currently locked by the host.' });
   }
@@ -261,22 +597,25 @@ app.post('/api/token', async (req, res) => {
   }
 
   if (currentCount >= MAX_PARTICIPANTS && !isHost) {
-    return res.status(403).json({
-      error: `Room capacity (${MAX_PARTICIPANTS}) is full.`,
-    });
+    return res.status(403).json({ error: `Room capacity (${MAX_PARTICIPANTS}) is full.` });
   }
   if (currentCount >= MAX_PARTICIPANTS + 1 && isHost) {
-    return res.status(403).json({
-      error: 'Room capacity is full.',
-    });
+    return res.status(403).json({ error: 'Room capacity is full.' });
+  }
+
+  if (pendingInviteToken) {
+    const consumed = store.verifyInvite(pendingInviteToken, true);
+    if (!consumed) {
+      return res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
+    }
   }
 
   const identity = `${isHost ? 'h' : 'u'}-${crypto.randomBytes(5).toString('hex')}`;
   const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
     identity,
-    name,
+    name: displayName,
     ttl: '4h',
-    metadata: JSON.stringify({ role: isHost ? 'host' : 'guest' }),
+    metadata: JSON.stringify({ role, uid: userId }),
   });
 
   at.addGrant({
@@ -297,22 +636,25 @@ app.post('/api/token', async (req, res) => {
     url: resolvePublicLiveKitUrl(req),
     room,
     identity,
-    name,
-    role: isHost ? 'host' : 'guest',
+    name: displayName,
+    role,
     locked: lockedRooms.has(room),
     maxParticipants: MAX_PARTICIPANTS,
     hostToken,
+    transport: {
+      defaultMode: DEFAULT_TRANSPORT_MODE,
+      forceMode: FORCE_TRANSPORT_MODE,
+      turnServers: buildTurnCredentials(identity),
+    },
   });
 });
 
+// ==================== HOST MODERATION ====================
 app.post('/api/host/lock', requireHost, (req, res) => {
   const locked = Boolean(req.body?.locked);
   const room = req.hostSession.r;
-  if (locked) {
-    lockedRooms.add(room);
-  } else {
-    lockedRooms.delete(room);
-  }
+  if (locked) lockedRooms.add(room);
+  else lockedRooms.delete(room);
   res.json({ ok: true, room, locked });
 });
 
@@ -321,7 +663,6 @@ app.post('/api/host/mute', requireHost, async (req, res) => {
   const identity = typeof req.body?.identity === 'string' ? req.body.identity.trim() : '';
   const trackSid = typeof req.body?.trackSid === 'string' ? req.body.trackSid.trim() : '';
   const muted = req.body?.muted !== false;
-
   if (!identity || !trackSid) {
     return res.status(400).json({ error: 'Participant identity and trackSid are required.' });
   }
@@ -331,6 +672,28 @@ app.post('/api/host/mute', requireHost, async (req, res) => {
   } catch (err) {
     console.warn('mutePublishedTrack failed:', err?.code || err?.name || 'error');
     return res.status(502).json({ error: 'Failed to update participant mute state.' });
+  }
+});
+
+app.post('/api/host/mute-all', requireHost, async (req, res) => {
+  const room = req.hostSession.r;
+  try {
+    const participants = await roomService.listParticipants(room);
+    let mutedCount = 0;
+    for (const p of participants || []) {
+      if (p.identity === req.hostSession.i) continue;
+      for (const track of p.tracks || []) {
+        // Mute microphones only (preserve desktop audio share unless explicitly requested)
+        if (track.type === TrackType.AUDIO && track.source === TrackSource.MICROPHONE && !track.muted) {
+          await roomService.mutePublishedTrack(room, p.identity, track.sid, true).catch(() => {});
+          mutedCount += 1;
+        }
+      }
+    }
+    return res.json({ ok: true, mutedCount });
+  } catch (err) {
+    console.warn('mute-all failed:', err?.code || err?.name || 'error');
+    return res.status(502).json({ error: 'Failed to mute participants.' });
   }
 });
 
@@ -349,10 +712,60 @@ app.post('/api/host/kick', requireHost, async (req, res) => {
   }
 });
 
+// ==================== LIGHTWEIGHT E2EE COMPANION MESSENGER ====================
+app.post('/api/messages/pubkey', requireUser, (req, res) => {
+  try {
+    const saved = store.setUserPubKey(req.user.id, req.body?.pubKeyJwk);
+    res.json({ ok: true, ...saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/messages/peers', requireUser, (req, res) => {
+  res.json({ peers: store.listMessengerPeers(req.user.id) });
+});
+
+app.post('/api/messages/send', requireUser, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  // Strictly zero-knowledge: reject any plaintext message fields!
+  for (const field of FORBIDDEN_PLAINTEXT_MSG_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(body, field)) {
+      return res.status(400).json({
+        error: 'Plaintext messages are forbidden. Encrypt client-side with ECDH+AES-256-GCM.',
+      });
+    }
+  }
+  if (rejectForbiddenKeys(body, res)) return;
+
+  try {
+    const saved = store.saveEncryptedMessage({
+      from: req.user.id,
+      to: String(body.to || ''),
+      ciphertext: body.ciphertext,
+      iv: body.iv,
+      senderPubJwk: body.senderPubJwk,
+    });
+    res.status(201).json({ ok: true, message: saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/messages/inbox', requireUser, (req, res) => {
+  const peerId = String(req.query.with || '');
+  const since = Number(req.query.since || 0);
+  if (!peerId) return res.status(400).json({ error: 'Query param "with" is required.' });
+  res.json({ messages: store.getEncryptedMessages(req.user.id, peerId, since) });
+});
+
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Not found' });
 });
 
 app.listen(PORT, HOST, () => {
-  console.log(`webinar-lk-web listening on http://${HOST}:${PORT} (max ${MAX_PARTICIPANTS} participants)`);
+  console.log(`webinar-lk-web v2.0.0 listening on http://${HOST}:${PORT} (mode=${AUTH_MODE}, webClient=${WEB_CLIENT_ENABLED}, transport=${DEFAULT_TRANSPORT_MODE}, max=${MAX_PARTICIPANTS})`);
+  if (AUTH_MODE !== 'guest' && REQUIRE_PAIRING_CODE) {
+    console.log(`Server Pairing Code: ${store.getPairingCode()} (share only with trusted users)`);
+  }
 });

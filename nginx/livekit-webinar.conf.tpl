@@ -43,6 +43,7 @@ server {
         proxy_connect_timeout 10s;
         proxy_buffering off;
         proxy_request_buffering off;
+        tcp_nodelay on;
     }
 
     # Webinar web UI and token API
