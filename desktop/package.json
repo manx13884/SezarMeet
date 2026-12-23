@@ -64,16 +64,19 @@
           ]
         }
       ],
-      "icon": "build/icon.ico",
-      "artifactName": "SecureRoom-${version}-${arch}-${target}.${ext}"
+      "icon": "build/icon.ico"
     },
     "nsis": {
+      "artifactName": "SecureRoom-${version}-${arch}-Setup.${ext}",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Secure Room"
+    },
+    "portable": {
+      "artifactName": "SecureRoom-${version}-${arch}-Portable.${ext}"
     },
     "linux": {
       "syncDesktopName": true,
