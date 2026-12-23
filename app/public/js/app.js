@@ -1,4 +1,4 @@
-/* Secure Room v2.0 — Focused E2EE Webinar Platform (Web) */
+/* SezarMeet v2.2 — Focused E2EE Webinar Platform (Web) */
 (function () {
   'use strict';
 
@@ -16,7 +16,7 @@
 
   const state = {
     config: {
-      serverName: 'Secure Room',
+      serverName: 'SezarMeet',
       authMode: 'both',
       requiresPairing: false,
       hasLegacyPasswords: true,
@@ -218,7 +218,7 @@
 
     state.callEngine = state.config.defaultEngine === 'turn' ? 'turn' : 'livekit';
 
-    $('server-brand-title').textContent = state.config.serverName || 'Secure Room';
+    $('server-brand-title').textContent = state.config.serverName || 'SezarMeet';
     $('lobby-max-users').textContent = String(state.config.maxParticipants || 4);
     $('join-room').value = (state.config.allowCustomRooms && urlInfo.room) ? urlInfo.room : state.config.defaultRoom;
     $('join-room').readOnly = !state.config.allowCustomRooms;

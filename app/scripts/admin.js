@@ -5,7 +5,7 @@ const store = new StateStore();
 const [, , cmd, ...args] = process.argv;
 
 function usage() {
-  console.log(`Secure Room Admin CLI
+  console.log(`SezarMeet Admin CLI
 
 Commands:
   show-pairing-code

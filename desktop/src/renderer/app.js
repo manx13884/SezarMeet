@@ -1,4 +1,4 @@
-/* Secure Room v2.0 — Native Desktop E2EE Webinar Client */
+/* SezarMeet v2.2 — Native Desktop E2EE Webinar Client */
 (function () {
   'use strict';
 
@@ -15,7 +15,7 @@
     serverUrl: '',
     serverConnected: false,
     config: {
-      serverName: 'Secure Room',
+      serverName: 'SezarMeet',
       webClientEnabled: true,
       authMode: 'both',
       requiresPairing: false,
@@ -129,7 +129,7 @@
   }
 
   function buildDesktopDeepLink(serverUrl, room, key, inviteToken = '') {
-    const u = new URL('secureroom://join');
+    const u = new URL('sezarmeet://join');
     if (serverUrl) u.searchParams.set('server', serverUrl);
     if (room) u.searchParams.set('room', room);
     if (inviteToken) u.searchParams.set('invite', inviteToken);
@@ -259,7 +259,7 @@
     }
 
     state.appInfo = await API.getAppInfo();
-    $('app-version-note').textContent = `Secure Room Desktop v${state.appInfo.version} · ${state.appInfo.platform} · Electron ${state.appInfo.electron}`;
+    $('app-version-note').textContent = `SezarMeet Desktop v${state.appInfo.version} · ${state.appInfo.platform} · Electron ${state.appInfo.electron}`;
     $('picker-audio-row').classList.toggle('hidden', !state.appInfo.supportsLoopbackAudio);
     if (!state.appInfo.supportsLoopbackAudio) {
       $('picker-share-audio').checked = false;
@@ -347,7 +347,7 @@
     state.config = res.data;
     state.serverConnected = true;
 
-    const brand = state.config.serverName || 'Secure Room';
+    const brand = state.config.serverName || 'SezarMeet';
     $('server-brand-title').textContent = brand;
     $('tb-brand').textContent = brand;
     $('lobby-max-users').textContent = String(state.config.maxParticipants || 4);
@@ -1367,7 +1367,7 @@
     });
     $('copy-desktop-invite-btn').addEventListener('click', async () => {
       await API.copyText(buildDesktopDeepLink(state.serverUrl, state.roomName, state.e2eeKey));
-      toast('Desktop deep link (secureroom://) copied.', 'ok');
+      toast('Desktop deep link (sezarmeet://) copied.', 'ok');
     });
     $('create-signed-invite-btn').addEventListener('click', async () => {
       const ttlHours = Number($('inv-ttl').value) || 24;

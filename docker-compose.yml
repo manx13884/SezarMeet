@@ -69,7 +69,7 @@ services:
       HOST: "127.0.0.1"
       PORT: "${APP_PORT:-18440}"
       DATA_DIR: "/data"
-      SERVER_NAME: "${SERVER_NAME:-Secure Room}"
+      SERVER_NAME: "${SERVER_NAME:-SezarMeet}"
       WEB_CLIENT_ENABLED: "${WEB_CLIENT_ENABLED:-true}"
       PUBLIC_URL: "https://${APP_DOMAIN}"
       # Call engine switches (disable either one to free resources/ports)

@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🔒 Secure Room — E2EE Webinar Platform (v2.1)
+# 🔒 SezarMeet — E2EE Webinar Platform (v2.2)
 
 **Lightweight, ultra-low-latency, zero-knowledge End-to-End Encrypted webinar platform for Web, Windows & Linux**  
 Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS+DTLS) WebRTC Mesh** — built to run smoothly on a **2 vCPU / 4 GB RAM** VPS alongside Matrix Synapse, coturn, Element LiveKit, and Nginx with **zero conflicts**.
@@ -13,7 +13,7 @@ Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS+DTL
 
 <p>
   <a href="https://github.com/manx13884/livekit-webinar-e2ee/releases/latest">
-    <img src="https://img.shields.io/badge/Download-v2.1.0_Installers-14b8a6?style=for-the-badge&logo=github" alt="Download v2.1.0" />
+    <img src="https://img.shields.io/badge/Download-v2.2.0_Installers-14b8a6?style=for-the-badge&logo=github" alt="Download v2.2.0" />
   </a>
   <img src="https://img.shields.io/badge/E2EE-AES--256--GCM-0d9488?style=for-the-badge" alt="AES-256-GCM" />
   <img src="https://img.shields.io/badge/Max_Users-4_Concurrent-334155?style=for-the-badge" alt="Max 4 Users" />
@@ -26,11 +26,11 @@ Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS+DTL
 ---
 
 ## ✨ Table of Contents
-1. [🎯 What Is Secure Room?](#-what-is-secure-room)
+1. [🎯 What Is SezarMeet?](#-what-is-sezarmeet)
 2. [🏗️ Architecture & Traffic Flow](#️-architecture--traffic-flow)
 3. [🛡️ Security & End-to-End Encryption (E2EE)](#️-security--end-to-end-encryption-e2ee)
 4. [🔌 Completely Isolated Port Plan](#-completely-isolated-port-plan)
-5. [⚙️ Key Features (v2.1)](#️-key-features-v21)
+5. [⚙️ Key Features (v2.2)](#️-key-features-v21)
 6. [🚀 Zero-to-Hero Deployment Guide](#-zero-to-hero-deployment-guide)
 7. [🔄 Dual-Engine Toggles (LiveKit / TURN / Web Client)](#-dual-engine-toggles-livekit--turn--web-client)
 8. [🌐 Transport Modes Explained (Auto / UDP / TCP / TLS / DTLS)](#-transport-modes-explained-auto--udp--tcp--tls--dtls)
@@ -42,9 +42,9 @@ Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS+DTL
 
 ---
 
-## 🎯 What Is Secure Room?
+## 🎯 What Is SezarMeet?
 
-**Secure Room** is a minimal, zero-bloat private webinar workspace designed for small teams (**up to 4 concurrent participants**).
+**SezarMeet** is a minimal, zero-bloat private webinar workspace designed for small teams (**up to 4 concurrent participants**).
 
 Instead of heavy suites like BigBlueButton, it ships as **3 lightweight Docker containers** (2 of which can be toggled off independently to save RAM and ports):
 
@@ -96,7 +96,7 @@ flowchart LR
 **Hardened Server & Desktop Defaults:**
 - Strict `Content-Security-Policy`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `COOP`/`CORP: same-origin`, `Cache-Control: no-store` on `/api/*`.
 - Zero external CDN dependencies — all vendor scripts are bundled locally.
-- Electron desktop client runs on a privileged `app://secure-room` scheme (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`) with a **zero-knowledge IPC bridge** (no CORS changes needed on your server).
+- Electron desktop client runs on a privileged `app://sezarmeet` scheme (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`) with a **zero-knowledge IPC bridge** (no CORS changes needed on your server).
 
 ---
 
@@ -116,7 +116,7 @@ flowchart LR
 
 ---
 
-## ⚙️ Key Features (v2.1)
+## ⚙️ Key Features (v2.2)
 
 - 🔁 **Dual Call Engines** — Switch between **LiveKit SFU** and **TURN / TURNS Mesh** right from the lobby (or disable either on the server).
 - 🌐 **Toggleable Web Client** — Set `WEB_CLIENT_ENABLED=false` for **desktop-client-only servers** (returns HTTP `403` to browsers while keeping API/WS fully active).
@@ -269,10 +269,10 @@ Prebuilt, checksum-verified installers are automatically built on GitHub Actions
 
 | Platform | File | Notes |
 | :--- | :--- | :--- |
-| 🪟 **Windows (Installer)** | `SecureRoom-2.1.0-x64-Setup.exe` | NSIS installer with Desktop & Start Menu shortcuts |
-| 🪟 **Windows (Portable)** | `SecureRoom-2.1.0-x64-Portable.exe` | Single standalone `.exe`, no installation needed |
-| 🐧 **Linux (AppImage)** | `SecureRoom-2.1.0-x86_64.AppImage` | `chmod +x` and run on any x64 distro |
-| 🐧 **Linux (Debian/Ubuntu)** | `SecureRoom-2.1.0-amd64.deb` | `sudo apt install ./SecureRoom-2.1.0-amd64.deb` |
+| 🪟 **Windows (Installer)** | `SezarMeet-2.2.0-x64-Setup.exe` | NSIS installer with Desktop & Start Menu shortcuts |
+| 🪟 **Windows (Portable)** | `SezarMeet-2.2.0-x64-Portable.exe` | Single standalone `.exe`, no installation needed |
+| 🐧 **Linux (AppImage)** | `SezarMeet-2.2.0-x86_64.AppImage` | `chmod +x` and run on any x64 distro |
+| 🐧 **Linux (Debian/Ubuntu)** | `SezarMeet-2.2.0-amd64.deb` | `sudo apt install ./SezarMeet-2.2.0-amd64.deb` |
 | 🔍 **Checksums** | `SHA256SUMS.txt` | Verify file integrity |
 
 **Desktop Features & Shortcuts:**
@@ -280,7 +280,7 @@ Prebuilt, checksum-verified installers are automatically built on GitHub Actions
 - Custom `30px` frameless titlebar & System Tray support
 - Global shortcuts: `Ctrl+Shift+M` (Mute/Unmute), `Ctrl+Shift+V` (Camera On/Off)
 - Push-to-Talk: Hold `Space` while muted
-- Deep links: `secureroom://join?server=https://...&room=...#k=...`
+- Deep links: `sezarmeet://join?server=https://...&room=...#k=...`
 - Build from source instructions: [desktop/README.md](desktop/README.md)
 
 ---

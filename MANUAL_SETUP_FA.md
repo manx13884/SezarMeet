@@ -1,4 +1,4 @@
-# 🚀 راهنمای جامع راه‌اندازی دستی LiveKit E2EE Secure Room (از صفر، بدون اسکریپت اتوماسیون)
+# 🚀 راهنمای جامع راه‌اندازی دستی SezarMeet (از صفر، بدون اسکریپت اتوماسیون)
 
 ![Stack](https://img.shields.io/badge/Stack-LiveKit%20v1.13.4%20%2B%20Node.js%2022-14b8a6?style=flat-square)
 ![Encryption](https://img.shields.io/badge/E2EE-AES--256--GCM%20Zero--Knowledge-0d9488?style=flat-square)
@@ -440,10 +440,10 @@ docker compose logs --tail=50
 5. این لینک را به همراه **`GUEST_PASSWORD`** از یک کانال امن برای حداکثر ۳ هم‌تیمی بفرستید.
 
 ### 🖥️ نسخه دسکتاپ (‏Windows & Linux)‏
-- ‏**Windows (نصاب):** `SecureRoom-2.0.0-x64-Setup.exe`
-- ‏**Windows (پرتابل تک‌فایل):** `SecureRoom-2.0.0-x64-Portable.exe`
-- ‏**Linux (پرتابل):** `chmod +x SecureRoom-2.0.0-x64.AppImage && ./SecureRoom-2.0.0-x64.AppImage`
-- **Linux (Debian / Ubuntu):** `sudo apt install ./SecureRoom-2.0.0-x64.deb`
+- ‏**Windows (نصاب):** `SezarMeet-2.2.0-x64-Setup.exe`
+- ‏**Windows (پرتابل تک‌فایل):** `SezarMeet-2.2.0-x64-Portable.exe`
+- ‏**Linux (پرتابل):** `chmod +x SezarMeet-2.2.0-x64.AppImage && ./SezarMeet-2.2.0-x64.AppImage`
+- **Linux (Debian / Ubuntu):** `sudo apt install ./SezarMeet-2.2.0-x64.deb`
 
 > فایل‌های آماده نصب از بخش [GitHub Releases](https://github.com/manx13884/livekit-webinar-e2ee/releases) قابل دانلود هستند.
 
@@ -538,7 +538,7 @@ rtc:
 
 ```env
 # نام نمایشی سرور در کلاینت
-SERVER_NAME=Secure Room
+SERVER_NAME=SezarMeet
 
 # روشن/خاموش کردن نسخه وب (برای سرورهای صرفاً کلاینت نصبی روی false بگذارید)
 WEB_CLIENT_ENABLED=true
@@ -587,7 +587,7 @@ docker exec -it webinar-lk-web node scripts/admin.js list-invites
 
 ---
 
-### ۵. موتور دوم تماس: سرور `coturn` مستقل داخل Docker (نسخه ۲.۱ — با TLS و DTLS)‏
+### ۵. موتور دوم تماس: سرور `coturn` مستقل داخل Docker (نسخه ۲.۲ — با TLS و DTLS)‏
 
 برای مواقعی که **LiveKit** به‌دلیل محدودیت شبکه یا هر دلیل دیگری عملکرد مناسبی ندارد، یک سرور **coturn کاملاً مستقل داخل Docker** (‏`webinar-turn`‏) با پورت‌های غیردیفالت و بدون هیچ تداخلی با `coturn` اصلی سرور (متصل به Matrix/Element)‏ اضافه شده است:
 

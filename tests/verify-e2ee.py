@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Deep packet-level E2EE verification for LiveKit Secure Room.
+Deep packet-level E2EE verification for SezarMeet.
 
 Spins up a real temporary `livekit/livekit-server:v1.13.4` + `app/server.js`,
 launches 3 real Google Chrome peers via Playwright (Alice=host with KEY_GOOD,

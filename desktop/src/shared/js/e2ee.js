@@ -122,7 +122,7 @@
   }
 
   // ==================== COMPANION MESSENGER E2EE (ECDH P-256 + HKDF + AES-256-GCM) ====================
-  const IDB_NAME = 'secure-room-e2ee-keys';
+  const IDB_NAME = 'sezarmeet-e2ee-keys';
   const IDB_STORE = 'identity';
 
   function openKeyDb() {

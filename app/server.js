@@ -14,10 +14,10 @@ import { attachTurnSignaling } from './lib/ws-signal.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, 'public');
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number.parseInt(process.env.PORT || '18440', 10);
-const SERVER_NAME = (process.env.SERVER_NAME || 'Secure Room').trim().slice(0, 60);
+const SERVER_NAME = (process.env.SERVER_NAME || 'SezarMeet').trim().slice(0, 60);
 const WEB_CLIENT_ENABLED = (process.env.WEB_CLIENT_ENABLED || 'true').toLowerCase() !== 'false';
 
 // ==================== CALL ENGINE SWITCHES ====================
@@ -473,7 +473,7 @@ if (WEB_CLIENT_ENABLED) {
 <body>
   <div class="card">
     <h1>Web client is disabled</h1>
-    <p>This server is configured for installed desktop clients only. Open the Secure Room desktop app (Windows / Linux) and connect using this server URL.</p>
+    <p>This server is configured for installed desktop clients only. Open the SezarMeet desktop app (Windows / Linux) and connect using this server URL.</p>
   </div>
 </body>
 </html>`;
@@ -484,7 +484,7 @@ if (WEB_CLIENT_ENABLED) {
       return res.status(403).type('html').send(disabledHtml);
     }
     return res.status(403).json({
-      error: 'Web client is disabled on this server. Please use the Secure Room desktop client.',
+      error: 'Web client is disabled on this server. Please use the SezarMeet desktop client.',
     });
   });
 }

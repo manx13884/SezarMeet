@@ -15,7 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const APP_SCHEME = 'app';
-const APP_HOST = 'secure-room';
+const APP_HOST = 'sezarmeet';
 const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
 const SHARED_DIR = path.join(__dirname, 'shared');
 const RENDERER_DIR = path.join(__dirname, 'renderer');
@@ -191,14 +191,14 @@ function isAllowedApiPathname(pathname) {
 }
 
 function extractDeepLink(argv) {
-  return argv.find((a) => typeof a === 'string' && a.startsWith('secureroom://')) || null;
+  return argv.find((a) => typeof a === 'string' && a.startsWith('sezarmeet://')) || null;
 }
 
 function parseDeepLink(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   try {
     const u = new URL(rawUrl);
-    if (u.protocol !== 'secureroom:') return null;
+    if (u.protocol !== 'sezarmeet:') return null;
     const hashParams = new URLSearchParams((u.hash || '').replace(/^#/, ''));
     return {
       serverUrl: u.searchParams.get('server') || '',
@@ -264,7 +264,7 @@ function getIconPath(name) {
 function updateTrayMenu() {
   if (!tray) return;
   const items = [
-    { label: 'Open Secure Room', click: () => showWindow() },
+    { label: 'Open SezarMeet', click: () => showWindow() },
     { type: 'separator' },
     {
       label: callState.micOn ? 'Mute Microphone (Ctrl+Shift+M)' : 'Unmute Microphone (Ctrl+Shift+M)',
@@ -286,7 +286,7 @@ function updateTrayMenu() {
     },
   ];
   tray.setContextMenu(Menu.buildFromTemplate(items));
-  tray.setToolTip(callState.inRoom ? 'Secure Room — In E2EE session' : 'Secure Room — Ready');
+  tray.setToolTip(callState.inRoom ? 'SezarMeet — In E2EE session' : 'SezarMeet — Ready');
 }
 
 function createTray() {
@@ -602,7 +602,7 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     if (app.isPackaged) {
-      try { app.setAsDefaultProtocolClient('secureroom'); } catch {}
+      try { app.setAsDefaultProtocolClient('sezarmeet'); } catch {}
     }
     Menu.setApplicationMenu(null);
     registerAppProtocol();

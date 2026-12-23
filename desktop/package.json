@@ -1,14 +1,14 @@
 {
-  "name": "secure-room-desktop",
-  "desktopName": "secure-room",
-  "productName": "Secure Room",
-  "version": "2.1.0",
+  "name": "sezarmeet-desktop",
+  "desktopName": "sezarmeet",
+  "productName": "SezarMeet",
+  "version": "2.2.0",
   "description": "Lightweight, low-latency, end-to-end encrypted LiveKit webinar client for Windows and Linux",
   "homepage": "https://github.com/manx13884/livekit-webinar-e2ee",
   "main": "src/main.js",
   "private": true,
   "author": {
-    "name": "Secure Room Team",
+    "name": "SezarMeet Team",
     "email": "maintainer@example.com"
   },
   "license": "MIT",
@@ -25,9 +25,9 @@
     "electron-builder": "^26.18.0"
   },
   "build": {
-    "appId": "com.secureroom.livekit.e2ee",
-    "productName": "Secure Room",
-    "copyright": "Copyright © 2026 Secure Room",
+    "appId": "com.sezarmeet.livekit.e2ee",
+    "productName": "SezarMeet",
+    "copyright": "Copyright © 2026 SezarMeet",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -43,9 +43,9 @@
     "asar": true,
     "protocols": [
       {
-        "name": "Secure Room Invite",
+        "name": "SezarMeet Invite",
         "schemes": [
-          "secureroom"
+          "sezarmeet"
         ]
       }
     ],
@@ -67,16 +67,16 @@
       "icon": "build/icon.ico"
     },
     "nsis": {
-      "artifactName": "SecureRoom-${version}-${arch}-Setup.${ext}",
+      "artifactName": "SezarMeet-${version}-${arch}-Setup.${ext}",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Secure Room"
+      "shortcutName": "SezarMeet"
     },
     "portable": {
-      "artifactName": "SecureRoom-${version}-${arch}-Portable.${ext}"
+      "artifactName": "SezarMeet-${version}-${arch}-Portable.${ext}"
     },
     "linux": {
       "syncDesktopName": true,
@@ -99,12 +99,12 @@
       "synopsis": "End-to-end encrypted LiveKit webinar client",
       "desktop": {
         "entry": {
-          "Name": "Secure Room",
+          "Name": "SezarMeet",
           "Comment": "End-to-end encrypted LiveKit meeting & whiteboard client",
           "Categories": "Network;VideoConference;"
         }
       },
-      "artifactName": "SecureRoom-${version}-${arch}.${ext}"
+      "artifactName": "SezarMeet-${version}-${arch}.${ext}"
     },
     "deb": {
       "depends": [
