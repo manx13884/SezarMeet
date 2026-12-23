@@ -4,3 +4,5 @@ nginx/livekit-webinar.conf
 app/node_modules
 app/public/vendor
 *.log
+__pycache__/
+*.pyc
