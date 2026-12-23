@@ -14,7 +14,7 @@ import { attachTurnSignaling } from './lib/ws-signal.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, 'public');
 
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number.parseInt(process.env.PORT || '18440', 10);
 const SERVER_NAME = (process.env.SERVER_NAME || 'SezarMeet').trim().slice(0, 60);

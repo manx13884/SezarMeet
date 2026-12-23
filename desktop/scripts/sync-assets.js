@@ -9,10 +9,12 @@ const targetDir = path.join(desktopDir, 'src', 'shared');
 const files = [
   ['vendor/livekit-client.umd.js', 'vendor/livekit-client.umd.js'],
   ['vendor/livekit-client.e2ee.worker.js', 'vendor/livekit-client.e2ee.worker.js'],
+  ['vendor/chess.umd.js', 'vendor/chess.umd.js'],
   ['js/e2ee.js', 'js/e2ee.js'],
   ['js/transport.js', 'js/transport.js'],
   ['js/turn-room.js', 'js/turn-room.js'],
   ['js/whiteboard.js', 'js/whiteboard.js'],
+  ['js/chess.js', 'js/chess.js'],
 ];
 
 for (const [srcRel, dstRel] of files) {

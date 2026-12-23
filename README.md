@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🔒 SezarMeet — E2EE Webinar Platform (v2.2)
+# 🔒 SezarMeet — E2EE Webinar Platform (v2.3)
 
 **Lightweight, ultra-low-latency, zero-knowledge End-to-End Encrypted webinar platform for Web, Windows & Linux**  
 Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS+DTLS) WebRTC Mesh** — built to run smoothly on a **2 vCPU / 4 GB RAM** VPS alongside Matrix Synapse, coturn, Element LiveKit, and Nginx with **zero conflicts**.
@@ -13,7 +13,7 @@ Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS+DTL
 
 <p>
   <a href="https://github.com/manx13884/SezarMeet/releases/latest">
-    <img src="https://img.shields.io/badge/Download-v2.2.0_Installers-14b8a6?style=for-the-badge&logo=github" alt="Download v2.2.0" />
+    <img src="https://img.shields.io/badge/Download-v2.3.0_Installers-14b8a6?style=for-the-badge&logo=github" alt="Download v2.3.0" />
   </a>
   <img src="https://img.shields.io/badge/E2EE-AES--256--GCM-0d9488?style=for-the-badge" alt="AES-256-GCM" />
   <img src="https://img.shields.io/badge/Max_Users-4_Concurrent-334155?style=for-the-badge" alt="Max 4 Users" />
@@ -30,7 +30,7 @@ Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS+DTL
 2. [🏗️ Architecture & Traffic Flow](#️-architecture--traffic-flow)
 3. [🛡️ Security & End-to-End Encryption (E2EE)](#️-security--end-to-end-encryption-e2ee)
 4. [🔌 Completely Isolated Port Plan](#-completely-isolated-port-plan)
-5. [⚙️ Key Features (v2.2)](#️-key-features-v21)
+5. [⚙️ Key Features (v2.3)](#️-key-features-v23)
 6. [🚀 Zero-to-Hero Deployment Guide](#-zero-to-hero-deployment-guide)
 7. [🔄 Dual-Engine Toggles (LiveKit / TURN / Web Client)](#-dual-engine-toggles-livekit--turn--web-client)
 8. [🌐 Transport Modes Explained (Auto / UDP / TCP / TLS / DTLS)](#-transport-modes-explained-auto--udp--tcp--tls--dtls)
@@ -116,7 +116,7 @@ flowchart LR
 
 ---
 
-## ⚙️ Key Features (v2.2)
+## ⚙️ Key Features (v2.3)
 
 - 🔁 **Dual Call Engines** — Switch between **LiveKit SFU** and **TURN / TURNS Mesh** right from the lobby (or disable either on the server).
 - 🌐 **Toggleable Web Client** — Set `WEB_CLIENT_ENABLED=false` for **desktop-client-only servers** (returns HTTP `403` to browsers while keeping API/WS fully active).
@@ -128,6 +128,7 @@ flowchart LR
   - Native thumbnail picker for full screen or **single application window** (desktop client).
   - Dedicated **Audio** button to share **standalone desktop/tab audio** (no video track!) or combined screen + audio, with a remote volume slider.
 - 💬 **Lightweight E2EE Companion Messenger** — Direct encrypted messages for registered users (server stores ciphertext only).
+- ♟️ **Embedded 2-Player E2EE Chess Table** — Built on `chess.js` with zero external CDNs: crisp inline Staunton SVGs, 3 board themes (`Slate`, `Wood`, `Emerald`), click/drag moves, legal move hints, check glow, promotion picker, clocks (`∞`, `3+2`, `5+0`, `10+0`), captured pieces + material count, SAN move history, Draw/Resign/Rematch (swap colors), synthesized Web Audio SFX, and live spectators — all synced strictly over the E2EE data channel (both LiveKit & TURN Mesh).
 - 🎛️ **Practical Webinar Essentials** — Raise hand, quick reactions, pin speaker, participants drawer, **Mute All**, room lock, Push-to-Talk (hold `Space` when muted), elapsed session timer, live RTT/transport diagnostics, and collaborative HTML5 Canvas **whiteboard** (pen, shapes, text, laser, eraser, pan/zoom, per-user undo/redo, PNG export).
 
 ---
@@ -269,10 +270,10 @@ Prebuilt, checksum-verified installers are automatically built on GitHub Actions
 
 | Platform | File | Notes |
 | :--- | :--- | :--- |
-| 🪟 **Windows (Installer)** | `SezarMeet-2.2.0-x64-Setup.exe` | NSIS installer with Desktop & Start Menu shortcuts |
-| 🪟 **Windows (Portable)** | `SezarMeet-2.2.0-x64-Portable.exe` | Single standalone `.exe`, no installation needed |
-| 🐧 **Linux (AppImage)** | `SezarMeet-2.2.0-x86_64.AppImage` | `chmod +x` and run on any x64 distro |
-| 🐧 **Linux (Debian/Ubuntu)** | `SezarMeet-2.2.0-amd64.deb` | `sudo apt install ./SezarMeet-2.2.0-amd64.deb` |
+| 🪟 **Windows (Installer)** | `SezarMeet-2.3.0-x64-Setup.exe` | NSIS installer with Desktop & Start Menu shortcuts |
+| 🪟 **Windows (Portable)** | `SezarMeet-2.3.0-x64-Portable.exe` | Single standalone `.exe`, no installation needed |
+| 🐧 **Linux (AppImage)** | `SezarMeet-2.3.0-x86_64.AppImage` | `chmod +x` and run on any x64 distro |
+| 🐧 **Linux (Debian/Ubuntu)** | `SezarMeet-2.3.0-amd64.deb` | `sudo apt install ./SezarMeet-2.3.0-amd64.deb` |
 | 🔍 **Checksums** | `SHA256SUMS.txt` | Verify file integrity |
 
 **Desktop Features & Shortcuts:**

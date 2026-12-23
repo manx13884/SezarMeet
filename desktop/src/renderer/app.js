@@ -1,4 +1,4 @@
-/* SezarMeet v2.2 — Native Desktop E2EE Webinar Client */
+/* SezarMeet v2.3 — Native Desktop E2EE Webinar Client */
 (function () {
   'use strict';
 
@@ -64,10 +64,12 @@
     raisedHands: new Set(),
     pinnedIdentity: '',
     wbOpen: false,
+    chessOpen: false,
     chatOpen: false,
     participantsOpen: false,
     unreadChat: 0,
     whiteboard: null,
+    chess: null,
     statsTimer: null,
     sessionTimer: null,
     sessionStartedAt: 0,
@@ -777,7 +779,7 @@
       state.micOn = state.previewMicOn; state.camOn = state.previewCamOn;
       state.screenOn = false; state.audioShareOn = false; state.audioShareTrack = null;
       state.handRaised = false; state.raisedHands.clear(); state.pinnedIdentity = '';
-      state.wbOpen = false; state.chatOpen = false; state.participantsOpen = false;
+      state.wbOpen = false; state.chessOpen = false; state.chatOpen = false; state.participantsOpen = false;
       state.unreadChat = 0; state.desktopAudioPeers.clear(); state.decryptionErrorPeers.clear();
       state.safetyCode = await E2EE.computeSafetyCode(data.room, e2eeKey);
 
@@ -822,6 +824,8 @@
     }, 1000);
 
     initWhiteboard();
+    initChess();
+    $('chess-active-dot')?.classList.add('hidden');
     syncDockUI();
     pushCallState();
     renderAllParticipants();
@@ -829,6 +833,7 @@
     startStatsLoop();
     populateDeviceSelects('room-mic-select', 'room-cam-select', 'room-speaker-select');
     sendData({ t: 'wb:req' }, true);
+    sendData({ t: 'chess:req' }, true);
   }
 
   function updateLockUI() {
@@ -846,6 +851,22 @@
     });
   }
 
+  function initChess() {
+    if (state.chess) state.chess.destroy();
+    state.chess = new window.E2EEChess($('chess-panel'), {
+      onSend: (msg, reliable) => sendData(msg, reliable),
+      getLocalId: () => state.room?.localParticipant?.identity || 'local',
+      getLocalName: () => state.displayName,
+      onToast: (m, t) => toast(m, t),
+      onActivity: (note) => {
+        if (!state.chessOpen) {
+          $('chess-active-dot')?.classList.remove('hidden');
+          if (note && !note.startsWith('Chess move')) toast(note);
+        }
+      },
+    });
+  }
+
   /* ==================== LIVEKIT EVENTS ==================== */
   function wireLiveKitRoom(room) {
     room.on(LK.RoomEvent.ParticipantConnected, (p) => {
@@ -854,6 +875,7 @@
       if (shouldSendSnapshot()) {
         const items = state.whiteboard?.getSnapshot() || [];
         if (items.length) sendData({ t: 'wb:snapshot', items }, true, [p.identity]);
+        if (state.chess?.hasActiveState()) sendData({ t: 'chess:snapshot', state: state.chess.getSnapshot() }, true, [p.identity]);
       }
       if (state.handRaised) sendData({ t: 'hand', raised: true }, true, [p.identity]);
     });
@@ -862,6 +884,7 @@
       state.decryptionErrorPeers.delete(p.identity);
       state.raisedHands.delete(p.identity);
       state.desktopAudioPeers.delete(p.identity);
+      state.chess?.handlePeerDisconnected(p.identity);
       if (state.pinnedIdentity === p.identity) state.pinnedIdentity = '';
       if (state.activeScreenOwner === p.identity) clearScreenShare();
       updateDesktopAudioPill();
@@ -940,7 +963,11 @@
           if (items.length) sendData({ t: 'wb:snapshot', items }, true, [senderId]);
         } else if (msg.t && msg.t.startsWith('wb:')) {
           state.whiteboard?.handleMessage(msg, senderId);
-        } else if (msg.t === 'ui:wb' && msg.open && !state.wbOpen && !state.activeScreenTrack) {
+        } else if (msg.t === 'chess:req' && senderId && shouldSendSnapshot() && state.chess?.hasActiveState()) {
+          sendData({ t: 'chess:snapshot', state: state.chess.getSnapshot() }, true, [senderId]);
+        } else if (msg.t && msg.t.startsWith('chess:')) {
+          state.chess?.handleMessage(msg, senderId);
+        } else if (msg.t === 'ui:wb' && msg.open && !state.wbOpen && !state.chessOpen && !state.activeScreenTrack) {
           state.wbOpen = true; updateStageMode(); syncDockUI();
         }
       } catch {}
@@ -1045,7 +1072,7 @@
         contentHint: 'detail',
       });
       state.screenOn = true;
-      if (state.wbOpen) { state.wbOpen = false; updateStageMode(); }
+      if (state.wbOpen || state.chessOpen) { state.wbOpen = false; state.chessOpen = false; updateStageMode(); }
       syncDockUI();
       toast(includeAudio ? 'Sharing window/screen with system audio (E2EE).' : 'Sharing window/screen (E2EE).', 'ok');
     } catch (err) {
@@ -1216,12 +1243,16 @@
 
   function updateStageMode() {
     const stage = $('stage');
-    stage.classList.remove('mode-grid', 'mode-whiteboard', 'mode-screenshare');
+    stage.classList.remove('mode-grid', 'mode-whiteboard', 'mode-chess', 'mode-screenshare');
     $('whiteboard-panel').classList.add('hidden');
+    $('chess-panel').classList.add('hidden');
     $('screenshare-panel').classList.add('hidden');
     if (state.wbOpen) {
       stage.classList.add('mode-whiteboard'); $('whiteboard-panel').classList.remove('hidden');
       setTimeout(() => state.whiteboard?.resize(), 30);
+    } else if (state.chessOpen) {
+      stage.classList.add('mode-chess'); $('chess-panel').classList.remove('hidden');
+      $('chess-active-dot')?.classList.add('hidden');
     } else if (state.activeScreenTrack) {
       stage.classList.add('mode-screenshare'); $('screenshare-panel').classList.remove('hidden');
     } else {
@@ -1280,6 +1311,7 @@
     $('dock-screen-btn').classList.toggle('active', state.screenOn);
     $('dock-audio-share-btn').classList.toggle('active', state.audioShareOn);
     $('dock-wb-btn').classList.toggle('active', state.wbOpen);
+    $('dock-chess-btn')?.classList.toggle('active', state.chessOpen);
     $('dock-hand-btn').classList.toggle('warn', state.handRaised);
     $('dock-chat-btn').classList.toggle('active', state.chatOpen);
   }
@@ -1295,8 +1327,18 @@
     });
 
     $('dock-wb-btn').addEventListener('click', () => {
-      state.wbOpen = !state.wbOpen; updateStageMode(); syncDockUI();
+      state.wbOpen = !state.wbOpen;
+      if (state.wbOpen) state.chessOpen = false;
+      updateStageMode(); syncDockUI();
       if (state.wbOpen) sendData({ t: 'ui:wb', open: true }, true);
+    });
+    $('dock-chess-btn')?.addEventListener('click', () => {
+      state.chessOpen = !state.chessOpen;
+      if (state.chessOpen) {
+        state.wbOpen = false;
+        $('chess-active-dot')?.classList.add('hidden');
+      }
+      updateStageMode(); syncDockUI();
     });
     $('dock-hand-btn').addEventListener('click', () => {
       state.handRaised = !state.handRaised;
@@ -1570,6 +1612,7 @@
     if (state.statsTimer) { clearInterval(state.statsTimer); state.statsTimer = null; }
     if (state.sessionTimer) { clearInterval(state.sessionTimer); state.sessionTimer = null; }
     if (state.whiteboard) { state.whiteboard.destroy(); state.whiteboard = null; }
+    if (state.chess) { state.chess.destroy(); state.chess = null; }
     if (state.e2eeCtx) { state.e2eeCtx.cleanup(); state.e2eeCtx = null; }
     if (state.audioShareTrack) { try { state.audioShareTrack.stop(); } catch {} state.audioShareTrack = null; }
     Transport.clearCandidateFilter();
@@ -1588,6 +1631,7 @@
     $('chat-drawer').classList.add('hidden');
     $('participants-drawer').classList.add('hidden');
     $('desktop-audio-pill').classList.add('hidden');
+    $('chess-active-dot')?.classList.add('hidden');
     $('e2ee-badge-btn').classList.add('secure');
     $('e2ee-badge-btn').classList.remove('bad');
     state.hostToken = null;

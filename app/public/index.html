@@ -263,6 +263,7 @@
             <div id="screenshare-label" class="screenshare-label">Screen share</div>
           </div>
           <div id="whiteboard-panel" class="wb-slot hidden"></div>
+          <div id="chess-panel" class="chess-slot hidden"></div>
         </div>
         <div id="video-area" class="video-area" data-count="1"></div>
       </main>
@@ -337,6 +338,12 @@
           <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
         </svg>
         <span class="dock-label">Board</span>
+      </button>
+
+      <button id="dock-chess-btn" type="button" class="dock-btn" title="2-player E2EE Chess (break game)">
+        <span class="emoji-ico">♟</span>
+        <span class="dock-label">Chess</span>
+        <span id="chess-active-dot" class="dock-dot hidden"></span>
       </button>
 
       <button id="dock-hand-btn" type="button" class="dock-btn" title="Raise/lower hand">
@@ -494,10 +501,12 @@
   </div>
 
   <script src="/vendor/livekit-client.umd.js"></script>
+  <script src="/vendor/chess.umd.js"></script>
   <script src="/js/e2ee.js"></script>
   <script src="/js/transport.js"></script>
   <script src="/js/turn-room.js"></script>
   <script src="/js/whiteboard.js"></script>
+  <script src="/js/chess.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>
