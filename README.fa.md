@@ -58,6 +58,10 @@
 
 فقط **وب، API و سیگنالینگ** از پشت **Nginx (پورت ۴۴۳)** رد می‌شوند. مدیای زنده (صدا، تصویر و اشتراک صفحه) **مستقیم** به پورت‌های ایزوله متصل می‌شود تا تأخیر (‏Latency)‏ در کمترین حالت بماند و UDP بدون مانع کار کند.
 
+</div>
+
+<div dir="ltr">
+
 ```mermaid
 flowchart LR
     C["💻 کلاینت وب / ویندوز / لینوکس\n(کلید E2EE خودکار ۲۵۶ بیتی)"]
@@ -79,6 +83,10 @@ flowchart LR
     C <-- "UDP 18882 / TCP 18881\n(مدیای LiveKit)" --> LK
     C <-- "TURN 18900 / TURNS 18901\nRelay 18910–18940/udp" --> T
 ```
+
+</div>
+
+<div dir="rtl">
 
 ---
 
@@ -141,12 +149,26 @@ flowchart LR
 - ‏Nginx فعال باشد و یک رکورد DNS نوع `A` (مثلاً `webinar.example.com`‏) به IP سرور اشاره کند
 
 ### گام ۱ — دانلود پروژه روی سرور
+
+</div>
+
+<div dir="ltr">
+
 ```bash
 sudo git clone https://github.com/manx13884/SezarMeet.git /opt/livekit-webinar
 cd /opt/livekit-webinar
 ```
 
+</div>
+
+<div dir="rtl">
+
 ### گام ۲ — ساخت فایل‌های تنظیمات و بررسی تداخل پورت‌ها
+
+</div>
+
+<div dir="ltr">
+
 ```bash
 chmod +x setup.sh coturn/entrypoint.sh
 
@@ -160,14 +182,32 @@ chmod +x setup.sh coturn/entrypoint.sh
   --web-client false
 ```
 
+</div>
+
+<div dir="rtl">
+
 ### گام ۳ — فعال‌سازی TLS و DTLS برای `coturn` داکری (اختیاری ولی پیشنهادی)
+
+</div>
+
+<div dir="ltr">
+
 ```bash
 sudo cp /etc/letsencrypt/live/webinar.example.com/fullchain.pem coturn/certs/fullchain.pem
 sudo cp /etc/letsencrypt/live/webinar.example.com/privkey.pem coturn/certs/privkey.pem
 sudo chmod 644 coturn/certs/fullchain.pem coturn/certs/privkey.pem
 ```
 
+</div>
+
+<div dir="rtl">
+
 ### گام ۴ — باز کردن پورت‌های فایروال (فقط برای موتورهای فعال)
+
+</div>
+
+<div dir="ltr">
+
 ```bash
 # اگر LiveKit فعال است:
 sudo ufw allow 18881/tcp comment "webinar-livekit-tcp"
@@ -180,9 +220,19 @@ sudo ufw allow 18901/tcp comment "webinar-turns-tls"
 sudo ufw allow 18901/udp comment "webinar-turns-dtls"
 sudo ufw allow 18910:18940/udp comment "webinar-turn-relay"
 ```
+
+</div>
+
+<div dir="rtl">
+
 *(اگر پنل VPS فایروال ابری جداگانه دارد، همین قوانین را آنجا هم باز کنید.)*
 
 ### گام ۵ — نصب کانفیگ مستقل Nginx و دریافت SSL
+
+</div>
+
+<div dir="ltr">
+
 ```bash
 sudo cp nginx/livekit-webinar.conf /etc/nginx/sites-available/livekit-webinar.conf
 sudo ln -sf /etc/nginx/sites-available/livekit-webinar.conf /etc/nginx/sites-enabled/livekit-webinar.conf
@@ -191,20 +241,43 @@ sudo nginx -t && sudo systemctl reload nginx
 # با Certbot:
 sudo certbot --nginx -d webinar.example.com
 ```
+
+</div>
+
+<div dir="rtl">
+
 *(اگر فایل سرت دستی دارید، در بلوک `listen 443 ssl;` مسیر `ssl_certificate` و `ssl_certificate_key` را قرار دهید.)*
 
 ### گام ۶ — اجرای استک با Docker Compose
+
+</div>
+
+<div dir="ltr">
+
 ```bash
 docker compose up -d --build
 docker compose ps
 docker stats --no-stream
 ```
 
+</div>
+
+<div dir="rtl">
+
 ### گام ۷ — تست سلامت
+
+</div>
+
+<div dir="ltr">
+
 ```bash
 curl -sf https://webinar.example.com/api/health
 sudo ss -tulnp | grep -E ':(18440|18880|18881|18882|18900|18901)\b'
 ```
+
+</div>
+
+<div dir="rtl">
 
 ---
 
@@ -236,6 +309,10 @@ sudo ss -tulnp | grep -E ':(18440|18880|18881|18882|18900|18901)\b'
 
 ## 👤 مدیریت کاربران، کد تأیید سرور و لینک دعوت
 
+</div>
+
+<div dir="ltr">
+
 ```bash
 # نمایش یا تغییر کد تأیید سرور (Pairing Code)
 docker exec -it webinar-lk-web node scripts/admin.js show-pairing-code
@@ -253,6 +330,10 @@ docker exec -it webinar-lk-web node scripts/admin.js create-invite team-room gue
 docker exec -it webinar-lk-web node scripts/admin.js list-invites
 docker exec -it webinar-lk-web node scripts/admin.js revoke-invite <INVITE_ID>
 ```
+
+</div>
+
+<div dir="rtl">
 
 ---
 
@@ -274,9 +355,18 @@ docker exec -it webinar-lk-web node scripts/admin.js revoke-invite <INVITE_ID>
 
 ## 🧪 تست خودکار رمزنگاری E2EE
 
+</div>
+
+<div dir="ltr">
+
 ```bash
 python3 tests/verify-e2ee.py
 ```
+
+</div>
+
+<div dir="rtl">
+
 این تست با یک `livekit-server` واقعی و ۳ مرورگر Chrome واقعی ثابت می‌کند:
 - هیچ متن ساده‌ای از چت یا وایت‌برد روی شبکه ارسال نمی‌شود.
 - کاربر مجاز (‏Bob)‏ صدا، تصویر، چت و وایت‌برد را با صفر خطا دیکریپت می‌کند.
@@ -285,6 +375,10 @@ python3 tests/verify-e2ee.py
 ---
 
 ## 🧰 آپدیت، بکاپ و عیب‌یابی سریع
+
+</div>
+
+<div dir="ltr">
 
 ```bash
 # آپدیت کانتینرها (بدون پاک‌شدن .env و کاربران)
@@ -301,6 +395,10 @@ tar -czf ~/webinar-backup-$(date +%F).tar.gz \
 chmod 600 ~/webinar-backup-*.tar.gz
 ```
 
+</div>
+
+<div dir="rtl">
+
 | مشکل | علت احتمالی | راه‌حل |
 | :--- | :--- | :--- |
 | **`502 Bad Gateway`** | کانتینر بالا نیامده یا پورت اشتباه است | بررسی با `docker compose ps` و `docker compose logs` |
@@ -312,6 +410,10 @@ chmod 600 ~/webinar-backup-*.tar.gz
 ---
 
 ## 🧹 حذف کامل بدون آسیب به سرویس‌های قبلی
+
+</div>
+
+<div dir="ltr">
 
 ```bash
 cd /opt/livekit-webinar
@@ -326,5 +428,9 @@ sudo ufw delete allow 18901/tcp
 sudo ufw delete allow 18901/udp
 sudo ufw delete allow 18910:18940/udp
 ```
+
+</div>
+
+<div dir="rtl">
 
 </div>
