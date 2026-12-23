@@ -1,0 +1,6 @@
+.env
+livekit/livekit.yaml
+nginx/livekit-webinar.conf
+app/node_modules
+app/public/vendor
+*.log

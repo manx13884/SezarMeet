@@ -1,0 +1,62 @@
+name: webinar-livekit
+
+services:
+  livekit:
+    image: livekit/livekit-server:v1.13.4
+    container_name: webinar-lk-sfu
+    network_mode: host
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit.yaml"]
+    volumes:
+      - ./livekit/livekit.yaml:/etc/livekit.yaml:ro
+    mem_limit: 512m
+    cpus: 1.5
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  web:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    container_name: webinar-lk-web
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      - livekit
+    environment:
+      NODE_ENV: production
+      HOST: "127.0.0.1"
+      PORT: "${APP_PORT:-18440}"
+      PUBLIC_URL: "https://${APP_DOMAIN}"
+      LIVEKIT_INTERNAL_URL: "http://127.0.0.1:${LIVEKIT_PORT:-18880}"
+      LIVEKIT_PUBLIC_URL: "${LIVEKIT_PUBLIC_URL:-wss://${APP_DOMAIN}}"
+      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY}"
+      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET}"
+      HOST_PASSWORD: "${HOST_PASSWORD}"
+      GUEST_PASSWORD: "${GUEST_PASSWORD}"
+      MAX_PARTICIPANTS: "${MAX_PARTICIPANTS:-4}"
+      DEFAULT_ROOM: "${DEFAULT_ROOM:-team-room}"
+      ALLOW_CUSTOM_ROOMS: "${ALLOW_CUSTOM_ROOMS:-true}"
+    mem_limit: 192m
+    cpus: 0.5
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${APP_PORT:-18440}/api/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

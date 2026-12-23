@@ -1,0 +1,24 @@
+# Single-node, zero-Redis, zero-TURN LiveKit config isolated from Synapse/coturn/Element LiveKit
+port: __LIVEKIT_PORT__
+bind_addresses:
+  - "127.0.0.1"
+
+rtc:
+  tcp_port: __LIVEKIT_TCP_PORT__
+  udp_port: __LIVEKIT_UDP_PORT__
+__LIVEKIT_IP_CONFIG__
+
+room:
+  auto_create: true
+  max_participants: __MAX_PARTICIPANTS__
+  empty_timeout: 300
+
+turn:
+  # Disabled intentionally to avoid colliding with existing coturn (3478 / 5349 / 49152-65535)
+  enabled: false
+
+logging:
+  level: warn
+
+keys:
+  __LIVEKIT_API_KEY__: __LIVEKIT_API_SECRET__
