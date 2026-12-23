@@ -25,6 +25,7 @@ const ALLOWED_EXACT_API_PATHS = new Set([
   '/api/health',
   '/api/config',
   '/api/token',
+  '/api/turn/session',
   '/api/auth/pair',
   '/api/auth/login',
   '/api/auth/me',

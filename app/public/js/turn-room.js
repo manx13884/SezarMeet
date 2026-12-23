@@ -1,0 +1,654 @@
+/* Zero-knowledge WebRTC Mesh engine over isolated Docker coturn (TURN / TURNS TLS+DTLS)
+ * Implements a LiveKit-compatible interface so web and desktop UI share controls seamlessly.
+ * - Media: Peer-to-peer DTLS-SRTP (coturn is strictly a blind encrypted relay)
+ * - Data (chat/whiteboard/hands/reactions/track-meta): PBKDF2-SHA256 + AES-256-GCM from #k=
+ */
+(function (global) {
+  'use strict';
+
+  const LK = () => global.LivekitClient;
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  function b64(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return btoa(s);
+  }
+  function unb64(str) {
+    const bin = atob(str);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function deriveRoomAesKey(roomName, passphrase) {
+    const baseKey = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(passphrase),
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+    return crypto.subtle.deriveKey(
+      {
+        name: 'PBKDF2',
+        salt: enc.encode(`turn-e2ee-v2:${roomName}`),
+        iterations: 100_000,
+        hash: 'SHA-256',
+      },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  }
+
+  function makeTrackWrapper(mediaTrack, source, sid) {
+    const kind = mediaTrack.kind; // 'audio' | 'video'
+    const attached = new Set();
+    return {
+      mediaStreamTrack: mediaTrack,
+      kind,
+      source,
+      sid,
+      attach(el) {
+        const target = el || document.createElement(kind === 'video' ? 'video' : 'audio');
+        target.srcObject = new MediaStream([mediaTrack]);
+        target.autoplay = true;
+        if (kind === 'video') target.playsInline = true;
+        attached.add(target);
+        return target;
+      },
+      detach(el) {
+        if (el) {
+          el.srcObject = null;
+          attached.delete(el);
+          return [el];
+        }
+        const arr = Array.from(attached);
+        arr.forEach((a) => { a.srcObject = null; });
+        attached.clear();
+        return arr;
+      },
+      stop() {
+        try { mediaTrack.stop(); } catch {}
+      },
+    };
+  }
+
+  function makeParticipant({ identity, name, role, isLocal }) {
+    const pubs = new Map(); // source -> { track, trackSid, source, isMuted, kind }
+    return {
+      identity,
+      name,
+      role,
+      metadata: JSON.stringify({ role }),
+      isLocal: Boolean(isLocal),
+      _pubs: pubs,
+      getTrackPublication(source) {
+        return pubs.get(source) || null;
+      },
+    };
+  }
+
+  function filterIceServers(iceServers, mode) {
+    const list = Array.isArray(iceServers) ? iceServers : [];
+    if (mode === 'tls') {
+      const tlsOnly = [];
+      for (const s of list) {
+        const urls = (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => typeof u === 'string' && u.startsWith('turns:'));
+        if (urls.length) tlsOnly.push({ ...s, urls });
+      }
+      if (tlsOnly.length) return { iceServers: tlsOnly, iceTransportPolicy: 'relay', usedFallbackTcp: false };
+      // Fall back to TCP relay if TLS isn't active yet
+      return filterIceServers(list, 'tcp', true);
+    }
+    if (mode === 'tcp') {
+      const tcpOnly = [];
+      for (const s of list) {
+        const urls = (Array.isArray(s.urls) ? s.urls : [s.urls]).filter(
+          (u) => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:')) && u.includes('transport=tcp')
+        );
+        if (urls.length) tcpOnly.push({ ...s, urls });
+      }
+      return {
+        iceServers: tcpOnly.length ? tcpOnly : list,
+        iceTransportPolicy: 'relay',
+        usedFallbackTcp: Boolean(arguments[2]),
+      };
+    }
+    return { iceServers: list, iceTransportPolicy: 'all', usedFallbackTcp: false };
+  }
+
+  class TurnMeshRoom {
+    constructor({ roomName, identity, name, role, passphrase, iceServers, transportMode, audioCaptureDefaults, videoCaptureDefaults }) {
+      this.roomName = roomName;
+      this.passphrase = passphrase;
+      this.transportMode = transportMode || 'auto';
+      this.audioCaptureDefaults = audioCaptureDefaults || {};
+      this.videoCaptureDefaults = videoCaptureDefaults || {};
+      this.rtcConfig = filterIceServers(iceServers, this.transportMode);
+      this.state = 'disconnected';
+      this.listeners = new Map();
+      this.ws = null;
+      this.aesKey = null;
+
+      this.localParticipant = makeParticipant({ identity, name, role, isLocal: true });
+      this.remoteParticipants = new Map(); // id -> participant
+      this.peers = new Map(); // id -> { pc, dc, trackMeta: Map<trackId, source>, stream, makingOffer }
+
+      this.localStreams = {
+        mic: null,
+        cam: null,
+        screen: null,
+        screenAudio: null,
+        desktopAudio: null,
+      };
+      this.trackSourceById = new Map(); // mediaTrack.id -> LK.Track.Source
+      this._wireLocalApi();
+    }
+
+    on(evt, fn) {
+      if (!this.listeners.has(evt)) this.listeners.set(evt, []);
+      this.listeners.get(evt).push(fn);
+      return this;
+    }
+
+    _emit(evt, ...args) {
+      const fns = this.listeners.get(evt) || [];
+      for (const fn of fns) {
+        try { fn(...args); } catch {}
+      }
+    }
+
+    _wireLocalApi() {
+      const SRC = () => LK().Track.Source;
+      const self = this;
+
+      this.localParticipant.setMicrophoneEnabled = async (enabled) => {
+        if (enabled) {
+          if (!self.localStreams.mic) {
+            const devId = self.audioCaptureDefaults.deviceId;
+            const stream = await navigator.mediaDevices.getUserMedia({
+              audio: devId
+                ? { deviceId: { exact: devId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+                : { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            });
+            const t = stream.getAudioTracks()[0];
+            if (!t) throw new Error('Microphone track unavailable.');
+            self.localStreams.mic = t;
+            await self._publishLocalTrack(t, SRC().Microphone);
+          } else {
+            self.localStreams.mic.enabled = true;
+            const pub = self.localParticipant._pubs.get(SRC().Microphone);
+            if (pub) pub.isMuted = false;
+            self._broadcastTrackMeta();
+            self._emit(LK().RoomEvent.TrackUnmuted);
+          }
+        } else if (self.localStreams.mic) {
+          self.localStreams.mic.enabled = false;
+          const pub = self.localParticipant._pubs.get(SRC().Microphone);
+          if (pub) pub.isMuted = true;
+          self._broadcastTrackMeta();
+          self._emit(LK().RoomEvent.TrackMuted);
+        }
+      };
+
+      this.localParticipant.setCameraEnabled = async (enabled) => {
+        if (enabled) {
+          if (!self.localStreams.cam) {
+            const devId = self.videoCaptureDefaults.deviceId;
+            const stream = await navigator.mediaDevices.getUserMedia({
+              video: devId
+                ? { deviceId: { exact: devId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+                : { width: { ideal: 1280 }, height: { ideal: 720 } },
+            });
+            const t = stream.getVideoTracks()[0];
+            if (!t) throw new Error('Camera track unavailable.');
+            self.localStreams.cam = t;
+            await self._publishLocalTrack(t, SRC().Camera);
+          } else {
+            self.localStreams.cam.enabled = true;
+            const pub = self.localParticipant._pubs.get(SRC().Camera);
+            if (pub) pub.isMuted = false;
+            self._broadcastTrackMeta();
+            self._emit(LK().RoomEvent.TrackUnmuted);
+          }
+        } else if (self.localStreams.cam) {
+          self.localStreams.cam.enabled = false;
+          const pub = self.localParticipant._pubs.get(SRC().Camera);
+          if (pub) pub.isMuted = true;
+          self._broadcastTrackMeta();
+          self._emit(LK().RoomEvent.TrackMuted);
+        }
+      };
+
+      this.localParticipant.setScreenShareEnabled = async (enabled, opts = {}) => {
+        if (!enabled) {
+          if (self.localStreams.screen) {
+            await self._unpublishLocalTrack(self.localStreams.screen, SRC().ScreenShare);
+            try { self.localStreams.screen.stop(); } catch {}
+            self.localStreams.screen = null;
+          }
+          if (self.localStreams.screenAudio) {
+            await self._unpublishLocalTrack(self.localStreams.screenAudio, SRC().ScreenShareAudio);
+            try { self.localStreams.screenAudio.stop(); } catch {}
+            self.localStreams.screenAudio = null;
+          }
+          return;
+        }
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: Boolean(opts.audio),
+        });
+        const vt = stream.getVideoTracks()[0];
+        if (!vt) throw new Error('No screen video track selected.');
+        vt.addEventListener('ended', () => {
+          self.localParticipant.setScreenShareEnabled(false).catch(() => {});
+        });
+        self.localStreams.screen = vt;
+        await self._publishLocalTrack(vt, SRC().ScreenShare);
+        const at = stream.getAudioTracks()[0];
+        if (at) {
+          self.localStreams.screenAudio = at;
+          await self._publishLocalTrack(at, SRC().ScreenShareAudio);
+        }
+      };
+
+      this.localParticipant.publishTrack = async (mediaTrack, opts = {}) => {
+        const source = opts.source || (mediaTrack.kind === 'audio' ? SRC().ScreenShareAudio : SRC().ScreenShare);
+        if (source === SRC().ScreenShareAudio) self.localStreams.desktopAudio = mediaTrack;
+        await self._publishLocalTrack(mediaTrack, source);
+      };
+
+      this.localParticipant.unpublishTrack = async (mediaTrack) => {
+        const src = self.trackSourceById.get(mediaTrack.id);
+        if (src) await self._unpublishLocalTrack(mediaTrack, src);
+      };
+
+      this.localParticipant.publishData = async (uint8Payload, opts = {}) => {
+        await self._sendEncryptedData(uint8Payload, opts.destinationIdentities);
+      };
+    }
+
+    async _publishLocalTrack(mediaTrack, source) {
+      this.trackSourceById.set(mediaTrack.id, source);
+      const wrap = makeTrackWrapper(mediaTrack, source, mediaTrack.id);
+      const pub = { track: wrap, trackSid: mediaTrack.id, source, kind: mediaTrack.kind, isMuted: !mediaTrack.enabled };
+      this.localParticipant._pubs.set(source, pub);
+
+      const dummyStream = new MediaStream([mediaTrack]);
+      for (const peer of this.peers.values()) {
+        peer.pc.addTrack(mediaTrack, dummyStream);
+      }
+      this._broadcastTrackMeta();
+      this._emit(LK().RoomEvent.LocalTrackPublished, pub);
+    }
+
+    async _unpublishLocalTrack(mediaTrack, source) {
+      this.trackSourceById.delete(mediaTrack.id);
+      const pub = this.localParticipant._pubs.get(source);
+      this.localParticipant._pubs.delete(source);
+      for (const peer of this.peers.values()) {
+        for (const sender of peer.pc.getSenders()) {
+          if (sender.track && sender.track.id === mediaTrack.id) {
+            try { peer.pc.removeTrack(sender); } catch {}
+          }
+        }
+      }
+      this._broadcastTrackMeta();
+      if (pub) this._emit(LK().RoomEvent.LocalTrackUnpublished, pub);
+    }
+
+    async _sendEncryptedPacket(envelope, destinationIdentities) {
+      if (!this.aesKey) return;
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = new Uint8Array(
+        await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.aesKey, enc.encode(JSON.stringify(envelope)))
+      );
+      const wire = JSON.stringify({ v: 2, iv: b64(iv), ct: b64(ct) });
+      const targets = Array.isArray(destinationIdentities) && destinationIdentities.length
+        ? destinationIdentities
+        : Array.from(this.peers.keys());
+      for (const id of targets) {
+        const dc = this.peers.get(id)?.dc;
+        if (dc && dc.readyState === 'open') {
+          try { dc.send(wire); } catch {}
+        }
+      }
+    }
+
+    async _sendEncryptedData(uint8Payload, destinationIdentities) {
+      await this._sendEncryptedPacket({ k: 'app', b: b64(uint8Payload) }, destinationIdentities);
+    }
+
+    _broadcastTrackMeta(targetId = '') {
+      const tracks = [];
+      for (const [source, pub] of this.localParticipant._pubs.entries()) {
+        tracks.push({ id: pub.trackSid, source, muted: Boolean(pub.isMuted) });
+      }
+      this._sendEncryptedPacket({ k: 'meta', tracks }, targetId ? [targetId] : undefined).catch(() => {});
+    }
+
+    async connect(wsUrl, ticket) {
+      this.aesKey = await deriveRoomAesKey(this.roomName, this.passphrase);
+      await new Promise((resolve, reject) => {
+        const u = new URL(wsUrl);
+        u.searchParams.set('ticket', ticket);
+        const ws = new WebSocket(u.toString());
+        this.ws = ws;
+        let settled = false;
+
+        ws.addEventListener('message', async (ev) => {
+          let msg;
+          try { msg = JSON.parse(ev.data); } catch { return; }
+          if (msg.t === 'welcome') {
+            this.state = 'connected';
+            if (!settled) { settled = true; resolve(); }
+            for (const p of msg.peers || []) {
+              this._ensurePeer(p.id, p.name, p.role, true);
+            }
+          } else if (msg.t === 'peer-joined' && msg.peer) {
+            this._ensurePeer(msg.peer.id, msg.peer.name, msg.peer.role, false);
+          } else if (msg.t === 'peer-left' && msg.id) {
+            this._removePeer(msg.id);
+          } else if (msg.t === 'signal' && msg.from && msg.data) {
+            await this._handleSignal(msg.from, msg.data);
+          } else if (msg.t === 'host-mute') {
+            if (msg.muted) this.localParticipant.setMicrophoneEnabled(false).catch(() => {});
+          } else if (msg.t === 'kicked') {
+            this.disconnect();
+          }
+        });
+
+        ws.addEventListener('error', () => {
+          if (!settled) { settled = true; reject(new Error('TURN signaling WebSocket connection failed.')); }
+        });
+
+        ws.addEventListener('close', () => {
+          if (!settled) {
+            settled = true;
+            reject(new Error('TURN signaling connection closed before joining.'));
+          } else if (this.state === 'connected') {
+            this.state = 'disconnected';
+            this._emit(LK().RoomEvent.Disconnected);
+          }
+        });
+      });
+    }
+
+    _wsSend(obj) {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try { this.ws.send(JSON.stringify(obj)); } catch {}
+      }
+    }
+
+    _ensurePeer(peerId, name, role, isInitiator) {
+      if (this.peers.has(peerId)) return this.peers.get(peerId);
+      const participant = makeParticipant({ identity: peerId, name, role, isLocal: false });
+      this.remoteParticipants.set(peerId, participant);
+
+      const pc = new RTCPeerConnection({
+        iceServers: this.rtcConfig.iceServers,
+        iceTransportPolicy: this.rtcConfig.iceTransportPolicy,
+        bundlePolicy: 'max-bundle',
+      });
+      const isOfferer = this.localParticipant.identity < peerId;
+      const peer = {
+        pc,
+        dc: null,
+        participant,
+        trackMeta: new Map(),
+        pendingIce: [],
+        isOfferer,
+        makingOffer: false,
+        pendingReneg: false,
+      };
+      this.peers.set(peerId, peer);
+
+      const wireDC = (dc) => {
+        if (peer.dc) return;
+        peer.dc = dc;
+        dc.addEventListener('open', () => this._broadcastTrackMeta(peerId));
+        dc.addEventListener('message', (ev) => this._handleEncryptedData(peerId, ev.data));
+      };
+
+      // Pre-negotiated DataChannel (id: 0) guarantees m=application is always present on both sides
+      wireDC(pc.createDataChannel('e2ee-data', { ordered: true, negotiated: true, id: 0 }));
+
+      // Add existing local tracks AFTER DataChannel setup
+      for (const pub of this.localParticipant._pubs.values()) {
+        if (pub.track?.mediaStreamTrack) {
+          pc.addTrack(pub.track.mediaStreamTrack, new MediaStream([pub.track.mediaStreamTrack]));
+        }
+      }
+
+      pc.addEventListener('icecandidate', (ev) => {
+        if (ev.candidate) {
+          this._wsSend({ t: 'signal', to: peerId, data: { candidate: ev.candidate } });
+        }
+      });
+
+      pc.addEventListener('track', (ev) => {
+        const mt = ev.track;
+        const meta = peer.trackMeta.get(mt.id);
+        const defaultSrc = mt.kind === 'audio' ? LK().Track.Source.Microphone : LK().Track.Source.Camera;
+        const source = meta?.source || defaultSrc;
+        const wrap = makeTrackWrapper(mt, source, mt.id);
+        const pub = { track: wrap, trackSid: mt.id, source, kind: mt.kind, isMuted: Boolean(meta?.muted) };
+        participant._pubs.set(source, pub);
+        this._emit(LK().RoomEvent.TrackSubscribed, wrap, pub, participant);
+
+        mt.addEventListener('ended', () => {
+          participant._pubs.delete(source);
+          this._emit(LK().RoomEvent.TrackUnsubscribed, wrap, pub, participant);
+        });
+      });
+
+      const sendOffer = async () => {
+        if (!peer.isOfferer) {
+          this._wsSend({ t: 'signal', to: peerId, data: { reneg: true } });
+          return;
+        }
+        if (peer.makingOffer || pc.signalingState !== 'stable') {
+          peer.pendingReneg = true;
+          return;
+        }
+        peer.makingOffer = true;
+        peer.pendingReneg = false;
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          this._wsSend({ t: 'signal', to: peerId, data: { description: pc.localDescription } });
+        } catch {} finally {
+          peer.makingOffer = false;
+        }
+      };
+      peer.sendOffer = sendOffer;
+
+      let renegTimer = null;
+      pc.addEventListener('negotiationneeded', () => {
+        clearTimeout(renegTimer);
+        renegTimer = setTimeout(() => sendOffer(), 40);
+      });
+
+      this._emit(LK().RoomEvent.ParticipantConnected, participant);
+      return peer;
+    }
+
+    async _handleSignal(fromId, data) {
+      let peer = this.peers.get(fromId);
+      if (!peer) {
+        peer = this._ensurePeer(fromId, 'Participant', 'guest', false);
+      }
+      const { pc } = peer;
+
+      if (data.reneg) {
+        if (peer.isOfferer) peer.sendOffer();
+        return;
+      }
+
+      if (data.description) {
+        const desc = data.description;
+        try {
+          if (desc.type === 'offer') {
+            if (pc.signalingState !== 'stable') return;
+            await pc.setRemoteDescription(desc);
+            while (peer.pendingIce.length) {
+              await pc.addIceCandidate(peer.pendingIce.shift()).catch(() => {});
+            }
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            this._wsSend({ t: 'signal', to: fromId, data: { description: pc.localDescription } });
+          } else if (desc.type === 'answer' && pc.signalingState === 'have-local-offer') {
+            await pc.setRemoteDescription(desc);
+            while (peer.pendingIce.length) {
+              await pc.addIceCandidate(peer.pendingIce.shift()).catch(() => {});
+            }
+            if (peer.pendingReneg && peer.isOfferer) {
+              peer.sendOffer();
+            }
+          }
+        } catch {}
+      } else if (data.candidate) {
+        if (pc.remoteDescription) {
+          await pc.addIceCandidate(data.candidate).catch(() => {});
+        } else {
+          peer.pendingIce.push(data.candidate);
+        }
+      }
+    }
+
+    async _handleEncryptedData(peerId, raw) {
+      const peer = this.peers.get(peerId);
+      if (!peer || !this.aesKey) return;
+      try {
+        const frame = JSON.parse(raw);
+        const plainBuf = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: unb64(frame.iv) },
+          this.aesKey,
+          unb64(frame.ct)
+        );
+        const env = JSON.parse(dec.decode(plainBuf));
+        if (env.k === 'meta' && Array.isArray(env.tracks)) {
+          const activeIds = new Set();
+          for (const tm of env.tracks) {
+            activeIds.add(tm.id);
+            const prev = peer.trackMeta.get(tm.id);
+            peer.trackMeta.set(tm.id, { source: tm.source, muted: Boolean(tm.muted) });
+            // Re-classify track if metadata arrived after ontrack
+            for (const [oldSrc, pub] of Array.from(peer.participant._pubs.entries())) {
+              if (pub.trackSid === tm.id) {
+                pub.isMuted = Boolean(tm.muted);
+                if (oldSrc !== tm.source) {
+                  peer.participant._pubs.delete(oldSrc);
+                  pub.source = tm.source;
+                  pub.track.source = tm.source;
+                  peer.participant._pubs.set(tm.source, pub);
+                  this._emit(LK().RoomEvent.TrackSubscribed, pub.track, pub, peer.participant);
+                }
+              }
+            }
+            if (prev && prev.muted !== tm.muted) {
+              this._emit(tm.muted ? LK().RoomEvent.TrackMuted : LK().RoomEvent.TrackUnmuted);
+            }
+          }
+          // Clean up unpublished remote tracks
+          for (const [src, pub] of Array.from(peer.participant._pubs.entries())) {
+            if (!activeIds.has(pub.trackSid)) {
+              peer.participant._pubs.delete(src);
+              this._emit(LK().RoomEvent.TrackUnsubscribed, pub.track, pub, peer.participant);
+            }
+          }
+          this._emit(LK().RoomEvent.TrackMuted);
+        } else if (env.k === 'app' && env.b) {
+          this._emit(LK().RoomEvent.DataReceived, unb64(env.b), peer.participant);
+        }
+      } catch (err) {
+        this._emit(LK().RoomEvent.EncryptionError, err, peerId);
+      }
+    }
+
+    _removePeer(peerId) {
+      const peer = this.peers.get(peerId);
+      if (!peer) return;
+      this.peers.delete(peerId);
+      this.remoteParticipants.delete(peerId);
+      try { peer.dc?.close(); } catch {}
+      try { peer.pc?.close(); } catch {}
+      this._emit(LK().RoomEvent.ParticipantDisconnected, peer.participant);
+    }
+
+    async switchActiveDevice(kind, deviceId) {
+      if (kind === 'audioinput' && this.localStreams.mic) {
+        const s = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        const nt = s.getAudioTracks()[0];
+        if (!nt) return;
+        const old = this.localStreams.mic;
+        for (const p of this.peers.values()) {
+          const sender = p.pc.getSenders().find((sn) => sn.track === old);
+          if (sender) await sender.replaceTrack(nt);
+        }
+        old.stop();
+        this.localStreams.mic = nt;
+      } else if (kind === 'videoinput' && this.localStreams.cam) {
+        const s = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+        const nt = s.getVideoTracks()[0];
+        if (!nt) return;
+        const old = this.localStreams.cam;
+        for (const p of this.peers.values()) {
+          const sender = p.pc.getSenders().find((sn) => sn.track === old);
+          if (sender) await sender.replaceTrack(nt);
+        }
+        old.stop();
+        this.localStreams.cam = nt;
+      }
+    }
+
+    async getStatsSnapshot() {
+      const firstPeer = this.peers.values().next().value;
+      if (!firstPeer?.pc?.getStats) return null;
+      const stats = await firstPeer.pc.getStats();
+      let rttMs = null, proto = '', candType = '', tx = 0, rx = 0, pr = 0, pl = 0;
+      let remoteUrl = '';
+      const cands = new Map();
+      stats.forEach((r) => { if (r.type === 'local-candidate' || r.type === 'remote-candidate') cands.set(r.id, r); });
+      stats.forEach((r) => {
+        if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded') && r.currentRoundTripTime !== undefined) {
+          rttMs = Math.round(r.currentRoundTripTime * 1000);
+          const lc = cands.get(r.localCandidateId), rc = cands.get(r.remoteCandidateId);
+          proto = (lc?.relayProtocol || rc?.protocol || lc?.protocol || '').toUpperCase();
+          candType = lc?.candidateType || rc?.candidateType || '';
+          remoteUrl = lc?.url || '';
+        } else if (r.type === 'outbound-rtp' && typeof r.bytesSent === 'number') tx += r.bytesSent;
+        else if (r.type === 'inbound-rtp' && typeof r.bytesReceived === 'number') { rx += r.bytesReceived; pr += r.packetsReceived || 0; pl += r.packetsLost || 0; }
+      });
+      let transportLabel = '--';
+      if (candType === 'relay') {
+        if (remoteUrl.startsWith('turns:') || proto === 'TLS') transportLabel = 'TURNS TLS';
+        else if (proto === 'DTLS') transportLabel = 'TURNS DTLS';
+        else transportLabel = `TURN ${proto || 'RELAY'}`;
+      } else if (proto) {
+        transportLabel = `Direct ${proto}`;
+      }
+      return { rttMs, transportLabel, tx, rx, pr, pl };
+    }
+
+    async disconnect() {
+      this.state = 'disconnected';
+      this._wsSend({ t: 'bye' });
+      try { this.ws?.close(); } catch {}
+      this.ws = null;
+      for (const id of Array.from(this.peers.keys())) this._removePeer(id);
+      Object.keys(this.localStreams).forEach((k) => {
+        if (this.localStreams[k]) {
+          try { this.localStreams[k].stop(); } catch {}
+          this.localStreams[k] = null;
+        }
+      });
+    }
+  }
+
+  global.TurnMeshRoom = TurnMeshRoom;
+})(window);

@@ -222,6 +222,17 @@
               <span>Zero-knowledge IPC bridge blocks E2EE keys from ever reaching the server. Media, screen/audio share, whiteboard, and chat are encrypted with AES-256-GCM.</span>
             </div>
 
+            <div class="field" id="engine-picker-field">
+              <label for="engine-picker">
+                <span>Call engine</span>
+                <span id="engine-status-hint" class="tiny-mono"></span>
+              </label>
+              <div id="engine-picker" class="seg-tabs">
+                <button id="engine-livekit-btn" type="button" class="seg-tab active">LiveKit SFU</button>
+                <button id="engine-turn-btn" type="button" class="seg-tab">TURN / TURNS</button>
+              </div>
+            </div>
+
             <div class="invite-row">
               <button id="join-submit-btn" type="submit" class="btn btn-primary grow">Join Webinar</button>
               <button id="lobby-copy-invite-btn" type="button" class="btn btn-secondary">Copy Invite</button>
@@ -443,9 +454,9 @@
         <label for="setting-transport">Connection / Transport mode</label>
         <select id="setting-transport" class="select">
           <option value="">Server default</option>
-          <option value="auto">Auto (UDP Direct — lowest latency)</option>
-          <option value="tcp">TCP Only (ICE/TCP 18881)</option>
-          <option value="tls">TCP/TLS (Port 443 — restrictive networks)</option>
+          <option value="auto">Auto (Direct UDP — lowest latency)</option>
+          <option value="tcp">TCP Only (ICE/TCP or TURN TCP)</option>
+          <option value="tls">TLS / DTLS (TURNS 18901 or 443)</option>
         </select>
         <span id="setting-transport-note" class="field-note"></span>
       </div>
@@ -556,6 +567,7 @@
   <script src="/vendor/livekit-client.umd.js"></script>
   <script src="/shared/js/e2ee.js"></script>
   <script src="/shared/js/transport.js"></script>
+  <script src="/shared/js/turn-room.js"></script>
   <script src="/shared/js/whiteboard.js"></script>
   <script src="./app.js"></script>
 </body>

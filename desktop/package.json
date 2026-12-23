@@ -2,7 +2,7 @@
   "name": "secure-room-desktop",
   "desktopName": "secure-room",
   "productName": "Secure Room",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Lightweight, low-latency, end-to-end encrypted LiveKit webinar client for Windows and Linux",
   "homepage": "https://github.com/manx13884/livekit-webinar-e2ee",
   "main": "src/main.js",

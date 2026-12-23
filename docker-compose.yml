@@ -4,6 +4,7 @@ services:
   livekit:
     image: livekit/livekit-server:v1.13.4
     container_name: webinar-lk-sfu
+    profiles: ["livekit"]
     network_mode: host
     restart: unless-stopped
     command: ["--config", "/etc/livekit.yaml"]
@@ -19,6 +20,43 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  coturn:
+    image: coturn/coturn:4.6.3
+    container_name: webinar-turn
+    profiles: ["turn"]
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/tmp
+    entrypoint: ["/bin/sh", "/usr/local/bin/webinar-turn-entrypoint.sh"]
+    environment:
+      APP_DOMAIN: "${APP_DOMAIN}"
+      TURN_REALM: "${TURN_REALM:-${APP_DOMAIN}}"
+      TURN_PORT: "${TURN_PORT:-18900}"
+      TURN_TLS_PORT: "${TURN_TLS_PORT:-18901}"
+      TURN_MIN_PORT: "${TURN_MIN_PORT:-18910}"
+      TURN_MAX_PORT: "${TURN_MAX_PORT:-18940}"
+      TURN_SECRET: "${TURN_SECRET:-}"
+      TURN_EXTERNAL_IP: "${TURN_EXTERNAL_IP:-${LIVEKIT_NODE_IP:-}}"
+      TURN_TLS_ENABLED: "${TURN_TLS_ENABLED:-true}"
+      TURN_ALLOW_LOOPBACK: "${TURN_ALLOW_LOOPBACK:-false}"
+      TURN_CERT_FILE: "/certs/fullchain.pem"
+      TURN_KEY_FILE: "/certs/privkey.pem"
+    volumes:
+      - ./coturn/entrypoint.sh:/usr/local/bin/webinar-turn-entrypoint.sh:ro
+      - ./coturn/certs:/certs:ro
+    mem_limit: 256m
+    cpus: 0.75
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   web:
     build:
       context: ./app
@@ -26,8 +64,6 @@ services:
     container_name: webinar-lk-web
     network_mode: host
     restart: unless-stopped
-    depends_on:
-      - livekit
     environment:
       NODE_ENV: production
       HOST: "127.0.0.1"
@@ -36,10 +72,26 @@ services:
       SERVER_NAME: "${SERVER_NAME:-Secure Room}"
       WEB_CLIENT_ENABLED: "${WEB_CLIENT_ENABLED:-true}"
       PUBLIC_URL: "https://${APP_DOMAIN}"
+      # Call engine switches (disable either one to free resources/ports)
+      LIVEKIT_ENABLED: "${LIVEKIT_ENABLED:-true}"
+      TURN_ENABLED: "${TURN_ENABLED:-true}"
+      DEFAULT_CALL_ENGINE: "${DEFAULT_CALL_ENGINE:-livekit}"
+      # LiveKit SFU settings
       LIVEKIT_INTERNAL_URL: "http://127.0.0.1:${LIVEKIT_PORT:-18880}"
       LIVEKIT_PUBLIC_URL: "${LIVEKIT_PUBLIC_URL:-wss://${APP_DOMAIN}}"
-      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY}"
-      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET}"
+      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY:-}"
+      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:-}"
+      # Isolated Docker coturn (TURN/TURNS TLS+DTLS) settings
+      TURN_HOST: "${TURN_HOST:-${APP_DOMAIN}}"
+      TURN_PORT: "${TURN_PORT:-18900}"
+      TURN_TLS_PORT: "${TURN_TLS_PORT:-18901}"
+      TURN_TLS_ENABLED: "${TURN_TLS_ENABLED:-true}"
+      TURN_SECRET: "${TURN_SECRET:-}"
+      TURN_TTL_SECONDS: "${TURN_TTL_SECONDS:-43200}"
+      # Optional legacy external TURN/TLS relay for LiveKit tls mode
+      TURN_TLS_HOST: "${TURN_TLS_HOST:-}"
+      TURN_TLS_SECRET: "${TURN_TLS_SECRET:-}"
+      # Auth modes & admin bootstrap
       AUTH_MODE: "${AUTH_MODE:-both}"
       REQUIRE_PAIRING_CODE: "${REQUIRE_PAIRING_CODE:-true}"
       SERVER_PAIRING_CODE: "${SERVER_PAIRING_CODE:-}"
@@ -47,11 +99,10 @@ services:
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       HOST_PASSWORD: "${HOST_PASSWORD:-}"
       GUEST_PASSWORD: "${GUEST_PASSWORD:-}"
+      # Transport defaults
       DEFAULT_TRANSPORT_MODE: "${DEFAULT_TRANSPORT_MODE:-auto}"
       FORCE_TRANSPORT_MODE: "${FORCE_TRANSPORT_MODE:-false}"
-      TURN_TLS_HOST: "${TURN_TLS_HOST:-}"
-      TURN_TLS_PORT: "${TURN_TLS_PORT:-443}"
-      TURN_TLS_SECRET: "${TURN_TLS_SECRET:-}"
+      # Session limits
       MAX_PARTICIPANTS: "${MAX_PARTICIPANTS:-4}"
       DEFAULT_ROOM: "${DEFAULT_ROOM:-team-room}"
       ALLOW_CUSTOM_ROOMS: "${ALLOW_CUSTOM_ROOMS:-true}"

@@ -587,6 +587,61 @@ docker exec -it webinar-lk-web node scripts/admin.js list-invites
 
 ---
 
+### ۵. موتور دوم تماس: سرور `coturn` مستقل داخل Docker (نسخه ۲.۱ — با TLS و DTLS)
+
+برای مواقعی که **LiveKit** به‌دلیل محدودیت شبکه یا هر دلیل دیگری عملکرد مناسبی ندارد، یک سرور **coturn کاملاً مستقل داخل Docker** (`webinar-turn`) با پورت‌های غیردیفالت و بدون هیچ تداخلی با `coturn` اصلی سرور (متصل به Matrix/Element) اضافه شده است:
+
+| سرویس / پورت | مقدار پیش‌فرض | توضیح |
+| :--- | :--- | :--- |
+| STUN / TURN (UDP و TCP) | `18900` | پورت غیرپیش‌فرض (تداخلی با `3478` ندارد) |
+| **TURNS (TLS/TCP و DTLS/UDP)** | `18901` | رمزنگاری‌شده با گواهی SSL (تداخلی با `5349` ندارد) |
+| بازه پورت Relay | `18910–18940/udp` | فقط ۳۱ پورت (خارج از بازه `49152–65535` و `50000–60000`) |
+
+**راه‌اندازی TLS/DTLS برای `coturn` داکری:**
+```bash
+sudo cp /etc/letsencrypt/live/webinar.example.com/fullchain.pem /opt/livekit-webinar/coturn/certs/fullchain.pem
+sudo cp /etc/letsencrypt/live/webinar.example.com/privkey.pem /opt/livekit-webinar/coturn/certs/privkey.pem
+sudo chmod 644 /opt/livekit-webinar/coturn/certs/fullchain.pem /opt/livekit-webinar/coturn/certs/privkey.pem
+
+# بازکردن پورت‌های فایروال فقط در صورت فعال‌بودن TURN:
+sudo ufw allow 18900/tcp comment "webinar-turn-tcp"
+sudo ufw allow 18900/udp comment "webinar-turn-udp"
+sudo ufw allow 18901/tcp comment "webinar-turns-tls"
+sudo ufw allow 18901/udp comment "webinar-turns-dtls"
+sudo ufw allow 18910:18940/udp comment "webinar-turn-relay"
+```
+
+**خاموش / روشن کردن مستقل هر موتور (صرفه‌جویی در RAM و پورت):**
+در فایل `.env`:
+```env
+# هر دو فعال (پیش‌فرض):
+COMPOSE_PROFILES=livekit,turn
+LIVEKIT_ENABLED=true
+TURN_ENABLED=true
+DEFAULT_CALL_ENGINE=livekit
+
+# فقط LiveKit فعال (coturn متوقف می‌شود):
+# COMPOSE_PROFILES=livekit
+# LIVEKIT_ENABLED=true
+# TURN_ENABLED=false
+
+# فقط TURN/TURNS فعال (LiveKit متوقف می‌شود):
+# COMPOSE_PROFILES=turn
+# LIVEKIT_ENABLED=false
+# TURN_ENABLED=true
+# DEFAULT_CALL_ENGINE=turn
+```
+
+سپس اعمال کنید:
+```bash
+docker compose up -d --build --remove-orphans
+```
+
+> [!NOTE]
+> در Nginx باید یک بلاک `location /turn-rtc` هم (مطابق `nginx/livekit-webinar.conf.tpl`) به `http://127.0.0.1:18440` فوروارد شود تا سیگنالینگ WebSocket موتور TURN/TURNS Mesh روی همان پورت `443` عبور کند. کلاینت‌های وب و دسکتاپ به‌صورت خودکار با سرور هماهنگ می‌شوند و اگر یکی از دو موتور خاموش باشد، دکمه‌اش را غیرفعال می‌کنند.
+
+---
+
 ## 🧹 حذف کامل (Uninstall / Rollback)
 
 برای پاک‌کردن کامل این استک (بدون هیچ اثری روی Matrix Synapse، coturn و Element):

@@ -24,8 +24,12 @@
       allowCustomRooms: true,
       maxParticipants: 4,
       e2eeMinKeyLength: 16,
+      defaultEngine: 'livekit',
+      engines: { livekit: { enabled: true }, turn: { enabled: false, tlsEnabled: false } },
       transport: { defaultMode: 'auto', forceMode: false, turnTlsConfigured: false },
     },
+    callEngine: 'livekit',
+    activeEngine: 'livekit',
     activeTab: 'account',
     deviceToken: '',
     sessionToken: '',
@@ -155,6 +159,34 @@
     API.setCallState({ inRoom: Boolean(state.room), micOn: state.micOn, camOn: state.camOn });
   }
 
+  function syncEngineUI() {
+    const lkOn = state.config.engines?.livekit?.enabled !== false;
+    const turnOn = Boolean(state.config.engines?.turn?.enabled);
+    if (state.callEngine === 'livekit' && !lkOn && turnOn) state.callEngine = 'turn';
+    if (state.callEngine === 'turn' && !turnOn && lkOn) state.callEngine = 'livekit';
+    const lkBtn = $('engine-livekit-btn');
+    const turnBtn = $('engine-turn-btn');
+    if (lkBtn) {
+      lkBtn.disabled = !lkOn;
+      lkBtn.title = lkOn ? 'LiveKit SFU (AES-256-GCM frame E2EE)' : 'Disabled on this server';
+      lkBtn.classList.toggle('active', state.callEngine === 'livekit' && lkOn);
+      lkBtn.textContent = lkOn ? 'LiveKit SFU' : 'LiveKit (Off)';
+    }
+    if (turnBtn) {
+      turnBtn.disabled = !turnOn;
+      const tlsLabel = state.config.engines?.turn?.tlsEnabled ? 'TLS/DTLS' : 'TURN';
+      turnBtn.title = turnOn ? `WebRTC Mesh via isolated Docker coturn (${tlsLabel})` : 'Disabled on this server';
+      turnBtn.classList.toggle('active', state.callEngine === 'turn' && turnOn);
+      turnBtn.textContent = turnOn ? 'TURN / TURNS' : 'TURN (Off)';
+    }
+    const hint = $('engine-status-hint');
+    if (hint) {
+      hint.textContent = state.callEngine === 'turn'
+        ? (state.config.engines?.turn?.tlsEnabled ? `Mesh · TLS/DTLS :${state.config.engines.turn.tlsPort}` : `Mesh · :${state.config.engines?.turn?.port || 18900}`)
+        : 'SFU · E2EE';
+    }
+  }
+
   function updateTransportChip() {
     const eff = Transport.resolveEffectiveMode(state.transportOverride, state.config.transport);
     const label = Transport.MODES[eff]?.label || eff;
@@ -165,7 +197,7 @@
       note.push(`Server default: ${state.config.transport.defaultMode.toUpperCase()} (enforced unless overridden).`);
     }
     if (!state.config.transport.turnTlsConfigured) {
-      note.push('TURN/TLS on port 443 is not configured on this server; TCP/TLS falls back to ICE/TCP.');
+      note.push('TURN/TLS is not configured on this server; TCP/TLS falls back to ICE/TCP.');
     }
     $('setting-transport-note').textContent = note.join(' ');
   }
@@ -349,7 +381,10 @@
     else if (state.config.authMode === 'guest') state.activeTab = 'guest';
     else state.activeTab = state.inviteToken ? 'guest' : 'account';
 
+    state.callEngine = state.config.defaultEngine === 'turn' ? 'turn' : 'livekit';
+
     updateAuthUI();
+    syncEngineUI();
     updateTransportChip();
     if (showToast) toast(`Connected to ${brand}.`, 'ok');
     return true;
@@ -489,6 +524,14 @@
 
     $('tab-account').addEventListener('click', () => { state.activeTab = 'account'; showLobbyError(''); updateAuthUI(); });
     $('tab-guest').addEventListener('click', () => { state.activeTab = 'guest'; showLobbyError(''); updateAuthUI(); });
+    $('engine-livekit-btn').addEventListener('click', () => {
+      if (state.config.engines?.livekit?.enabled === false) return;
+      state.callEngine = 'livekit'; syncEngineUI();
+    });
+    $('engine-turn-btn').addEventListener('click', () => {
+      if (!state.config.engines?.turn?.enabled) return;
+      state.callEngine = 'turn'; syncEngineUI();
+    });
 
     $('preview-mic-btn').addEventListener('click', () => {
       state.previewMicOn = !state.previewMicOn;
@@ -663,8 +706,11 @@
       else if (state.inviteToken) body.inviteToken = state.inviteToken;
       else body.password = password;
 
+      const isTurn = state.callEngine === 'turn' && Boolean(state.config.engines?.turn?.enabled);
+      const endpoint = isTurn ? '/api/turn/session' : '/api/token';
+
       // Zero-knowledge IPC bridge strictly forbids e2eeKey fields!
-      const res = await apiReq('/api/token', { method: 'POST', authorization, body });
+      const res = await apiReq(endpoint, { method: 'POST', authorization, body });
       if (!res.ok) throw new Error(res.data?.error || 'Authentication failed.');
       const data = res.data;
 
@@ -679,33 +725,53 @@
 
       const effMode = Transport.resolveEffectiveMode(state.transportOverride, data.transport);
       state.effectiveTransportMode = effMode;
-      const { connectOptions, usedFallbackTcp } = Transport.buildConnectOptions(effMode, data.transport?.turnServers || []);
-      if (usedFallbackTcp) {
-        toast('TURN/TLS not configured on server; using ICE/TCP mode.', 'err');
+      state.activeEngine = isTurn ? 'turn' : 'livekit';
+
+      let activeRoom;
+      let e2eeCtx = null;
+
+      if (isTurn) {
+        activeRoom = new window.TurnMeshRoom({
+          roomName: data.room,
+          identity: data.identity,
+          name: data.name,
+          role: data.role,
+          passphrase: e2eeKey,
+          iceServers: data.iceServers || [],
+          transportMode: effMode,
+          audioCaptureDefaults: { deviceId: selectedMic },
+          videoCaptureDefaults: { deviceId: selectedCam },
+        });
+        if (activeRoom.rtcConfig.usedFallbackTcp) {
+          toast('TURNS TLS cert not active on server; using TURN TCP relay.', 'err');
+        }
+      } else {
+        const { connectOptions, usedFallbackTcp } = Transport.buildConnectOptions(effMode, data.transport?.turnServers || []);
+        if (usedFallbackTcp) {
+          toast('TURN/TLS not configured on server; using ICE/TCP mode.', 'err');
+        }
+        const publishDefaults = Transport.tunePublishDefaults(effMode, {
+          videoCodec: 'vp8',
+          simulcast: true,
+          screenShareEncoding: LK.ScreenSharePresets.h1080fps15.encoding,
+          dtx: true,
+          red: true,
+        });
+        e2eeCtx = await E2EE.createEncryptedRoomSetup(e2eeKey, {
+          adaptiveStream: true,
+          dynacast: true,
+          singlePeerConnection: true,
+          stopLocalTrackOnUnpublish: true,
+          audioCaptureDefaults: { deviceId: selectedMic, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          videoCaptureDefaults: { deviceId: selectedCam, resolution: LK.VideoPresets.h720.resolution },
+          publishDefaults,
+        });
+        activeRoom = new LK.Room(e2eeCtx.roomOptions);
+        await activeRoom.setE2EEEnabled(true);
+        activeRoom._lkConnectOptions = connectOptions;
       }
 
-      const publishDefaults = Transport.tunePublishDefaults(effMode, {
-        videoCodec: 'vp8',
-        simulcast: true,
-        screenShareEncoding: LK.ScreenSharePresets.h1080fps15.encoding,
-        dtx: true,
-        red: true,
-      });
-
-      const e2eeCtx = await E2EE.createEncryptedRoomSetup(e2eeKey, {
-        adaptiveStream: true,
-        dynacast: true,
-        singlePeerConnection: true,
-        stopLocalTrackOnUnpublish: true,
-        audioCaptureDefaults: { deviceId: selectedMic, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        videoCaptureDefaults: { deviceId: selectedCam, resolution: LK.VideoPresets.h720.resolution },
-        publishDefaults,
-      });
-
-      const lkRoom = new LK.Room(e2eeCtx.roomOptions);
-      await lkRoom.setE2EEEnabled(true);
-
-      state.room = lkRoom; state.e2eeCtx = e2eeCtx; state.e2eeKey = e2eeKey;
+      state.room = activeRoom; state.e2eeCtx = e2eeCtx; state.e2eeKey = e2eeKey;
       state.roomName = data.room; state.displayName = data.name; state.role = data.role;
       state.hostToken = data.hostToken; state.locked = Boolean(data.locked);
       state.micOn = state.previewMicOn; state.camOn = state.previewCamOn;
@@ -715,11 +781,15 @@
       state.unreadChat = 0; state.desktopAudioPeers.clear(); state.decryptionErrorPeers.clear();
       state.safetyCode = await E2EE.computeSafetyCode(data.room, e2eeKey);
 
-      wireLiveKitRoom(lkRoom);
-      await lkRoom.connect(data.url, data.token, connectOptions);
+      wireLiveKitRoom(activeRoom);
+      if (isTurn) {
+        await activeRoom.connect(data.wsUrl, data.ticket);
+      } else {
+        await activeRoom.connect(data.url, data.token, activeRoom._lkConnectOptions);
+      }
 
-      if (state.micOn) { try { await lkRoom.localParticipant.setMicrophoneEnabled(true); } catch { state.micOn = false; } }
-      if (state.camOn) { try { await lkRoom.localParticipant.setCameraEnabled(true); } catch { state.camOn = false; } }
+      if (state.micOn) { try { await activeRoom.localParticipant.setMicrophoneEnabled(true); } catch { state.micOn = false; } }
+      if (state.camOn) { try { await activeRoom.localParticipant.setCameraEnabled(true); } catch { state.camOn = false; } }
 
       enterRoomUI();
     } catch (err) {
@@ -1450,33 +1520,42 @@
     state.statsTimer = setInterval(async () => {
       if (!state.room || state.room.state !== LK.ConnectionState.Connected) return;
       try {
-        const pc = state.room.engine?.pcManager?.subscriber?.pc || state.room.engine?.pcManager?.publisher?.pc;
-        if (!pc?.getStats) return;
-        const stats = await pc.getStats();
-        let rttMs = null, proto = '', candType = '', tx = 0, rx = 0, pr = 0, pl = 0;
-        const cands = new Map();
-        stats.forEach((r) => { if (r.type === 'local-candidate' || r.type === 'remote-candidate') cands.set(r.id, r); });
-        stats.forEach((r) => {
-          if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded') && r.currentRoundTripTime !== undefined) {
-            rttMs = Math.round(r.currentRoundTripTime * 1000);
-            const lc = cands.get(r.localCandidateId), rc = cands.get(r.remoteCandidateId);
-            proto = (rc?.protocol || lc?.protocol || '').toUpperCase();
-            candType = lc?.candidateType || rc?.candidateType || '';
-          } else if (r.type === 'outbound-rtp' && typeof r.bytesSent === 'number') tx += r.bytesSent;
-          else if (r.type === 'inbound-rtp' && typeof r.bytesReceived === 'number') { rx += r.bytesReceived; pr += r.packetsReceived || 0; pl += r.packetsLost || 0; }
-        });
+        let rttMs = null, transport = '--', tx = 0, rx = 0, pr = 0, pl = 0;
+        if (state.activeEngine === 'turn' && typeof state.room.getStatsSnapshot === 'function') {
+          const snap = await state.room.getStatsSnapshot();
+          if (!snap) return;
+          ({ rttMs, tx, rx, pr, pl } = snap);
+          transport = snap.transportLabel || 'TURN';
+        } else {
+          const pc = state.room.engine?.pcManager?.subscriber?.pc || state.room.engine?.pcManager?.publisher?.pc;
+          if (!pc?.getStats) return;
+          const stats = await pc.getStats();
+          let proto = '', candType = '';
+          const cands = new Map();
+          stats.forEach((r) => { if (r.type === 'local-candidate' || r.type === 'remote-candidate') cands.set(r.id, r); });
+          stats.forEach((r) => {
+            if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded') && r.currentRoundTripTime !== undefined) {
+              rttMs = Math.round(r.currentRoundTripTime * 1000);
+              const lc = cands.get(r.localCandidateId), rc = cands.get(r.remoteCandidateId);
+              proto = (rc?.protocol || lc?.protocol || '').toUpperCase();
+              candType = lc?.candidateType || rc?.candidateType || '';
+            } else if (r.type === 'outbound-rtp' && typeof r.bytesSent === 'number') tx += r.bytesSent;
+            else if (r.type === 'inbound-rtp' && typeof r.bytesReceived === 'number') { rx += r.bytesReceived; pr += r.packetsReceived || 0; pl += r.packetsLost || 0; }
+          });
+          transport = proto
+            ? (candType === 'relay' ? (state.effectiveTransportMode === 'tls' ? 'TCP/TLS Relay' : `${proto} Relay`) : `${proto} Direct`)
+            : '--';
+        }
         const now = Date.now(), dt = Math.max(0.5, (now - state.prevStatsTs) / 1000);
         const txK = state.prevBytesSent > 0 ? Math.max(0, Math.round(((tx - state.prevBytesSent) * 8) / dt / 1000)) : 0;
         const rxK = state.prevBytesRecv > 0 ? Math.max(0, Math.round(((rx - state.prevBytesRecv) * 8) / dt / 1000)) : 0;
         state.prevBytesSent = tx; state.prevBytesRecv = rx; state.prevStatsTs = now;
         const loss = pr + pl > 0 ? ((pl / (pr + pl)) * 100).toFixed(1) : '0.0';
-        const transport = proto
-          ? (candType === 'relay' ? (state.effectiveTransportMode === 'tls' ? 'TCP/TLS Relay' : `${proto} Relay`) : `${proto} Direct`)
-          : '--';
+        const prefix = state.activeEngine === 'turn' ? 'TURN · ' : '';
         $('latency-text').textContent = rttMs !== null ? `${rttMs} ms` : '-- ms';
-        $('transport-text').textContent = transport;
+        $('transport-text').textContent = `${prefix}${transport}`;
         $('stat-rtt').textContent = rttMs !== null ? `${rttMs} ms` : '-- ms';
-        $('stat-transport').textContent = transport;
+        $('stat-transport').textContent = `${prefix}${transport}`;
         $('stat-tx').textContent = `${txK} kbps`;
         $('stat-rx').textContent = `${rxK} kbps`;
         $('stat-loss').textContent = `${loss} %`;

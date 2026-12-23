@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -8,55 +9,85 @@ import {
   safeEqualString,
   verifyPasswordHash,
 } from './lib/store.js';
+import { attachTurnSignaling } from './lib/ws-signal.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, 'public');
 
+const VERSION = '2.1.0';
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number.parseInt(process.env.PORT || '18440', 10);
 const SERVER_NAME = (process.env.SERVER_NAME || 'Secure Room').trim().slice(0, 60);
 const WEB_CLIENT_ENABLED = (process.env.WEB_CLIENT_ENABLED || 'true').toLowerCase() !== 'false';
+
+// ==================== CALL ENGINE SWITCHES ====================
 const LIVEKIT_INTERNAL_URL = process.env.LIVEKIT_INTERNAL_URL || 'http://127.0.0.1:18880';
 const LIVEKIT_PUBLIC_URL = process.env.LIVEKIT_PUBLIC_URL || '';
 const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || '';
 const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || '';
+const LIVEKIT_FLAG = (process.env.LIVEKIT_ENABLED || 'true').toLowerCase() !== 'false';
+const LIVEKIT_ENABLED = LIVEKIT_FLAG && Boolean(LIVEKIT_API_KEY && LIVEKIT_API_SECRET);
+
+// Isolated Docker coturn (TURN/TURNS TLS+DTLS) settings
+const TURN_FLAG = (process.env.TURN_ENABLED || 'false').toLowerCase() === 'true';
+const TURN_HOST = (process.env.TURN_HOST || process.env.APP_DOMAIN || '').trim();
+const TURN_PORT = Number.parseInt(process.env.TURN_PORT || '18900', 10);
+const TURN_TLS_PORT = Number.parseInt(process.env.TURN_TLS_PORT || '18901', 10);
+const TURN_TLS_ENABLED = (process.env.TURN_TLS_ENABLED || 'true').toLowerCase() !== 'false';
+const TURN_SECRET = process.env.TURN_SECRET || '';
+const TURN_TTL_SECONDS = Math.max(300, Math.min(86400, Number.parseInt(process.env.TURN_TTL_SECONDS || '43200', 10)));
+const TURN_ENABLED = TURN_FLAG && Boolean(TURN_HOST && TURN_SECRET);
+
+// Optional legacy external TURN/TLS relay override for LiveKit tls mode
+const TURN_TLS_HOST = (process.env.TURN_TLS_HOST || '').trim();
+const TURN_TLS_SECRET = process.env.TURN_TLS_SECRET || '';
+const LEGACY_TURN_TLS_CONFIGURED = Boolean(TURN_TLS_HOST && TURN_TLS_SECRET);
+const ANY_TURN_TLS_CONFIGURED = LEGACY_TURN_TLS_CONFIGURED || (TURN_ENABLED && TURN_TLS_ENABLED);
+
+const rawDefaultEngine = (process.env.DEFAULT_CALL_ENGINE || 'livekit').toLowerCase().trim();
+const DEFAULT_CALL_ENGINE =
+  rawDefaultEngine === 'turn' && TURN_ENABLED
+    ? 'turn'
+    : LIVEKIT_ENABLED
+      ? 'livekit'
+      : TURN_ENABLED
+        ? 'turn'
+        : 'livekit';
+
+if (LIVEKIT_FLAG && (!LIVEKIT_API_KEY || !LIVEKIT_API_SECRET)) {
+  console.warn('WARN: LIVEKIT_ENABLED=true but LIVEKIT_API_KEY/SECRET missing; LiveKit engine disabled.');
+}
+if (TURN_FLAG && (!TURN_HOST || !TURN_SECRET)) {
+  console.warn('WARN: TURN_ENABLED=true but TURN_HOST/TURN_SECRET missing; TURN engine disabled.');
+}
+if (!LIVEKIT_ENABLED && !TURN_ENABLED) {
+  console.error('FATAL: At least one call engine (LIVEKIT_ENABLED or TURN_ENABLED) must be configured and enabled.');
+  process.exit(1);
+}
+
 const HOST_PASSWORD = process.env.HOST_PASSWORD || '';
 const GUEST_PASSWORD = process.env.GUEST_PASSWORD || '';
 
-// Auth modes: 'both' (registered + invite links), 'registered' (admin accounts only), 'guest' (invite links only)
 const rawAuthMode = (process.env.AUTH_MODE || 'both').toLowerCase().trim();
 const AUTH_MODE = ['both', 'registered', 'guest'].includes(rawAuthMode) ? rawAuthMode : 'both';
 const REQUIRE_PAIRING_CODE = (process.env.REQUIRE_PAIRING_CODE || 'true').toLowerCase() !== 'false';
 
-// Transport defaults: 'auto' (UDP Direct + fallback), 'tcp' (ICE/TCP), 'tls' (TURN/TLS port 443 relay)
 const rawTransport = (process.env.DEFAULT_TRANSPORT_MODE || 'auto').toLowerCase().trim();
 const DEFAULT_TRANSPORT_MODE = ['auto', 'tcp', 'tls'].includes(rawTransport) ? rawTransport : 'auto';
 const FORCE_TRANSPORT_MODE = (process.env.FORCE_TRANSPORT_MODE || 'false').toLowerCase() === 'true';
-
-// Optional TURN/TLS configuration (e.g., existing coturn with static-auth-secret)
-const TURN_TLS_HOST = (process.env.TURN_TLS_HOST || '').trim();
-const TURN_TLS_PORT = Number.parseInt(process.env.TURN_TLS_PORT || '443', 10);
-const TURN_TLS_SECRET = process.env.TURN_TLS_SECRET || '';
-const TURN_TLS_CONFIGURED = Boolean(TURN_TLS_HOST && TURN_TLS_SECRET);
 
 const MAX_PARTICIPANTS = Math.max(2, Math.min(16, Number.parseInt(process.env.MAX_PARTICIPANTS || '4', 10)));
 const DEFAULT_ROOM = sanitizeRoom(process.env.DEFAULT_ROOM || 'team-room') || 'team-room';
 const ALLOW_CUSTOM_ROOMS = (process.env.ALLOW_CUSTOM_ROOMS || 'true').toLowerCase() === 'true';
 
-if (!LIVEKIT_API_KEY || !LIVEKIT_API_SECRET) {
-  console.error('FATAL: LIVEKIT_API_KEY and LIVEKIT_API_SECRET must be set.');
-  process.exit(1);
-}
-
 const store = new StateStore();
 const SESSION_SECRET = store.getSessionSecret();
 const HOST_SESSION_SECRET = crypto.randomBytes(32);
+const TURN_TICKET_SECRET = crypto.randomBytes(32);
 
-const roomService = new RoomServiceClient(
-  LIVEKIT_INTERNAL_URL,
-  LIVEKIT_API_KEY,
-  LIVEKIT_API_SECRET
-);
+const roomService = LIVEKIT_ENABLED
+  ? new RoomServiceClient(LIVEKIT_INTERNAL_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET)
+  : null;
 
 const lockedRooms = new Set();
 const rateLimitBuckets = new Map();
@@ -166,10 +197,11 @@ function verifyUserSession(token) {
   return user;
 }
 
-function signHostToken(room, identity) {
+function signHostToken(room, identity, engine = 'livekit') {
   return hmacSign(HOST_SESSION_SECRET, {
     r: room,
     i: identity,
+    e: engine,
     exp: Date.now() + 6 * 60 * 60 * 1000,
   });
 }
@@ -177,6 +209,23 @@ function signHostToken(room, identity) {
 function verifyHostToken(token) {
   const data = hmacVerify(HOST_SESSION_SECRET, token);
   if (!data || typeof data.r !== 'string') return null;
+  return data;
+}
+
+function signTurnTicket({ room, identity, name, role }) {
+  return hmacSign(TURN_TICKET_SECRET, {
+    k: 'turn',
+    r: room,
+    i: identity,
+    n: name,
+    role,
+    exp: Date.now() + 120_000, // 2-minute single-purpose WebSocket handshake ticket
+  });
+}
+
+function verifyTurnTicket(token) {
+  const data = hmacVerify(TURN_TICKET_SECRET, token);
+  if (!data || data.k !== 'turn' || typeof data.r !== 'string' || typeof data.i !== 'string') return null;
   return data;
 }
 
@@ -213,28 +262,65 @@ function requireHost(req, res, next) {
   const user = verifyUserSession(bearer);
   if (user && (user.role === 'admin' || user.role === 'host')) {
     const room = sanitizeRoom(req.body?.room) || DEFAULT_ROOM;
-    req.hostSession = { r: room, i: user.id };
+    req.hostSession = { r: room, i: user.id, e: req.body?.engine || DEFAULT_CALL_ENGINE };
     return next();
   }
   return res.status(403).json({ error: 'Invalid or expired host session.' });
 }
 
-function buildTurnCredentials(identity) {
-  if (!TURN_TLS_CONFIGURED) return [];
-  // Standard coturn REST API time-limited HMAC-SHA1 credential
-  const expiry = Math.floor(Date.now() / 1000) + 12 * 3600;
+function buildCoturnCreds(secret, identity) {
+  const expiry = Math.floor(Date.now() / 1000) + TURN_TTL_SECONDS;
   const username = `${expiry}:${identity}`;
-  const credential = crypto
-    .createHmac('sha1', TURN_TLS_SECRET)
-    .update(username)
-    .digest('base64');
-  return [
+  const credential = crypto.createHmac('sha1', secret).update(username).digest('base64');
+  return { username, credential };
+}
+
+function buildLiveKitTurnCredentials(identity) {
+  if (LEGACY_TURN_TLS_CONFIGURED) {
+    const { username, credential } = buildCoturnCreds(TURN_TLS_SECRET, identity);
+    return [{ urls: [`turns:${TURN_TLS_HOST}:443?transport=tcp`], username, credential }];
+  }
+  if (TURN_ENABLED && TURN_TLS_ENABLED) {
+    const { username, credential } = buildCoturnCreds(TURN_SECRET, identity);
+    return [
+      {
+        urls: [
+          `turns:${TURN_HOST}:${TURN_TLS_PORT}?transport=tcp`,
+          `turns:${TURN_HOST}:${TURN_TLS_PORT}?transport=udp`,
+        ],
+        username,
+        credential,
+      },
+    ];
+  }
+  return [];
+}
+
+function buildMeshIceServers(identity) {
+  if (!TURN_ENABLED) return [];
+  const { username, credential } = buildCoturnCreds(TURN_SECRET, identity);
+  const servers = [
+    { urls: [`stun:${TURN_HOST}:${TURN_PORT}`] },
     {
-      urls: [`turns:${TURN_TLS_HOST}:${TURN_TLS_PORT}?transport=tcp`],
+      urls: [
+        `turn:${TURN_HOST}:${TURN_PORT}?transport=udp`,
+        `turn:${TURN_HOST}:${TURN_PORT}?transport=tcp`,
+      ],
       username,
       credential,
     },
   ];
+  if (TURN_TLS_ENABLED) {
+    servers.unshift({
+      urls: [
+        `turns:${TURN_HOST}:${TURN_TLS_PORT}?transport=tcp`,
+        `turns:${TURN_HOST}:${TURN_TLS_PORT}?transport=udp`,
+      ],
+      username,
+      credential,
+    });
+  }
+  return servers;
 }
 
 function resolvePublicLiveKitUrl(req) {
@@ -242,6 +328,12 @@ function resolvePublicLiveKitUrl(req) {
   const proto = req.headers['x-forwarded-proto'] === 'https' ? 'wss' : 'ws';
   const host = req.headers.host || `127.0.0.1:${PORT}`;
   return `${proto}://${host}`;
+}
+
+function resolveTurnWsUrl(req) {
+  const proto = req.headers['x-forwarded-proto'] === 'https' ? 'wss' : 'ws';
+  const host = req.headers.host || `127.0.0.1:${PORT}`;
+  return `${proto}://${host}/turn-rtc`;
 }
 
 function getClientIp(req) {
@@ -258,6 +350,73 @@ function rejectForbiddenKeys(body, res) {
     }
   }
   return false;
+}
+
+function authorizeJoinBody(req, body, res) {
+  let role = null;
+  let displayName = sanitizeDisplayName(body.name);
+  let room = ALLOW_CUSTOM_ROOMS ? sanitizeRoom(body.room) : DEFAULT_ROOM;
+  let userId = null;
+  let pendingInviteToken = '';
+
+  const bearer = extractBearer(req);
+  if (bearer && AUTH_MODE !== 'guest') {
+    const user = verifyUserSession(bearer);
+    if (user) {
+      role = user.role === 'admin' || user.role === 'host' ? 'host' : 'guest';
+      displayName = displayName || user.displayName;
+      userId = user.id;
+    }
+  }
+
+  if (!role && body.inviteToken && AUTH_MODE !== 'registered') {
+    const inv = store.verifyInvite(String(body.inviteToken), false);
+    if (!inv) {
+      res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
+      return null;
+    }
+    role = inv.role;
+    room = inv.room;
+    pendingInviteToken = String(body.inviteToken);
+  }
+
+  if (!role && body.password && AUTH_MODE !== 'registered') {
+    const isHostPw = HOST_PASSWORD && safeEqualString(String(body.password), HOST_PASSWORD);
+    const isGuestPw = GUEST_PASSWORD && safeEqualString(String(body.password), GUEST_PASSWORD);
+    if (isHostPw) role = 'host';
+    else if (isGuestPw) role = 'guest';
+  }
+
+  if (!role) {
+    if (AUTH_MODE === 'registered') {
+      res.status(401).json({ error: 'Please sign in with your registered account.' });
+    } else if (AUTH_MODE === 'guest') {
+      res.status(401).json({ error: 'A valid invite link or room password is required.' });
+    } else {
+      res.status(401).json({ error: 'Invalid credentials or invite link.' });
+    }
+    return null;
+  }
+
+  room = room || DEFAULT_ROOM;
+  if (!displayName || displayName.length < 2) {
+    res.status(400).json({ error: 'Display name must be at least 2 characters.' });
+    return null;
+  }
+  if (ALLOW_CUSTOM_ROOMS && body.room && !pendingInviteToken && !sanitizeRoom(body.room)) {
+    res.status(400).json({
+      error: 'Room name may only contain lowercase letters, digits, hyphens, and underscores (2-48 chars).',
+    });
+    return null;
+  }
+
+  const isHost = role === 'host';
+  if (lockedRooms.has(room) && !isHost) {
+    res.status(423).json({ error: 'This room is currently locked by the host.' });
+    return null;
+  }
+
+  return { role, isHost, displayName, room, userId, pendingInviteToken };
 }
 
 const app = express();
@@ -332,12 +491,21 @@ if (WEB_CLIENT_ENABLED) {
 
 // ==================== PUBLIC CONFIG & HEALTH ====================
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'webinar-lk-web', version: '2.0.0', webClientEnabled: WEB_CLIENT_ENABLED });
+  res.json({
+    ok: true,
+    service: 'webinar-lk-web',
+    version: VERSION,
+    webClientEnabled: WEB_CLIENT_ENABLED,
+    engines: {
+      livekit: LIVEKIT_ENABLED,
+      turn: TURN_ENABLED,
+    },
+  });
 });
 
 app.get('/api/config', (_req, res) => {
   res.json({
-    version: '2.0.0',
+    version: VERSION,
     serverName: SERVER_NAME,
     webClientEnabled: WEB_CLIENT_ENABLED,
     authMode: AUTH_MODE,
@@ -349,10 +517,21 @@ app.get('/api/config', (_req, res) => {
     e2eeRequired: true,
     e2eeKeySize: 256,
     e2eeMinKeyLength: 16,
+    defaultEngine: DEFAULT_CALL_ENGINE,
+    engines: {
+      livekit: { enabled: LIVEKIT_ENABLED },
+      turn: {
+        enabled: TURN_ENABLED,
+        tlsEnabled: TURN_ENABLED && TURN_TLS_ENABLED,
+        port: TURN_PORT,
+        tlsPort: TURN_TLS_PORT,
+        maxMeshParticipants: Math.min(4, MAX_PARTICIPANTS),
+      },
+    },
     transport: {
       defaultMode: DEFAULT_TRANSPORT_MODE,
       forceMode: FORCE_TRANSPORT_MODE,
-      turnTlsConfigured: TURN_TLS_CONFIGURED,
+      turnTlsConfigured: ANY_TURN_TLS_CONFIGURED,
     },
   });
 });
@@ -432,10 +611,7 @@ app.post('/api/auth/change-password', requireUser, (req, res) => {
     return res.status(400).json({ error: 'New password must be at least 8 characters.' });
   }
   const updated = store.updateUserPassword(req.user.id, newPassword);
-  return res.json({
-    ok: true,
-    sessionToken: signUserSession(updated),
-  });
+  return res.json({ ok: true, sessionToken: signUserSession(updated) });
 });
 
 app.post('/api/auth/logout', requireUser, (req, res) => {
@@ -445,10 +621,7 @@ app.post('/api/auth/logout', requireUser, (req, res) => {
 
 // ==================== ADMIN USER MANAGEMENT ====================
 app.get('/api/admin/users', requireAdmin, (_req, res) => {
-  res.json({
-    users: store.listUsers(),
-    pairingCode: store.getPairingCode(),
-  });
+  res.json({ users: store.listUsers(), pairingCode: store.getPairingCode() });
 });
 
 app.post('/api/admin/users', requireAdmin, (req, res) => {
@@ -474,8 +647,7 @@ app.delete('/api/admin/users/:id', requireAdmin, (req, res) => {
 });
 
 app.post('/api/admin/pairing/rotate', requireAdmin, (_req, res) => {
-  const pairingCode = store.rotatePairingCode();
-  res.json({ ok: true, pairingCode });
+  res.json({ ok: true, pairingCode: store.rotatePairingCode() });
 });
 
 // ==================== INVITE LINKS ====================
@@ -514,76 +686,21 @@ app.delete('/api/invites/:id', requireHost, (req, res) => {
   res.status(ok ? 200 : 404).json(ok ? { ok: true } : { error: 'Invite not found.' });
 });
 
-// ==================== LIVEKIT TOKEN ISSUANCE ====================
+// ==================== ENGINE 1: LIVEKIT SFU TOKEN ====================
 app.post('/api/token', async (req, res) => {
+  if (!LIVEKIT_ENABLED || !roomService) {
+    return res.status(403).json({ error: 'LiveKit engine is disabled on this server. Switch to TURN/TURNS.' });
+  }
   const ip = getClientIp(req);
   if (!checkRateLimit(ip, 'token', 25, 60_000)) {
     return res.status(429).json({ error: 'Too many attempts. Please wait a minute.' });
   }
-
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   if (rejectForbiddenKeys(body, res)) return;
 
-  let role = null;
-  let displayName = sanitizeDisplayName(body.name);
-  let room = ALLOW_CUSTOM_ROOMS ? sanitizeRoom(body.room) : DEFAULT_ROOM;
-  let userId = null;
-
-  // Path 1: Registered user session token
-  const bearer = extractBearer(req);
-  if (bearer && AUTH_MODE !== 'guest') {
-    const user = verifyUserSession(bearer);
-    if (user) {
-      role = user.role === 'admin' || user.role === 'host' ? 'host' : 'guest';
-      displayName = displayName || user.displayName;
-      userId = user.id;
-    }
-  }
-
-  // Path 2: Signed Invite Token (guest / both modes) — validate without consuming until checks pass
-  let pendingInviteToken = '';
-  if (!role && body.inviteToken && AUTH_MODE !== 'registered') {
-    const inv = store.verifyInvite(String(body.inviteToken), false);
-    if (!inv) {
-      return res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
-    }
-    role = inv.role;
-    room = inv.room;
-    pendingInviteToken = String(body.inviteToken);
-  }
-
-  // Path 3: Shared room password fallback (guest / both modes)
-  if (!role && body.password && AUTH_MODE !== 'registered') {
-    const isHostPw = HOST_PASSWORD && safeEqualString(String(body.password), HOST_PASSWORD);
-    const isGuestPw = GUEST_PASSWORD && safeEqualString(String(body.password), GUEST_PASSWORD);
-    if (isHostPw) role = 'host';
-    else if (isGuestPw) role = 'guest';
-  }
-
-  if (!role) {
-    if (AUTH_MODE === 'registered') {
-      return res.status(401).json({ error: 'Please sign in with your registered account.' });
-    }
-    if (AUTH_MODE === 'guest') {
-      return res.status(401).json({ error: 'A valid invite link or room password is required.' });
-    }
-    return res.status(401).json({ error: 'Invalid credentials or invite link.' });
-  }
-
-  room = room || DEFAULT_ROOM;
-  if (!displayName || displayName.length < 2) {
-    return res.status(400).json({ error: 'Display name must be at least 2 characters.' });
-  }
-  if (ALLOW_CUSTOM_ROOMS && body.room && !pendingInviteToken && !sanitizeRoom(body.room)) {
-    return res.status(400).json({
-      error: 'Room name may only contain lowercase letters, digits, hyphens, and underscores (2-48 chars).',
-    });
-  }
-
-  const isHost = role === 'host';
-  if (lockedRooms.has(room) && !isHost) {
-    return res.status(423).json({ error: 'This room is currently locked by the host.' });
-  }
+  const auth = authorizeJoinBody(req, body, res);
+  if (!auth) return;
+  const { role, isHost, displayName, room, userId, pendingInviteToken } = auth;
 
   let currentCount = 0;
   try {
@@ -603,11 +720,8 @@ app.post('/api/token', async (req, res) => {
     return res.status(403).json({ error: 'Room capacity is full.' });
   }
 
-  if (pendingInviteToken) {
-    const consumed = store.verifyInvite(pendingInviteToken, true);
-    if (!consumed) {
-      return res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
-    }
+  if (pendingInviteToken && !store.verifyInvite(pendingInviteToken, true)) {
+    return res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
   }
 
   const identity = `${isHost ? 'h' : 'u'}-${crypto.randomBytes(5).toString('hex')}`;
@@ -617,7 +731,6 @@ app.post('/api/token', async (req, res) => {
     ttl: '4h',
     metadata: JSON.stringify({ role, uid: userId }),
   });
-
   at.addGrant({
     roomJoin: true,
     room,
@@ -629,9 +742,10 @@ app.post('/api/token', async (req, res) => {
   });
 
   const token = await at.toJwt();
-  const hostToken = isHost ? signHostToken(room, identity) : null;
+  const hostToken = isHost ? signHostToken(room, identity, 'livekit') : null;
 
   return res.json({
+    engine: 'livekit',
     token,
     url: resolvePublicLiveKitUrl(req),
     room,
@@ -644,12 +758,73 @@ app.post('/api/token', async (req, res) => {
     transport: {
       defaultMode: DEFAULT_TRANSPORT_MODE,
       forceMode: FORCE_TRANSPORT_MODE,
-      turnServers: buildTurnCredentials(identity),
+      turnServers: buildLiveKitTurnCredentials(identity),
     },
   });
 });
 
-// ==================== HOST MODERATION ====================
+// ==================== ENGINE 2: TURN/TURNS WEBRTC MESH SESSION ====================
+const server = http.createServer(app);
+const turnSignal = attachTurnSignaling(server, {
+  path: '/turn-rtc',
+  verifyTicket: verifyTurnTicket,
+  maxParticipants: Math.min(4, MAX_PARTICIPANTS),
+  lockedRooms,
+});
+
+app.post('/api/turn/session', (req, res) => {
+  if (!TURN_ENABLED) {
+    return res.status(403).json({ error: 'TURN/TURNS engine is disabled on this server. Switch to LiveKit.' });
+  }
+  const ip = getClientIp(req);
+  if (!checkRateLimit(ip, 'turn-session', 25, 60_000)) {
+    return res.status(429).json({ error: 'Too many attempts. Please wait a minute.' });
+  }
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rejectForbiddenKeys(body, res)) return;
+
+  const auth = authorizeJoinBody(req, body, res);
+  if (!auth) return;
+  const { role, isHost, displayName, room, pendingInviteToken } = auth;
+
+  const meshCap = Math.min(4, MAX_PARTICIPANTS);
+  const currentCount = turnSignal.countParticipants(room);
+  if (currentCount >= meshCap && !isHost) {
+    return res.status(403).json({ error: `TURN mesh capacity (${meshCap}) is full.` });
+  }
+  if (currentCount >= meshCap + 1 && isHost) {
+    return res.status(403).json({ error: 'Room capacity is full.' });
+  }
+
+  if (pendingInviteToken && !store.verifyInvite(pendingInviteToken, true)) {
+    return res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
+  }
+
+  const identity = `${isHost ? 'h' : 'u'}-${crypto.randomBytes(5).toString('hex')}`;
+  const ticket = signTurnTicket({ room, identity, name: displayName, role });
+  const hostToken = isHost ? signHostToken(room, identity, 'turn') : null;
+
+  return res.json({
+    engine: 'turn',
+    wsUrl: resolveTurnWsUrl(req),
+    ticket,
+    room,
+    identity,
+    name: displayName,
+    role,
+    locked: lockedRooms.has(room),
+    maxParticipants: meshCap,
+    hostToken,
+    iceServers: buildMeshIceServers(identity),
+    transport: {
+      defaultMode: DEFAULT_TRANSPORT_MODE,
+      forceMode: FORCE_TRANSPORT_MODE,
+      turnTlsConfigured: TURN_TLS_ENABLED,
+    },
+  });
+});
+
+// ==================== HOST MODERATION (DUAL-ENGINE) ====================
 app.post('/api/host/lock', requireHost, (req, res) => {
   const locked = Boolean(req.body?.locked);
   const room = req.hostSession.r;
@@ -660,10 +835,17 @@ app.post('/api/host/lock', requireHost, (req, res) => {
 
 app.post('/api/host/mute', requireHost, async (req, res) => {
   const room = req.hostSession.r;
+  const engine = req.hostSession.e || 'livekit';
   const identity = typeof req.body?.identity === 'string' ? req.body.identity.trim() : '';
   const trackSid = typeof req.body?.trackSid === 'string' ? req.body.trackSid.trim() : '';
   const muted = req.body?.muted !== false;
-  if (!identity || !trackSid) {
+  if (!identity) return res.status(400).json({ error: 'Participant identity is required.' });
+
+  if (engine === 'turn') {
+    turnSignal.muteParticipant(room, identity, muted);
+    return res.json({ ok: true });
+  }
+  if (!roomService || !trackSid) {
     return res.status(400).json({ error: 'Participant identity and trackSid are required.' });
   }
   try {
@@ -677,13 +859,18 @@ app.post('/api/host/mute', requireHost, async (req, res) => {
 
 app.post('/api/host/mute-all', requireHost, async (req, res) => {
   const room = req.hostSession.r;
+  const engine = req.hostSession.e || 'livekit';
+  if (engine === 'turn') {
+    const mutedCount = turnSignal.muteAll(room, req.hostSession.i);
+    return res.json({ ok: true, mutedCount });
+  }
+  if (!roomService) return res.status(502).json({ error: 'LiveKit service unavailable.' });
   try {
     const participants = await roomService.listParticipants(room);
     let mutedCount = 0;
     for (const p of participants || []) {
       if (p.identity === req.hostSession.i) continue;
       for (const track of p.tracks || []) {
-        // Mute microphones only (preserve desktop audio share unless explicitly requested)
         if (track.type === TrackType.AUDIO && track.source === TrackSource.MICROPHONE && !track.muted) {
           await roomService.mutePublishedTrack(room, p.identity, track.sid, true).catch(() => {});
           mutedCount += 1;
@@ -699,10 +886,16 @@ app.post('/api/host/mute-all', requireHost, async (req, res) => {
 
 app.post('/api/host/kick', requireHost, async (req, res) => {
   const room = req.hostSession.r;
+  const engine = req.hostSession.e || 'livekit';
   const identity = typeof req.body?.identity === 'string' ? req.body.identity.trim() : '';
   if (!identity || identity === req.hostSession.i) {
     return res.status(400).json({ error: 'Invalid participant identity.' });
   }
+  if (engine === 'turn') {
+    const ok = turnSignal.kickParticipant(room, identity);
+    return res.json({ ok });
+  }
+  if (!roomService) return res.status(502).json({ error: 'LiveKit service unavailable.' });
   try {
     await roomService.removeParticipant(room, identity);
     return res.json({ ok: true });
@@ -728,7 +921,6 @@ app.get('/api/messages/peers', requireUser, (req, res) => {
 
 app.post('/api/messages/send', requireUser, (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
-  // Strictly zero-knowledge: reject any plaintext message fields!
   for (const field of FORBIDDEN_PLAINTEXT_MSG_FIELDS) {
     if (Object.prototype.hasOwnProperty.call(body, field)) {
       return res.status(400).json({
@@ -763,8 +955,11 @@ app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Not found' });
 });
 
-app.listen(PORT, HOST, () => {
-  console.log(`webinar-lk-web v2.0.0 listening on http://${HOST}:${PORT} (mode=${AUTH_MODE}, webClient=${WEB_CLIENT_ENABLED}, transport=${DEFAULT_TRANSPORT_MODE}, max=${MAX_PARTICIPANTS})`);
+server.listen(PORT, HOST, () => {
+  console.log(
+    `webinar-lk-web v${VERSION} listening on http://${HOST}:${PORT} ` +
+    `(mode=${AUTH_MODE}, webClient=${WEB_CLIENT_ENABLED}, livekit=${LIVEKIT_ENABLED}, turn=${TURN_ENABLED}, defaultEngine=${DEFAULT_CALL_ENGINE})`
+  );
   if (AUTH_MODE !== 'guest' && REQUIRE_PAIRING_CODE) {
     console.log(`Server Pairing Code: ${store.getPairingCode()} (share only with trusted users)`);
   }
