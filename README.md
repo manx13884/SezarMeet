@@ -63,6 +63,9 @@ This repository includes [tests/verify-e2ee.py](tests/verify-e2ee.py), which lau
 python3 tests/verify-e2ee.py
 ```
 
+## Desktop App (Windows & Linux)
+A hardened, dense, native-feeling Electron client lives in [desktop/](desktop/) — featuring a custom `30px` frameless titlebar, native screen/window picker with thumbnails, system tray, global shortcuts (`Ctrl+Shift+M`, `Ctrl+Shift+V`), zero-knowledge IPC API bridge (no server CORS changes needed), and `secureroom://` / Paste Invite support. See [desktop/README.md](desktop/README.md) and [.github/workflows/desktop-build.yml](.github/workflows/desktop-build.yml).
+
 ## Optional Tuning
 - **Media on `443/udp`:** Only if `ss -uln | grep ':443 '` is empty (Nginx not using HTTP/3 QUIC), you can change `18882` to `443` in `.env` and `livekit/livekit.yaml`.
 - **Reusing existing coturn:** `turn.enabled` is `false` by default to avoid touching coturn. If a participant is behind a firewall blocking both `18882/udp` and `18881/tcp`, you can add `rtc.turn_servers` in `livekit/livekit.yaml` pointing to your existing coturn with a dedicated `static-auth-secret`.

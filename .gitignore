@@ -6,3 +6,6 @@ app/public/vendor
 *.log
 __pycache__/
 *.pyc
+desktop/node_modules
+desktop/dist
+desktop/src/shared/vendor

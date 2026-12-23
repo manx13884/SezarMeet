@@ -1,0 +1,120 @@
+{
+  "name": "secure-room-desktop",
+  "desktopName": "secure-room",
+  "productName": "Secure Room",
+  "version": "1.0.0",
+  "description": "Lightweight, low-latency, end-to-end encrypted LiveKit webinar client for Windows and Linux",
+  "homepage": "https://example.com/secure-room",
+  "main": "src/main.js",
+  "private": true,
+  "author": {
+    "name": "Secure Room Team",
+    "email": "maintainer@example.com"
+  },
+  "license": "MIT",
+  "scripts": {
+    "sync": "node scripts/sync-assets.js",
+    "start": "npm run sync && electron .",
+    "pack:linux": "npm run sync && electron-builder --linux --dir",
+    "build:linux": "npm run sync && electron-builder --linux AppImage deb",
+    "build:win": "npm run sync && electron-builder --win nsis portable",
+    "build:all": "npm run sync && electron-builder --linux AppImage deb --win nsis portable"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.secureroom.livekit.e2ee",
+    "productName": "Secure Room",
+    "copyright": "Copyright © 2026 Secure Room",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "build/icon-256.png",
+      "build/tray.png",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "asar": true,
+    "protocols": [
+      {
+        "name": "Secure Room Invite",
+        "schemes": [
+          "secureroom"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "SecureRoom-${version}-${arch}-${target}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Secure Room"
+    },
+    "linux": {
+      "syncDesktopName": true,
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "Network;VideoConference",
+      "synopsis": "End-to-end encrypted LiveKit webinar client",
+      "desktop": {
+        "entry": {
+          "Name": "Secure Room",
+          "Comment": "End-to-end encrypted LiveKit meeting & whiteboard client",
+          "Categories": "Network;VideoConference;"
+        }
+      },
+      "artifactName": "SecureRoom-${version}-${arch}.${ext}"
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0"
+      ]
+    }
+  }
+}

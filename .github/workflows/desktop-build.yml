@@ -1,0 +1,53 @@
+name: Build Desktop Apps (Windows & Linux)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            script: build:linux
+            artifact: linux-packages
+            pattern: |
+              desktop/dist/*.AppImage
+              desktop/dist/*.deb
+          - os: windows-latest
+            script: build:win
+            artifact: windows-packages
+            pattern: |
+              desktop/dist/*.exe
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install web vendor assets (livekit-client + E2EE worker)
+        working-directory: app
+        run: npm ci --omit=dev
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build ${{ matrix.artifact }}
+        working-directory: desktop
+        run: npm run ${{ matrix.script }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.pattern }}
+          if-no-files-found: error
