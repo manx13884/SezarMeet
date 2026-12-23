@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="fa" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="no-referrer" />
-  <meta name="description" content="سامانه جلسه و وبینار تیمی سبک، کم‌تاخیر و با رمزنگاری سراسری کامل (E2EE) بر پایه LiveKit" />
-  <title>اتاق جلسه امن | LiveKit E2EE</title>
+  <meta name="description" content="Lightweight, low-latency, end-to-end encrypted (E2EE) team webinar workspace powered by LiveKit" />
+  <title>Secure Room | LiveKit E2EE</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2314b8a6' stroke-width='2'%3E%3Crect x='3' y='11' width='18' height='11' rx='2'/%3E%3Cpath d='M7 11V7a5 5 0 0 1 10 0v4'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -17,44 +17,44 @@
     <header class="lobby-header">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="3" y="11" width="18" height="11" rx="2" />
             <path d="M7 11V7a5 5 0 0 1 10 0v4" />
           </svg>
         </div>
         <div>
-          <h1>اتاق جلسه امن</h1>
-          <div class="brand-sub">رمزنگاری سراسری E2EE · کم‌تاخیر · حداکثر <span id="lobby-max-users">4</span> نفر</div>
+          <h1>Secure Room</h1>
+          <div class="brand-sub">End-to-end encrypted · Low latency · Max <span id="lobby-max-users">4</span> participants</div>
         </div>
       </div>
-      <div id="e2ee-support-chip" class="status-chip">در حال بررسی مرورگر...</div>
+      <div id="e2ee-support-chip" class="status-chip">Checking browser…</div>
     </header>
 
     <div class="lobby-grid">
-      <!-- Camera/Mic preview -->
-      <section class="panel preview-panel" aria-label="پیش‌نمایش دوربین و میکروفون">
+      <!-- Camera / Mic preview -->
+      <section class="panel preview-panel" aria-label="Camera and microphone preview">
         <div class="preview-box">
           <video id="preview-video" autoplay playsinline muted></video>
           <div id="preview-placeholder" class="preview-placeholder">
-            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
               <path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5.66 0H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10" />
               <line x1="1" y1="1" x2="23" y2="23" />
             </svg>
-            <span id="preview-status-text">دوربین خاموش است</span>
+            <span id="preview-status-text">Camera is off</span>
           </div>
-          <div class="mic-meter-wrap" title="سطح صدای میکروفون">
+          <div class="mic-meter-wrap" title="Microphone input level">
             <div id="mic-meter-fill" class="mic-meter-fill"></div>
           </div>
           <div class="preview-controls">
-            <button id="preview-mic-btn" type="button" class="icon-btn circle active" title="روشن/خاموش میکروفون">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <button id="preview-mic-btn" type="button" class="icon-btn circle active" title="Toggle microphone">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
                 <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
                 <line x1="12" y1="19" x2="12" y2="22" />
               </svg>
             </button>
-            <button id="preview-cam-btn" type="button" class="icon-btn circle active" title="روشن/خاموش دوربین">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <button id="preview-cam-btn" type="button" class="icon-btn circle active" title="Toggle camera">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M23 7l-7 5 7 5V7z" />
                 <rect x="1" y="5" width="15" height="14" rx="2" />
               </svg>
@@ -64,50 +64,50 @@
 
         <div class="device-row">
           <div class="field">
-            <label for="lobby-mic-select">میکروفون</label>
+            <label for="lobby-mic-select">Microphone</label>
             <select id="lobby-mic-select" class="select">
-              <option value="">میکروفون پیش‌فرض</option>
+              <option value="">Default microphone</option>
             </select>
           </div>
           <div class="field">
-            <label for="lobby-cam-select">دوربین</label>
+            <label for="lobby-cam-select">Camera</label>
             <select id="lobby-cam-select" class="select">
-              <option value="">دوربین پیش‌فرض</option>
+              <option value="">Default camera</option>
             </select>
           </div>
         </div>
       </section>
 
       <!-- Join form -->
-      <section class="panel join-panel" aria-label="ورود به اتاق">
-        <h2>مشخصات ورود</h2>
+      <section class="panel join-panel" aria-label="Join room">
+        <h2>Join Session</h2>
         <div id="lobby-error" class="error-banner hidden" role="alert"></div>
 
-        <form id="join-form" style="display:flex;flex-direction:column;gap:12px;">
+        <form id="join-form" class="join-form">
           <div class="field">
-            <label for="join-name">نام نمایشی</label>
-            <input id="join-name" class="input" type="text" maxlength="40" placeholder="مثلاً: علی" required autocomplete="name" />
+            <label for="join-name">Display name</label>
+            <input id="join-name" class="input" type="text" maxlength="40" placeholder="e.g. Alex" required autocomplete="name" />
           </div>
 
           <div class="field">
-            <label for="join-room">نام اتاق (انگلیسی)</label>
-            <input id="join-room" class="input ltr" type="text" maxlength="48" placeholder="team-room" required />
+            <label for="join-room">Room ID</label>
+            <input id="join-room" class="input mono" type="text" maxlength="48" placeholder="team-room" required />
           </div>
 
           <div class="field">
-            <label for="join-password">رمز عبور ورود به اتاق</label>
-            <input id="join-password" class="input ltr" type="password" placeholder="رمز مهمان یا میزبان" required autocomplete="current-password" />
+            <label for="join-password">Room password</label>
+            <input id="join-password" class="input mono" type="password" placeholder="Guest or host password" required autocomplete="current-password" />
           </div>
 
           <div class="field">
             <label for="join-e2ee-key">
-              <span>کلید رمزنگاری سراسری (E2EE)</span>
-              <button id="gen-key-btn" type="button" style="color:var(--accent);font-size:11.5px;font-weight:600;">ساخت کلید تصادفی</button>
+              <span>E2EE encryption key</span>
+              <button id="gen-key-btn" type="button" class="link-btn">Generate 256-bit key</button>
             </label>
             <div class="input-group">
-              <input id="join-e2ee-key" class="input ltr" type="password" minlength="12" placeholder="حداقل ۱۲ کاراکتر" required autocomplete="off" />
-              <button id="toggle-key-vis-btn" type="button" class="icon-btn" title="نمایش/مخفی کردن کلید">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <input id="join-e2ee-key" class="input mono" type="password" minlength="16" placeholder="Min. 16 characters" required autocomplete="off" />
+              <button id="toggle-key-vis-btn" type="button" class="icon-btn" title="Show/hide key">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                   <circle cx="12" cy="12" r="3" />
                 </svg>
@@ -116,18 +116,18 @@
           </div>
 
           <div class="zk-note">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
             </svg>
-            <span>کلید E2EE فقط داخل بخش <code>#k=</code> لینک مرورگر می‌ماند و <strong>هرگز</strong> به Nginx یا سرور ارسال نمی‌شود. صدا، تصویر، اسکرین‌شیر، وایت‌برد و چت همگی با AES-256-GCM رمزنگاری می‌شوند.</span>
+            <span>The E2EE key stays strictly inside the URL <code>#k=</code> fragment and is <strong>never</strong> sent to Nginx or the server. Audio, video, screen share, whiteboard, and chat are encrypted with AES-256-GCM.</span>
           </div>
 
           <div class="invite-row">
-            <button id="join-submit-btn" type="submit" class="btn btn-primary" style="flex:1;">
-              ورود به جلسه امن
+            <button id="join-submit-btn" type="submit" class="btn btn-primary grow">
+              Join Secure Room
             </button>
-            <button id="lobby-copy-invite-btn" type="button" class="btn btn-secondary" title="کپی لینک دعوت شامل کلید #k=">
-              کپی لینک
+            <button id="lobby-copy-invite-btn" type="button" class="btn btn-secondary" title="Copy invite link including #k= key">
+              Copy Invite
             </button>
           </div>
         </form>
@@ -140,8 +140,8 @@
     <header class="topbar">
       <div class="topbar-group">
         <span id="room-title" class="room-title">team-room</span>
-        <span id="participant-count-pill" class="pill-btn" title="تعداد شرکت‌کنندگان">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <span id="participant-count-pill" class="pill-btn" title="Active participants">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
             <circle cx="9" cy="7" r="4" />
             <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
@@ -149,8 +149,8 @@
           </svg>
           <span id="participant-count-text">1 / 4</span>
         </span>
-        <button id="e2ee-badge-btn" type="button" class="pill-btn secure" title="مشاهده جزئیات رمزنگاری سراسری و کد تایید">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="e2ee-badge-btn" type="button" class="pill-btn secure" title="Inspect E2EE verification details">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="3" y="11" width="18" height="11" rx="2" />
             <path d="M7 11V7a5 5 0 0 1 10 0v4" />
           </svg>
@@ -160,26 +160,26 @@
       </div>
 
       <div class="topbar-group">
-        <button id="stats-pill-btn" type="button" class="pill-btn" title="نمایش وضعیت پینگ و پروتکل اتصال">
+        <button id="stats-pill-btn" type="button" class="pill-btn" title="Inspect latency and transport stats">
           <span id="latency-text" class="safety-code-inline">-- ms</span>
           <span id="transport-text">--</span>
         </button>
-        <button id="host-lock-btn" type="button" class="pill-btn hidden" title="قفل/باز کردن اتاق (فقط میزبان)">
-          <span id="host-lock-text">باز</span>
+        <button id="host-lock-btn" type="button" class="pill-btn hidden" title="Lock/unlock room (host only)">
+          <span id="host-lock-text">Open</span>
         </button>
-        <button id="room-copy-invite-btn" type="button" class="pill-btn" title="کپی لینک دعوت امن شامل کلید #k=">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="room-copy-invite-btn" type="button" class="pill-btn" title="Copy secure invite link including #k=">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
             <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
           </svg>
-          <span>دعوت</span>
+          <span>Invite</span>
         </button>
       </div>
     </header>
 
     <div id="e2ee-alert-strip" class="alert-strip hidden" role="alert">
-      <span id="e2ee-alert-text">خطا در رمزگشایی E2EE — لطفاً یکسان بودن کلید اتاق را با بقیه بررسی کنید.</span>
-      <button id="e2ee-alert-close" type="button" style="color:inherit;font-weight:700;">×</button>
+      <span id="e2ee-alert-text">E2EE decryption failed — verify that every participant uses the exact same key.</span>
+      <button id="e2ee-alert-close" type="button" class="alert-close" aria-label="Dismiss">×</button>
     </div>
 
     <div class="room-body">
@@ -187,85 +187,85 @@
         <div id="focus-area" class="focus-area">
           <div id="screenshare-panel" class="screenshare-wrap hidden">
             <video id="screenshare-video" autoplay playsinline></video>
-            <div id="screenshare-label" class="screenshare-label">اشتراک‌گذاری صفحه</div>
+            <div id="screenshare-label" class="screenshare-label">Screen share</div>
           </div>
-          <div id="whiteboard-panel" class="hidden" style="flex:1;min-height:0;display:flex;"></div>
+          <div id="whiteboard-panel" class="wb-slot hidden"></div>
         </div>
         <div id="video-area" class="video-area" data-count="1"></div>
       </main>
 
-      <aside id="chat-drawer" class="chat-drawer hidden" aria-label="چت رمزنگاری‌شده">
+      <aside id="chat-drawer" class="chat-drawer hidden" aria-label="Encrypted chat">
         <div class="drawer-header">
-          <span>گفتگوی رمزنگاری‌شده (E2EE)</span>
-          <button id="chat-close-btn" type="button" class="wb-btn" title="بستن">×</button>
+          <span>E2EE Chat</span>
+          <button id="chat-close-btn" type="button" class="wb-btn" title="Close chat">×</button>
         </div>
         <div id="chat-messages" class="chat-messages">
-          <div class="chat-empty">پیام‌ها فقط در مرورگر رمزنگاری و ارسال می‌شوند و روی سرور ذخیره نمی‌گردند.</div>
+          <div class="chat-empty">Messages are encrypted client-side and never stored on the server.</div>
         </div>
         <form id="chat-form" class="chat-form">
-          <input id="chat-input" class="input" type="text" maxlength="1000" placeholder="پیام خود را بنویسید..." autocomplete="off" />
-          <button type="submit" class="btn btn-primary btn-sm">ارسال</button>
+          <input id="chat-input" class="input" type="text" maxlength="1000" placeholder="Type a message…" autocomplete="off" dir="auto" />
+          <button type="submit" class="btn btn-primary btn-sm">Send</button>
         </form>
       </aside>
     </div>
 
     <footer class="dock">
-      <button id="dock-mic-btn" type="button" class="dock-btn active" title="میکروفون">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button id="dock-mic-btn" type="button" class="dock-btn active" title="Microphone">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
           <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
           <line x1="12" y1="19" x2="12" y2="22" />
         </svg>
-        <span class="dock-label">میکروفون</span>
+        <span class="dock-label">Mic</span>
       </button>
 
-      <button id="dock-cam-btn" type="button" class="dock-btn active" title="دوربین">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button id="dock-cam-btn" type="button" class="dock-btn active" title="Camera">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M23 7l-7 5 7 5V7z" />
           <rect x="1" y="5" width="15" height="14" rx="2" />
         </svg>
-        <span class="dock-label">دوربین</span>
+        <span class="dock-label">Camera</span>
       </button>
 
-      <button id="dock-screen-btn" type="button" class="dock-btn" title="اشتراک‌گذاری صفحه">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button id="dock-screen-btn" type="button" class="dock-btn" title="Share screen">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <rect x="2" y="3" width="20" height="14" rx="2" />
           <line x1="8" y1="21" x2="16" y2="21" />
           <line x1="12" y1="17" x2="12" y2="21" />
         </svg>
-        <span class="dock-label">اسکرین‌شیر</span>
+        <span class="dock-label">Share</span>
       </button>
 
-      <button id="dock-wb-btn" type="button" class="dock-btn" title="وایت‌برد">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button id="dock-wb-btn" type="button" class="dock-btn" title="Whiteboard">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M12 20h9" />
           <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
         </svg>
-        <span class="dock-label">وایت‌برد</span>
+        <span class="dock-label">Board</span>
       </button>
 
-      <button id="dock-chat-btn" type="button" class="dock-btn" title="گفتگو">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button id="dock-chat-btn" type="button" class="dock-btn" title="Chat">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
         </svg>
-        <span class="dock-label">چت</span>
+        <span class="dock-label">Chat</span>
         <span id="chat-unread-badge" class="badge-count hidden">0</span>
       </button>
 
-      <button id="dock-devices-btn" type="button" class="dock-btn" title="تنظیمات دستگاه‌ها">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button id="dock-devices-btn" type="button" class="dock-btn" title="Audio &amp; video devices">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="3" />
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
         </svg>
       </button>
 
-      <button id="dock-leave-btn" type="button" class="dock-btn leave" title="خروج از جلسه">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button id="dock-leave-btn" type="button" class="dock-btn leave" title="Leave session">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
           <polyline points="16 17 21 12 16 7" />
           <line x1="21" y1="12" x2="9" y2="12" />
         </svg>
-        <span class="dock-label">خروج</span>
+        <span class="dock-label">Leave</span>
       </button>
     </footer>
   </div>
@@ -277,72 +277,72 @@
   <div id="security-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="security-modal-title">
     <div class="modal">
       <div class="modal-header">
-        <h3 id="security-modal-title">امنیت و کد تایید E2EE</h3>
-        <button data-close-modal="security-modal" type="button" class="wb-btn">×</button>
+        <h3 id="security-modal-title">E2EE Security &amp; Safety Code</h3>
+        <button data-close-modal="security-modal" type="button" class="wb-btn" aria-label="Close">×</button>
       </div>
-      <p class="muted-text">این کد را با سایر اعضا مقایسه کنید. اگر روی همه دستگاه‌ها یکسان باشد، کلید رمزنگاری سراسری منطبق است و شنود میانی (MITM) رخ نداده است.</p>
+      <p class="muted-text">Compare this code with every participant. Identical codes confirm you share the exact same key with no MITM substitution.</p>
       <div id="modal-sas-code" class="sas-box">---- ---- ---- ----</div>
       <p class="muted-text">
-        <strong>پوشش E2EE:</strong> صدا، دوربین، اسکرین‌شیر، طرح‌های وایت‌برد و پیام‌های چت همگی در مرورگر با <code>AES-256-GCM</code> رمزنگاری می‌شوند و سرور فقط بایت‌های رمزنگاری‌شده را مسیریابی می‌کند.
+        <strong>Protected by E2EE:</strong> Audio, camera, screen share, whiteboard drawings, and chat messages are encrypted client-side with <code>AES-256-GCM</code>. The SFU forwards ciphertext only.
         <br />
-        <strong>شفافیت:</strong> متادیتای اتصال (نام اتاق، نام نمایشی، زمان ورود و IP) برای مسیریابی SFU روی <code>TLS (wss://)</code> جابه‌جا می‌شود.
+        <strong>Transport metadata:</strong> Room ID, display name, join timing, and IP traverse <code>TLS (wss://)</code> so the SFU can route connections.
       </p>
-      <button id="modal-copy-invite-btn" type="button" class="btn btn-primary btn-sm">کپی لینک دعوت امن (همراه با #k=)</button>
+      <button id="modal-copy-invite-btn" type="button" class="btn btn-primary btn-sm">Copy Invite Link (#k=)</button>
     </div>
   </div>
 
   <div id="stats-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="stats-modal-title">
     <div class="modal">
       <div class="modal-header">
-        <h3 id="stats-modal-title">وضعیت تاخیر و شبکه</h3>
-        <button data-close-modal="stats-modal" type="button" class="wb-btn">×</button>
+        <h3 id="stats-modal-title">Latency &amp; Network Diagnostics</h3>
+        <button data-close-modal="stats-modal" type="button" class="wb-btn" aria-label="Close">×</button>
       </div>
       <div class="stat-grid">
         <div class="stat-item">
-          <div class="stat-label">پینگ / تاخیر (RTT)</div>
+          <div class="stat-label">Round-Trip Time (RTT)</div>
           <div id="stat-rtt" class="stat-val">-- ms</div>
         </div>
         <div class="stat-item">
-          <div class="stat-label">مسیر انتقال مدیا</div>
+          <div class="stat-label">Media Transport</div>
           <div id="stat-transport" class="stat-val">--</div>
         </div>
         <div class="stat-item">
-          <div class="stat-label">نرخ ارسال</div>
+          <div class="stat-label">Uplink Bitrate</div>
           <div id="stat-tx" class="stat-val">-- kbps</div>
         </div>
         <div class="stat-item">
-          <div class="stat-label">نرخ دریافت</div>
+          <div class="stat-label">Downlink Bitrate</div>
           <div id="stat-rx" class="stat-val">-- kbps</div>
         </div>
         <div class="stat-item">
-          <div class="stat-label">پکت لاست</div>
+          <div class="stat-label">Packet Loss</div>
           <div id="stat-loss" class="stat-val">-- %</div>
         </div>
         <div class="stat-item">
-          <div class="stat-label">رمزنگاری E2EE</div>
+          <div class="stat-label">Encryption</div>
           <div id="stat-e2ee" class="stat-val">AES-256-GCM</div>
         </div>
       </div>
-      <p class="muted-text">برای کمترین تاخیر ممکن، مسیر انتقال باید <code>UDP مستقیم</code> باشد. در صورت بسته بودن UDP، LiveKit به‌صورت خودکار از <code>ICE/TCP 18881</code> استفاده می‌کند.</p>
+      <p class="muted-text">For lowest latency, transport should show <code>UDP Direct</code>. If UDP is blocked by a firewall, LiveKit falls back to <code>ICE/TCP 18881</code>.</p>
     </div>
   </div>
 
   <div id="devices-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="devices-modal-title">
     <div class="modal">
       <div class="modal-header">
-        <h3 id="devices-modal-title">تنظیمات صوت و تصویر</h3>
-        <button data-close-modal="devices-modal" type="button" class="wb-btn">×</button>
+        <h3 id="devices-modal-title">Audio &amp; Video Devices</h3>
+        <button data-close-modal="devices-modal" type="button" class="wb-btn" aria-label="Close">×</button>
       </div>
       <div class="field">
-        <label for="room-mic-select">میکروفون</label>
+        <label for="room-mic-select">Microphone</label>
         <select id="room-mic-select" class="select"></select>
       </div>
       <div class="field">
-        <label for="room-cam-select">دوربین</label>
+        <label for="room-cam-select">Camera</label>
         <select id="room-cam-select" class="select"></select>
       </div>
       <div class="field">
-        <label for="room-speaker-select">بلندگو / خروجی صدا</label>
+        <label for="room-speaker-select">Speakers / Output</label>
         <select id="room-speaker-select" class="select"></select>
       </div>
     </div>

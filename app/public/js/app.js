@@ -1,4 +1,4 @@
-/* Main application controller for Webinar E2EE (LiveKit v2.26+) */
+/* Main application controller for Secure Room (LiveKit v2.26+ E2EE) */
 (function () {
   'use strict';
 
@@ -14,6 +14,7 @@
       defaultRoom: 'team-room',
       allowCustomRooms: true,
       maxParticipants: 4,
+      e2eeMinKeyLength: 16,
     },
     previewStream: null,
     previewAudioCtx: null,
@@ -55,14 +56,14 @@
     stack.appendChild(el);
     setTimeout(() => {
       el.style.opacity = '0';
-      el.style.transition = 'opacity 200ms ease';
-      setTimeout(() => el.remove(), 220);
-    }, 3200);
+      el.style.transition = 'opacity 180ms ease';
+      setTimeout(() => el.remove(), 200);
+    }, 3000);
   }
 
   function formatTime(ts) {
     try {
-      return new Intl.DateTimeFormat('fa-IR', { hour: '2-digit', minute: '2-digit' }).format(new Date(ts));
+      return new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ts));
     } catch {
       return '';
     }
@@ -119,32 +120,29 @@
     bindLobbyEvents();
     bindRoomEvents();
 
-    // Check browser E2EE capability immediately (Fail-Closed)
     const support = E2EE.checkSupport();
     const chip = $('e2ee-support-chip');
     if (support.supported) {
       chip.className = 'status-chip ok';
-      chip.textContent = 'مرورگر آماده E2EE (AES-256-GCM)';
+      chip.textContent = 'E2EE Ready (AES-256-GCM)';
     } else {
       chip.className = 'status-chip err';
-      chip.textContent = 'E2EE پشتیبانی نمی‌شود';
+      chip.textContent = 'E2EE Unsupported';
       showLobbyError(support.reason);
       $('join-submit-btn').disabled = true;
     }
 
-    // Load server public config
     try {
       const res = await fetch('/api/config', { cache: 'no-store' });
       if (res.ok) {
         state.config = await res.json();
       }
     } catch {
-      showLobbyError('ارتباط با سرور برقرار نشد.');
+      showLobbyError('Unable to reach server.');
     }
 
     $('lobby-max-users').textContent = String(state.config.maxParticipants || 4);
 
-    // Pre-fill room from ?room=... and E2EE key from #k=... (hash never goes to server!)
     const params = new URLSearchParams(window.location.search);
     const urlRoom = params.get('room');
     const roomInput = $('join-room');
@@ -197,15 +195,15 @@
       });
       if (prev && list.some((d) => d.deviceId === prev)) el.value = prev;
     };
-    fill(micSelId, 'audioinput', 'میکروفون پیش‌فرض');
-    fill(camSelId, 'videoinput', 'دوربین پیش‌فرض');
-    if (spkSelId) fill(spkSelId, 'audiooutput', 'خروجی صدای پیش‌فرض');
+    fill(micSelId, 'audioinput', 'Default microphone');
+    fill(camSelId, 'videoinput', 'Default camera');
+    if (spkSelId) fill(spkSelId, 'audiooutput', 'Default output');
   }
 
   async function startLobbyPreview() {
     stopLobbyPreview();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      $('preview-status-text').textContent = 'دسترسی دوربین/میکروفون در این محیط فعال نیست';
+      $('preview-status-text').textContent = 'Camera/mic unavailable in this context';
       return;
     }
 
@@ -225,7 +223,7 @@
       videoEl.srcObject = stream;
       const hasVideo = stream.getVideoTracks().length > 0;
       $('preview-placeholder').classList.toggle('hidden', hasVideo && state.previewCamOn);
-      if (!hasVideo) $('preview-status-text').textContent = 'دوربین خاموش است';
+      if (!hasVideo) $('preview-status-text').textContent = 'Camera is off';
 
       const audioTracks = stream.getAudioTracks();
       if (audioTracks.length > 0 && window.AudioContext) {
@@ -253,7 +251,7 @@
       await populateDeviceSelects('lobby-mic-select', 'lobby-cam-select');
     } catch {
       $('preview-placeholder').classList.remove('hidden');
-      $('preview-status-text').textContent = 'اجازه دسترسی به دوربین یا میکروفون داده نشد';
+      $('preview-status-text').textContent = 'Camera or mic permission denied';
       await populateDeviceSelects('lobby-mic-select', 'lobby-cam-select');
     }
   }
@@ -299,7 +297,7 @@
       const k = E2EE.generatePassphrase();
       $('join-e2ee-key').value = k;
       $('join-e2ee-key').type = 'text';
-      toast('کلید قوی ۲۵۶ بیتی ساخته شد. لینک دعوت را کپی و برای اعضا بفرستید.', 'ok');
+      toast('Generated 256-bit key. Copy the invite link to share it.', 'ok');
     });
 
     $('toggle-key-vis-btn').addEventListener('click', () => {
@@ -310,12 +308,12 @@
     $('lobby-copy-invite-btn').addEventListener('click', async () => {
       const room = $('join-room').value.trim();
       const key = $('join-e2ee-key').value.trim();
-      if (!key || key.length < 12) {
-        toast('ابتدا کلید E2EE (حداقل ۱۲ کاراکتر) را وارد یا تولید کنید.', 'err');
+      if (!key || key.length < E2EE.MIN_KEY_LENGTH) {
+        toast(`Enter or generate an E2EE key (min. ${E2EE.MIN_KEY_LENGTH} chars).`, 'err');
         return;
       }
       const ok = await copyText(E2EE.buildInviteLink(room, key));
-      toast(ok ? 'لینک دعوت امن (#k=...) کپی شد.' : 'کپی انجام نشد.', ok ? 'ok' : 'err');
+      toast(ok ? 'Invite link (#k=...) copied.' : 'Clipboard copy failed.', ok ? 'ok' : 'err');
     });
 
     $('join-form').addEventListener('submit', async (e) => {
@@ -339,20 +337,20 @@
     const e2eeKey = $('join-e2ee-key').value.trim();
 
     if (name.length < 2) {
-      showLobbyError('نام نمایشی باید حداقل ۲ کاراکتر باشد.');
+      showLobbyError('Display name must be at least 2 characters.');
       return;
     }
-    if (e2eeKey.length < 12) {
-      showLobbyError('کلید رمزنگاری سراسری (E2EE) باید حداقل ۱۲ کاراکتر باشد.');
+    if (e2eeKey.length < E2EE.MIN_KEY_LENGTH) {
+      showLobbyError(`E2EE key must be at least ${E2EE.MIN_KEY_LENGTH} characters.`);
       return;
     }
 
     const btn = $('join-submit-btn');
     btn.disabled = true;
-    btn.textContent = 'در حال اتصال امن...';
+    btn.textContent = 'Connecting…';
 
     try {
-      // Strictly do NOT send e2eeKey to the backend server
+      // Strictly never transmit e2eeKey to the backend server
       const res = await fetch('/api/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -360,7 +358,7 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'خطا در احراز هویت اتاق.');
+        throw new Error(data.error || 'Authentication failed.');
       }
 
       sessionStorage.setItem('webinar_display_name', name);
@@ -369,7 +367,6 @@
       const selectedCam = $('lobby-cam-select').value || undefined;
       stopLobbyPreview();
 
-      // Prepare Fail-Closed E2EE context BEFORE creating Room
       const e2eeCtx = await E2EE.createEncryptedRoomSetup(e2eeKey, {
         adaptiveStream: true,
         dynacast: true,
@@ -418,17 +415,15 @@
 
       await lkRoom.connect(data.url, data.token);
 
-      // Update UI hash without putting password in URL
       const inviteUrl = E2EE.buildInviteLink(data.room, e2eeKey);
       window.history.replaceState(null, '', inviteUrl);
 
-      // Publish initial mic/cam tracks cleanly
       if (state.micOn) {
         try {
           await lkRoom.localParticipant.setMicrophoneEnabled(true);
         } catch {
           state.micOn = false;
-          toast('میکروفون فعال نشد.', 'err');
+          toast('Could not enable microphone.', 'err');
         }
       }
       if (state.camOn) {
@@ -436,18 +431,18 @@
           await lkRoom.localParticipant.setCameraEnabled(true);
         } catch {
           state.camOn = false;
-          toast('دوربین فعال نشد.', 'err');
+          toast('Could not enable camera.', 'err');
         }
       }
 
       enterRoomUI();
     } catch (err) {
       cleanupSession();
-      showLobbyError(err?.message || 'اتصال برقرار نشد.');
+      showLobbyError(err?.message || 'Connection failed.');
       startLobbyPreview();
     } finally {
       btn.disabled = false;
-      btn.textContent = 'ورود به جلسه امن';
+      btn.textContent = 'Join Secure Room';
     }
   }
 
@@ -476,7 +471,6 @@
     startStatsLoop();
     populateDeviceSelects('room-mic-select', 'room-cam-select', 'room-speaker-select');
 
-    // Request existing whiteboard state from peers via E2EE data channel
     sendData({ t: 'wb:req' }, true);
   }
 
@@ -484,7 +478,7 @@
     const btn = $('host-lock-btn');
     const txt = $('host-lock-text');
     btn.classList.toggle('warn', state.locked);
-    txt.textContent = state.locked ? 'قفل است' : 'باز';
+    txt.textContent = state.locked ? 'Locked' : 'Open';
   }
 
   function initWhiteboard() {
@@ -501,10 +495,9 @@
   /* ==================== LIVEKIT EVENTS ==================== */
   function wireLiveKitRoom(room) {
     room.on(LK.RoomEvent.ParticipantConnected, (p) => {
-      toast(`${p.name || 'کاربر جدید'} وارد جلسه شد.`, 'ok');
+      toast(`${p.name || 'Participant'} joined.`, 'ok');
       renderAllParticipants();
       updateParticipantCount();
-      // Share current whiteboard snapshot over E2EE data channel if we are earliest participant
       if (shouldSendSnapshot()) {
         const items = state.whiteboard?.getSnapshot() || [];
         if (items.length > 0) {
@@ -514,7 +507,7 @@
     });
 
     room.on(LK.RoomEvent.ParticipantDisconnected, (p) => {
-      toast(`${p.name || 'کاربر'} خارج شد.`);
+      toast(`${p.name || 'Participant'} left.`);
       state.decryptionErrorPeers.delete(p.identity);
       if (state.activeScreenOwner === p.identity) {
         clearScreenShare();
@@ -534,7 +527,7 @@
       renderAllParticipants();
     });
 
-    room.on(LK.RoomEvent.TrackUnsubscribed, (track, pub) => {
+    room.on(LK.RoomEvent.TrackUnsubscribed, (track) => {
       if (track.kind === LK.Track.Kind.Audio) {
         track.detach().forEach((el) => el.remove());
       } else if (track.source === LK.Track.Source.ScreenShare) {
@@ -576,7 +569,7 @@
       try {
         const msg = JSON.parse(decoder.decode(payload));
         const senderId = participant?.identity || '';
-        const senderName = participant?.name || 'عضو';
+        const senderName = participant?.name || 'Member';
 
         if (msg.t === 'chat') {
           appendChatMessage({
@@ -597,7 +590,7 @@
         } else if (msg.t && msg.t.startsWith('wb:')) {
           state.whiteboard?.handleMessage(msg, senderId);
           if (msg.t === 'wb:add' && !state.wbOpen) {
-            toast(`${senderName} روی وایت‌برد طراحی کرد.`);
+            toast(`${senderName} drew on the whiteboard.`);
           }
         } else if (msg.t === 'ui:wb' && typeof msg.open === 'boolean') {
           if (msg.open && !state.wbOpen && !state.activeScreenTrack) {
@@ -607,14 +600,14 @@
           }
         }
       } catch {
-        // Malformed or undecryptable packet ignored safely
+        // Malformed or undecryptable payload safely ignored
       }
     });
 
     room.on(LK.RoomEvent.EncryptionError, (err) => {
       console.warn('E2EE EncryptionError:', err?.message || err);
       $('e2ee-alert-text').textContent =
-        'خطای رمزگشایی E2EE: احتمالاً کلید رمزنگاری یکی از شرکت‌کنندگان با بقیه یکسان نیست. کد ایمنی را تطبیق دهید.';
+        'E2EE decryption failed: a participant may be using a different key. Compare Safety Codes.';
       $('e2ee-alert-strip').classList.remove('hidden');
       const badge = $('e2ee-badge-btn');
       badge.classList.remove('secure');
@@ -630,7 +623,7 @@
     room.on(LK.RoomEvent.Disconnected, () => {
       if (state.room) {
         leaveRoom(false);
-        toast('اتصال از جلسه قطع شد.');
+        toast('Disconnected from session.');
       }
     });
   }
@@ -699,7 +692,7 @@
       avatar.className = 'tile-avatar';
       const circle = document.createElement('div');
       circle.className = 'avatar-circle';
-      circle.textContent = (p.name || '؟').trim().charAt(0).toUpperCase();
+      circle.textContent = (p.name || '?').trim().charAt(0).toUpperCase();
       avatar.appendChild(circle);
       tile.appendChild(avatar);
     }
@@ -707,11 +700,10 @@
     if (state.decryptionErrorPeers.has(p.identity)) {
       const errOverlay = document.createElement('div');
       errOverlay.className = 'tile-error-overlay';
-      errOverlay.textContent = 'عدم تطابق کلید E2EE با این کاربر';
+      errOverlay.textContent = 'E2EE key mismatch';
       tile.appendChild(errOverlay);
     }
 
-    // Host moderation actions for remote participants
     if (state.role === 'host' && state.hostToken && !isLocal) {
       const hostBar = document.createElement('div');
       hostBar.className = 'tile-host-actions';
@@ -719,8 +711,8 @@
         const muteBtn = document.createElement('button');
         muteBtn.type = 'button';
         muteBtn.className = 'mini-badge';
-        muteBtn.title = 'قطع صدای کاربر';
-        muteBtn.textContent = '🔇';
+        muteBtn.title = 'Mute participant';
+        muteBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6"/></svg>';
         muteBtn.addEventListener('click', () => hostAction('/api/host/mute', {
           identity: p.identity,
           trackSid: micPub.trackSid,
@@ -731,10 +723,10 @@
       const kickBtn = document.createElement('button');
       kickBtn.type = 'button';
       kickBtn.className = 'mini-badge muted';
-      kickBtn.title = 'اخراج از اتاق';
-      kickBtn.textContent = '✕';
+      kickBtn.title = 'Remove participant';
+      kickBtn.textContent = '×';
       kickBtn.addEventListener('click', () => {
-        if (confirm(`آیا ${p.name || 'این کاربر'} از اتاق اخراج شود؟`)) {
+        if (confirm(`Remove ${p.name || 'this participant'} from the room?`)) {
           hostAction('/api/host/kick', { identity: p.identity });
         }
       });
@@ -747,16 +739,16 @@
 
     const nameEl = document.createElement('span');
     nameEl.className = 'tile-name';
-    const roleTag = parseRole(p) === 'host' ? ' · میزبان' : '';
-    nameEl.textContent = `${p.name || 'کاربر'}${isLocal ? ' (شما)' : ''}${roleTag}`;
+    const roleTag = parseRole(p) === 'host' ? ' · Host' : '';
+    nameEl.textContent = `${p.name || 'Participant'}${isLocal ? ' (You)' : ''}${roleTag}`;
 
     const badges = document.createElement('span');
     badges.className = 'tile-badges';
     if (!micPub || micPub.isMuted) {
       const m = document.createElement('span');
       m.className = 'mini-badge muted';
-      m.title = 'میکروفون خاموش';
-      m.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
+      m.title = 'Microphone muted';
+      m.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
       badges.appendChild(m);
     }
 
@@ -770,7 +762,7 @@
     state.activeScreenOwner = participant.identity;
     const videoEl = $('screenshare-video');
     track.attach(videoEl);
-    $('screenshare-label').textContent = `صفحه ${participant.name || 'کاربر'}`;
+    $('screenshare-label').textContent = `${participant.name || 'Participant'}'s screen`;
     updateStageMode();
   }
 
@@ -856,12 +848,12 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast(data.error || 'خطا در اجرای دستور میزبان.', 'err');
+        toast(data.error || 'Host action failed.', 'err');
         return null;
       }
       return data;
     } catch {
-      toast('ارتباط با سرور برقرار نشد.', 'err');
+      toast('Unable to reach server.', 'err');
       return null;
     }
   }
@@ -885,7 +877,7 @@
         await state.room.localParticipant.setMicrophoneEnabled(state.micOn);
       } catch {
         state.micOn = !state.micOn;
-        toast('تغییر وضعیت میکروفون ناموفق بود.', 'err');
+        toast('Failed to toggle microphone.', 'err');
       }
       syncDockUI();
       renderAllParticipants();
@@ -898,7 +890,7 @@
         await state.room.localParticipant.setCameraEnabled(state.camOn);
       } catch {
         state.camOn = !state.camOn;
-        toast('تغییر وضعیت دوربین ناموفق بود.', 'err');
+        toast('Failed to toggle camera.', 'err');
       }
       syncDockUI();
       renderAllParticipants();
@@ -919,7 +911,7 @@
         }
       } catch (err) {
         if (err?.name !== 'NotAllowedError') {
-          toast('اشتراک‌گذاری صفحه ناموفق بود.', 'err');
+          toast('Failed to share screen.', 'err');
         }
       }
       syncDockUI();
@@ -956,7 +948,7 @@
       if (!text) return;
       input.value = '';
       const ts = Date.now();
-      appendChatMessage({ sender: 'شما', text, ts, self: true });
+      appendChatMessage({ sender: 'You', text, ts, self: true });
       await sendData({ t: 'chat', text, ts }, true);
     });
 
@@ -981,7 +973,7 @@
 
     const doCopyInvite = async () => {
       const ok = await copyText(E2EE.buildInviteLink(state.roomName, state.e2eeKey));
-      toast(ok ? 'لینک دعوت امن (#k=...) کپی شد.' : 'کپی انجام نشد.', ok ? 'ok' : 'err');
+      toast(ok ? 'Invite link (#k=...) copied.' : 'Clipboard copy failed.', ok ? 'ok' : 'err');
     };
     $('room-copy-invite-btn').addEventListener('click', doCopyInvite);
     $('modal-copy-invite-btn').addEventListener('click', doCopyInvite);
@@ -991,13 +983,12 @@
       if (res) {
         state.locked = res.locked;
         updateLockUI();
-        toast(state.locked ? 'اتاق قفل شد.' : 'قفل اتاق باز شد.', 'ok');
+        toast(state.locked ? 'Room locked.' : 'Room unlocked.', 'ok');
       }
     });
 
     $('dock-leave-btn').addEventListener('click', () => leaveRoom(true));
 
-    // Keyboard shortcuts for whiteboard undo/redo
     document.addEventListener('keydown', (e) => {
       if (!state.wbOpen || !state.whiteboard) return;
       if (document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
@@ -1059,7 +1050,6 @@
           }
         });
 
-        // Also check publisher pc for bytesSent if separate
         const pubPc = state.room.engine?.pcManager?.publisher?.pc;
         if (pubPc && pubPc !== pc) {
           const pubStats = await pubPc.getStats();
@@ -1086,8 +1076,8 @@
         const lossPct = packetsRecv + packetsLost > 0 ? ((packetsLost / (packetsRecv + packetsLost)) * 100).toFixed(1) : '0.0';
         const transportLabel = proto
           ? candType === 'relay'
-            ? `${proto} (Relay)`
-            : `${proto} مستقیم`
+            ? `${proto} Relay`
+            : `${proto} Direct`
           : '--';
 
         $('latency-text').textContent = rttMs !== null ? `${rttMs} ms` : '-- ms';
@@ -1135,10 +1125,9 @@
     }
     cleanupSession();
 
-    // Reset UI back to lobby
     $('room-screen').classList.add('hidden');
     $('lobby-screen').classList.remove('hidden');
-    $('chat-messages').innerHTML = '<div class="chat-empty">پیام‌ها فقط در مرورگر رمزنگاری و ارسال می‌شوند و روی سرور ذخیره نمی‌گردند.</div>';
+    $('chat-messages').innerHTML = '<div class="chat-empty">Messages are encrypted client-side and never stored on the server.</div>';
     $('chat-drawer').classList.add('hidden');
     const badge = $('e2ee-badge-btn');
     badge.classList.add('secure');

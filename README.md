@@ -1,84 +1,69 @@
-# سامانه وبینار اختصاصی LiveKit + رمزنگاری سراسری کامل (E2EE)
+# LiveKit E2EE Secure Room
 
-یک سامانه وبینار/جلسه تیمی **فوق‌العاده سبک، کم‌تاخیر و کاملاً ایزوله** بر پایه LiveKit، بهینه‌شده برای **حداکثر ۴ کاربر هم‌زمان** روی سرور مشترک **۲ هسته CPU و ۴ گیگابایت رم** در کنار **Matrix Synapse**، **coturn**، **Element LiveKit** و **Nginx**.
+A lightweight, low-latency, **zero-knowledge end-to-end encrypted (E2EE)** webinar/meeting workspace built on LiveKit. Engineered for **up to 4 concurrent participants** on a shared **2 vCPU / 4 GB RAM** server running alongside **Matrix Synapse**, **coturn**, **Element LiveKit**, and **Nginx** with zero port conflicts.
 
-## ویژگی‌های کلیدی
-- **رمزنگاری سراسری کامل (Zero-Knowledge E2EE):** صدا، دوربین، اسکرین‌شیر، وایت‌برد و چت همگی در مرورگر با `AES-256-GCM` (`RTCRtpScriptTransform` + Worker رسمی LiveKit) رمزنگاری می‌شوند. کلید اتاق فقط در بخش `#k=...` لینک دعوت قرار می‌گیرد و **هرگز** به Nginx یا سرور ارسال نمی‌شود.
-- **Fail-Closed و کد تایید ایمنی (Safety Code):** اگر مرورگر از E2EE پشتیبانی نکند یا کلید وارد نشده باشد، اتصال مسدود می‌شود. کد `SHA-256` داخل اتاق امکان تایید تطابق کلید بین اعضا را می‌دهد.
-- **وایت‌برد برداری سبک و کم‌تاخیر:** قلم روان، نشانگر لیزری زنده (`reliable: false`)، خط، فلش، مستطیل، بیضی، متن (RTL فارسی / LTR انگلیسی)، پاک‌کن، پن و زوم، Undo/Redo مستقل هر کاربر، خروجی PNG محلی و همگام‌سازی خودکار Snapshot برای کاربر تازه‌وارد (فقط روی دیتاکانال E2EE).
-- **صفر تداخل با Synapse / coturn / Element LiveKit:** بلوک پورت کاملاً جدا و غیردیفالت (`18440`, `18880`, `18881/tcp`, `18882/udp`)، بدون Redis، بدون TURN داخلی و بدون دستکاری `nginx.conf`.
-- **مصرف منابع ناچیز:** فقط ۲ کانتینر سبک با سقف حافظه سخت (`512m` برای LiveKit و `192m` برای Web) — مصرف واقعی حدود ۹۰ تا ۲۰۰ مگابایت RAM.
+## Features
+- **Full E2EE (AES-256-GCM):** Audio, camera, screen share, whiteboard drawings, and chat messages are encrypted client-side via `ExternalE2EEKeyProvider` (`keySize: 256`) and LiveKit's official WebRTC Encoded Transform worker (`livekit-client.e2ee.worker.js`).
+- **Zero-knowledge key handling:** The E2EE key stays strictly inside the URL `#k=...` fragment (never transmitted to Nginx or the backend). The backend explicitly rejects requests attempting to send E2EE key fields (`400 Bad Request`).
+- **Fail-closed & Safety Code:** Browsers without WebRTC Encoded Transform support cannot join. Participants can compare a SHA-256 Safety Code inside the room to rule out MITM substitution.
+- **Dense, zero-bloat UI:** English LTR dark studio interface with compact controls, local-only vendor assets (zero external CDN dependency), live `RTT / UDP Direct` diagnostics, host controls (`lock`, `mute`, `kick`), E2EE chat, and a lightweight HTML5 Canvas vector whiteboard (pen, laser pointer, shapes, text, eraser, pan/zoom, per-user undo/redo, local PNG export, E2EE snapshot sync).
+- **Hardened HTTP headers:** Strict CSP, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `COOP`/`CORP: same-origin`, `Cache-Control: no-store` on `/api/*`.
+- **Tiny footprint:** Only 2 containers (`webinar-lk-sfu` capped at `512m` and `webinar-lk-web` capped at `192m`, ~38 MiB idle total).
 
----
+## Isolated Port Plan
 
-## جدول پورت‌های ایزوله
-
-| سرویس | پورت | توضیح |
+| Service | Port | Notes |
 | :--- | :--- | :--- |
-| پنل وب و API توکن (`webinar-lk-web`) | `127.0.0.1:18440` | فقط داخلی؛ از طریق Nginx روی `443/tcp` منتشر می‌شود |
-| سیگنالینگ LiveKit (`webinar-lk-sfu`) | `127.0.0.1:18880` | فقط مسیر `/rtc` در Nginx پروکسی می‌شود (`/twirp` خصوصی می‌ماند) |
-| ICE/TCP Fallback | `18881/tcp` | باید در فایروال باز شود (فقط وقتی UDP بسته باشد استفاده می‌شود) |
-| مدیای اصلی **UDP Mux** | `18882/udp` | باید در فایروال باز شود (تک‌پورت کم‌تاخیر، بدون تداخل با `49152-65535` کوترن) |
+| Web UI & token API (`webinar-lk-web`) | `127.0.0.1:18440` | Localhost only; exposed via Nginx `443/tcp` |
+| LiveKit signaling (`webinar-lk-sfu`) | `127.0.0.1:18880` | Only `/rtc` proxied via Nginx (`/twirp` stays private) |
+| ICE/TCP fallback | `18881/tcp` | Open in firewall (used only if UDP is blocked) |
+| Primary media (**UDP Mux**) | `18882/udp` | Open in firewall (single port, zero overlap with coturn `49152-65535`) |
 
-> هیچ تداخلی با پورت‌های `80/443` (Nginx)، `8008/8448` (Synapse)، `3478/5349/49152-65535` (coturn) و `7880-7882/50000-60000` (Element LiveKit) ندارد.
+Avoids Nginx (`80/443`), Synapse (`8008/8448/8090/9000`), coturn (`3478/5349/49152-65535`), Element LiveKit (`7880-7882/50000-60000`), and Linux ephemeral ports (`32768-60999`).
 
----
+## Quick Deployment
 
-## نصب سریع روی سرور
-
-### ۱. ساخت تنظیمات امن و بررسی تداخل پورت
+### 1. Generate configs & verify ports are free
 ```bash
-cd /path/to/livekit-webinar
 ./setup.sh --domain webinar.yourdomain.com
+# Or with explicit public IP if behind NAT / restricted outbound STUN:
+./setup.sh --domain webinar.yourdomain.com --node-ip YOUR_SERVER_IP
 ```
-> اگر سرور پشت NAT است یا STUN خروجی محدود است، IP عمومی را با `--node-ip YOUR_SERVER_IP` بدهید:
-> ```bash
-> ./setup.sh --domain webinar.yourdomain.com --node-ip 1.2.3.4
-> ```
-اسکریپت `setup.sh` قبل از نوشتن فایل‌ها، با `ss` بررسی می‌کند که چهار پورت `18440`, `18880`, `18881/tcp` و `18882/udp` آزاد باشند، کلیدهای تصادفی می‌سازد و فایل‌های `.env`، `livekit/livekit.yaml` و `nginx/livekit-webinar.conf` را آماده می‌کند.
 
-### ۲. بازکردن فقط ۲ پورت در فایروال (UFW)
+### 2. Open firewall ports
 ```bash
 sudo ufw allow 18881/tcp comment "webinar-livekit-tcp"
 sudo ufw allow 18882/udp comment "webinar-livekit-udp"
 ```
 
-### ۳. اتصال فایل Nginx ایزوله و گرفتن SSL
-(بدون دستکاری `nginx.conf` یا دامنه‌های ماتریکس و المنت):
+### 3. Enable the isolated Nginx vhost & TLS
+(Does not modify `nginx.conf`, Synapse, coturn, or Element LiveKit.)
 ```bash
 sudo cp nginx/livekit-webinar.conf /etc/nginx/sites-available/livekit-webinar.conf
 sudo ln -sf /etc/nginx/sites-available/livekit-webinar.conf /etc/nginx/sites-enabled/livekit-webinar.conf
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d webinar.yourdomain.com
 ```
+After Certbot enables HTTPS, optionally uncomment the `Strict-Transport-Security` header in `/etc/nginx/sites-available/livekit-webinar.conf` and reload Nginx.
 
-### ۴. اجرا با Docker Compose
+### 4. Start the stack
 ```bash
 docker compose up -d --build
 docker compose ps
 docker stats --no-stream webinar-lk-sfu webinar-lk-web
 ```
 
----
+## Packet-Level E2EE Verification Test
+This repository includes [tests/verify-e2ee.py](tests/verify-e2ee.py), which launches a real local `livekit/livekit-server:v1.13.4` + real Google Chrome peers using Playwright and verifies:
+1. Plaintext chat and whiteboard payloads are **encrypted into ciphertext** before hitting the wire (plaintext absent in raw WebRTC/DataChannel frames).
+2. Peer B (matching E2EE key) cleanly decrypts chat, whiteboard elements, **and** encoded video frames.
+3. Peer C (wrong E2EE key) **cannot decrypt** chat, whiteboard, or video frames and raises `EncryptionError`.
 
-## نحوه استفاده (برای حداکثر امنیت)
-1. صفحه `https://webinar.yourdomain.com` را باز کنید.
-2. نام نمایشی، نام اتاق و **رمز عبور میزبان** (از `.env`) را وارد کنید.
-3. دکمه **«ساخت کلید تصادفی»** را بزنید تا یک کلید ۲۵۶ بیتی در مرورگر تولید شود.
-4. روی **«کپی لینک»** بزنید؛ لینک شبیه `https://webinar.yourdomain.com/?room=team-room#k=...` خواهد بود.
-5. لینک + رمز عبور مهمان (`GUEST_PASSWORD`) را برای حداکثر ۳ هم‌تیمی بفرستید.
-6. داخل اتاق، روی نشانگر سبز **E2EE** کلیک کنید و **کد ایمنی (Safety Code)** را با بقیه تطبیق دهید.
-7. روی نشانگر **RTT / پروتکل** در نوار بالا کلیک کنید تا مطمئن شوید مسیر روی **`UDP مستقیم`** است.
+```bash
+python3 tests/verify-e2ee.py
+```
 
----
-
-## نکات پیشرفته و اختیاری
-- **انتقال مدیا به `443/udp` (اختیاری):** اگر روی سرور `ss -uln | grep ':443 '` خالی بود (Nginx از HTTP/3 QUIC استفاده نمی‌کرد)، می‌توانید در `.env` و `livekit/livekit.yaml` مقدار `18882` را به `443` تغییر دهید و `443/udp` را باز کنید؛ هیچ افت لیتنسی ایجاد نمی‌کند.
-- **بازاستفاده اختیاری از coturn فعلی:** به‌صورت پیش‌فرض `turn.enabled: false` است. اگر کاربری پشت فایروال بسیار محدود (بستن هم‌زمان `18882/udp` و `18881/tcp`) قرار گرفت، می‌توانید در `livekit/livekit.yaml` بخش `rtc.turn_servers` را با یک `static-auth-secret` مجزا به coturn موجود وصل کنید.
-- **اتصال اختیاری به LiveKit فعلی Element (کاهش رم به ~۴۰MB):** اگر زمانی نخواستید کانتینر دوم `livekit` اجرا شود، کافیست فقط سرویس `web` را اجرا کرده و `LIVEKIT_INTERNAL_URL`، `LIVEKIT_PUBLIC_URL` و `API Key/Secret` را روی LiveKit فعلی Element تنظیم کنید.
-
-## عیب‌یابی سریع
-- **وضعیت `UDP مستقیم` نمایش داده نمی‌شود:** مطمئن شوید `18882/udp` در UFW **و** فایروال پنل VPS باز است و `node_ip` یا `use_external_ip: true` درست تنظیم شده‌اند.
-- **خطای `EncryptionError` / تصویر سیاه روی یک کاربر:** آن کاربر با کلید E2EE متفاوت وارد شده است. از او بخواهید دقیقاً با لینک `#k=...` وارد شود و Safety Code را مقایسه کنید.
-- **عدم اتصال وب‌سوکت (`wss://`):** بررسی کنید `location /rtc` در `nginx/livekit-webinar.conf` فعال باشد و `nginx -t` بدون خطا پاس شود.
-- **مشاهده لاگ‌ها:** `docker compose logs -f --tail=100`
+## Optional Tuning
+- **Media on `443/udp`:** Only if `ss -uln | grep ':443 '` is empty (Nginx not using HTTP/3 QUIC), you can change `18882` to `443` in `.env` and `livekit/livekit.yaml`.
+- **Reusing existing coturn:** `turn.enabled` is `false` by default to avoid touching coturn. If a participant is behind a firewall blocking both `18882/udp` and `18881/tcp`, you can add `rtc.turn_servers` in `livekit/livekit.yaml` pointing to your existing coturn with a dedicated `static-auth-secret`.
+- **Reusing Element's LiveKit server:** You can run only the `web` service and point `LIVEKIT_INTERNAL_URL`, `LIVEKIT_PUBLIC_URL`, and API keys to Element's existing LiveKit instance if you want to skip running a second SFU process.

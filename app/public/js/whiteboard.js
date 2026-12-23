@@ -18,15 +18,15 @@
   ];
 
   const TOOLS = [
-    { id: 'pen', title: 'قلم', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>' },
-    { id: 'laser', title: 'نشانگر لیزری', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>' },
-    { id: 'line', title: 'خط', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="19" x2="19" y2="5"/></svg>' },
-    { id: 'arrow', title: 'فلش', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="19" x2="19" y2="5"/><polyline points="10 5 19 5 19 14"/></svg>' },
-    { id: 'rect', title: 'مستطیل', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="14" rx="2"/></svg>' },
-    { id: 'ellipse', title: 'بیضی', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="12" rx="8" ry="6"/></svg>' },
-    { id: 'text', title: 'متن (فارسی / انگلیسی)', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>' },
-    { id: 'eraser', title: 'پاک‌کن شیء', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 21-4.3-4.3a2 2 0 0 1 0-2.8L13.6 3a2 2 0 0 1 2.8 0l4.6 4.6a2 2 0 0 1 0 2.8L11.4 20"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>' },
-    { id: 'pan', title: 'جابه‌جایی صفحه', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 9l-3 3 3 3"/><path d="M9 5l3-3 3 3"/><path d="M15 19l-3 3-3-3"/><path d="M19 9l3 3-3 3"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>' },
+    { id: 'pen', title: 'Pen', icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>' },
+    { id: 'laser', title: 'Laser pointer', icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>' },
+    { id: 'line', title: 'Line', icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="19" x2="19" y2="5"/></svg>' },
+    { id: 'arrow', title: 'Arrow', icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="19" x2="19" y2="5"/><polyline points="10 5 19 5 19 14"/></svg>' },
+    { id: 'rect', title: 'Rectangle', icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="14" rx="2"/></svg>' },
+    { id: 'ellipse', title: 'Ellipse', icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="12" rx="8" ry="6"/></svg>' },
+    { id: 'text', title: 'Text', icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>' },
+    { id: 'eraser', title: 'Eraser (object)', icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 21-4.3-4.3a2 2 0 0 1 0-2.8L13.6 3a2 2 0 0 1 2.8 0l4.6 4.6a2 2 0 0 1 0 2.8L11.4 20"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>' },
+    { id: 'pan', title: 'Pan canvas', icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 9l-3 3 3 3"/><path d="M9 5l3-3 3 3"/><path d="M15 19l-3 3-3-3"/><path d="M19 9l3 3-3 3"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>' },
   ];
 
   function uid() {
@@ -41,15 +41,14 @@
       this.container = container;
       this.onSend = options.onSend || (() => {});
       this.getLocalId = options.getLocalId || (() => 'local');
-      this.getLocalName = options.getLocalName || (() => 'شما');
+      this.getLocalName = options.getLocalName || (() => 'You');
       this.onToast = options.onToast || (() => {});
 
-      this.items = []; // Ordered list of committed elements
-      this.itemMap = new Map(); // id -> element
-      this.remotePreviews = new Map(); // senderId -> in-progress element
-      this.remoteLasers = new Map(); // senderId -> { x, y, name, ts }
+      this.items = [];
+      this.itemMap = new Map();
+      this.remotePreviews = new Map();
+      this.remoteLasers = new Map();
 
-      // Independent per-user undo/redo history
       this.undoStack = [];
       this.redoStack = [];
 
@@ -82,7 +81,7 @@
       const toolbar = document.createElement('div');
       toolbar.className = 'wb-toolbar';
       toolbar.setAttribute('role', 'toolbar');
-      toolbar.setAttribute('aria-label', 'ابزارهای وایت‌برد');
+      toolbar.setAttribute('aria-label', 'Whiteboard tools');
 
       this.toolButtons = new Map();
       for (const t of TOOLS) {
@@ -104,7 +103,7 @@
         btn.type = 'button';
         btn.className = 'wb-color' + (c === this.color ? ' active' : '');
         btn.style.background = c;
-        btn.title = `رنگ ${c}`;
+        btn.title = `Color ${c}`;
         btn.addEventListener('click', () => this.setColor(c));
         toolbar.appendChild(btn);
         this.colorButtons.set(c, btn);
@@ -118,7 +117,7 @@
         btn.type = 'button';
         btn.className = 'wb-size' + (s.width === this.size ? ' active' : '');
         btn.textContent = s.label;
-        btn.title = `ضخامت ${s.width}px`;
+        btn.title = `Stroke ${s.width}px`;
         btn.addEventListener('click', () => this.setSize(s.width));
         toolbar.appendChild(btn);
         this.sizeButtons.set(s.width, btn);
@@ -127,23 +126,23 @@
       toolbar.appendChild(this._sep());
 
       const undoBtn = this._actionBtn(
-        'واگرد (Ctrl+Z)',
-        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
+        'Undo (Ctrl+Z)',
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
         () => this.undo()
       );
       const redoBtn = this._actionBtn(
-        'ازنو (Ctrl+Y)',
-        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>',
+        'Redo (Ctrl+Y)',
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>',
         () => this.redo()
       );
       const exportBtn = this._actionBtn(
-        'ذخیره تصویر PNG (فقط در سیستم شما)',
-        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+        'Export PNG locally',
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
         () => this.exportPng()
       );
       const clearBtn = this._actionBtn(
-        'پاک کردن کامل تخته',
-        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>',
+        'Clear board',
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>',
         () => this.clearWithConfirm()
       );
       toolbar.append(undoBtn, redoBtn, exportBtn, clearBtn);
@@ -165,12 +164,12 @@
       this.zoomResetBtn = document.createElement('button');
       this.zoomResetBtn.type = 'button';
       this.zoomResetBtn.textContent = '↺';
-      this.zoomResetBtn.title = 'بازنشانی زوم';
+      this.zoomResetBtn.title = 'Reset zoom';
       zoomBadge.append(this.zoomOutBtn, this.zoomLabel, this.zoomInBtn, this.zoomResetBtn);
 
       const statusChip = document.createElement('div');
       statusChip.className = 'wb-status-chip';
-      statusChip.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>همگام‌سازی E2EE</span>';
+      statusChip.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>E2EE Sync</span>';
 
       this.container.append(toolbar, this.canvas, zoomBadge, statusChip);
     }
@@ -412,7 +411,6 @@
       this.undoStack.push({ op: 'add', item: structuredClone(el) });
       this.redoStack.length = 0;
 
-      // Finalized item sent reliably over E2EE data channel
       this.onSend({ t: 'wb:add', item: el }, true);
       this.dirty = true;
     }
@@ -437,12 +435,12 @@
       const input = document.createElement('input');
       input.type = 'text';
       input.className = 'wb-text-input';
-      input.placeholder = 'متن را بنویسید... (Enter)';
+      input.placeholder = 'Type text… (Enter)';
       input.dir = 'auto';
       input.style.left = `${pt.sx}px`;
       input.style.top = `${pt.sy - 16}px`;
       input.style.color = this.color;
-      input.style.fontSize = `${Math.max(15, this.size * 4)}px`;
+      input.style.fontSize = `${Math.max(14, this.size * 3.8)}px`;
 
       input.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') {
@@ -476,7 +474,7 @@
         y,
         text: text.slice(0, 300),
         color,
-        size: Math.max(16, size * 4),
+        size: Math.max(15, size * 3.8),
         owner: this.getLocalId(),
       };
       this._addItem(el);
@@ -566,7 +564,7 @@
 
     clearWithConfirm() {
       if (this.items.length === 0) return;
-      if (!global.confirm('آیا مطمئن هستید که کل تخته برای همه شرکت‌کنندگان پاک شود؟')) return;
+      if (!global.confirm('Clear the entire whiteboard for all participants?')) return;
       this.items = [];
       this.itemMap.clear();
       this.undoStack.length = 0;
@@ -576,7 +574,6 @@
     }
 
     exportPng() {
-      // Export onto clean white background strictly in browser memory
       const out = document.createElement('canvas');
       out.width = this.canvas.width;
       out.height = this.canvas.height;
@@ -588,7 +585,7 @@
       a.href = out.toDataURL('image/png');
       a.download = `whiteboard-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
       a.click();
-      this.onToast('تصویر وایت‌برد روی دستگاه شما ذخیره شد.', 'ok');
+      this.onToast('Whiteboard exported locally as PNG.', 'ok');
     }
 
     getSnapshot() {
@@ -634,7 +631,7 @@
           this.redoStack.length = 0;
           this.remotePreviews.clear();
           this.dirty = true;
-          this.onToast('تخته وایت‌برد پاک شد.');
+          this.onToast('Whiteboard was cleared.');
           break;
         case 'wb:snapshot':
           if (Array.isArray(msg.items)) {
@@ -656,7 +653,6 @@
     _startLoop() {
       const tick = () => {
         const now = performance.now();
-        // Prune expired laser pointers
         for (const [key, laser] of this.remoteLasers.entries()) {
           if (now - laser.ts > 1600) {
             this.remoteLasers.delete(key);
@@ -681,18 +677,17 @@
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // Subtle dot grid background
       ctx.fillStyle = '#f8fafc';
       ctx.fillRect(0, 0, w, h);
 
-      const gridStep = 28 * this.zoom;
+      const gridStep = 26 * this.zoom;
       if (gridStep >= 10) {
         ctx.fillStyle = 'rgba(100, 116, 139, 0.2)';
         const ox = ((this.panX % gridStep) + gridStep) % gridStep;
         const oy = ((this.panY % gridStep) + gridStep) % gridStep;
         for (let gx = ox; gx < w; gx += gridStep) {
           for (let gy = oy; gy < h; gy += gridStep) {
-            ctx.fillRect(gx, gy, 1.5, 1.5);
+            ctx.fillRect(gx, gy, 1.4, 1.4);
           }
         }
       }
@@ -713,7 +708,6 @@
         this._drawElement(ctx, this.draft);
       }
 
-      // Draw ephemeral laser pointers
       const now = performance.now();
       for (const [key, laser] of this.remoteLasers.entries()) {
         const age = now - laser.ts;
@@ -722,15 +716,15 @@
         ctx.globalAlpha = alpha;
         ctx.fillStyle = '#ef4444';
         ctx.beginPath();
-        ctx.arc(laser.x, laser.y, 7 / this.zoom, 0, Math.PI * 2);
+        ctx.arc(laser.x, laser.y, 6.5 / this.zoom, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = 'rgba(239, 68, 68, 0.35)';
-        ctx.lineWidth = 5 / this.zoom;
+        ctx.lineWidth = 4.5 / this.zoom;
         ctx.stroke();
         if (key !== '__local__' && laser.name) {
-          ctx.font = `600 ${12 / this.zoom}px Vazirmatn, sans-serif`;
+          ctx.font = `600 ${11 / this.zoom}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
           ctx.fillStyle = '#991b1b';
-          ctx.fillText(laser.name, laser.x + 12 / this.zoom, laser.y + 4 / this.zoom);
+          ctx.fillText(laser.name, laser.x + 10 / this.zoom, laser.y + 4 / this.zoom);
         }
         ctx.restore();
       }
@@ -786,11 +780,11 @@
         ctx.ellipse(cx, cy, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI * 2);
         ctx.stroke();
       } else if (el.type === 'text' && el.text) {
-        const isPersian = /[\u0600-\u06FF]/.test(el.text);
-        ctx.font = `500 ${el.size || 18}px Vazirmatn, Tahoma, sans-serif`;
-        ctx.textAlign = isPersian ? 'right' : 'left';
+        const isRtl = /[\u0600-\u06FF]/.test(el.text);
+        ctx.font = `500 ${el.size || 16}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+        ctx.textAlign = isRtl ? 'right' : 'left';
         ctx.textBaseline = 'middle';
-        ctx.direction = isPersian ? 'rtl' : 'ltr';
+        ctx.direction = isRtl ? 'rtl' : 'ltr';
         ctx.fillText(el.text, el.x, el.y);
       }
 

@@ -37,10 +37,22 @@ const roomService = new RoomServiceClient(
   LIVEKIT_API_SECRET
 );
 
-// In-memory state (minimal, zero disk persistence)
+// In-memory state only (zero disk persistence, zero E2EE key storage)
 const lockedRooms = new Set();
 const rateLimitBuckets = new Map();
-const FORBIDDEN_E2EE_FIELDS = ['e2eeKey', 'encryptionKey', 'sharedKey', 'roomKey', 'passphrase', 'secretKey'];
+const FORBIDDEN_E2EE_FIELDS = [
+  'e2eeKey',
+  'e2ee_key',
+  'encryptionKey',
+  'encryption_key',
+  'sharedKey',
+  'shared_key',
+  'roomKey',
+  'room_key',
+  'passphrase',
+  'secretKey',
+  'secret_key',
+];
 
 function sanitizeRoom(value) {
   if (typeof value !== 'string') return '';
@@ -78,7 +90,6 @@ function checkRateLimit(ip, bucket = 'auth', maxAttempts = 20, windowMs = 60_000
   return true;
 }
 
-// Periodically prune expired rate-limit entries
 setInterval(() => {
   const now = Date.now();
   for (const [key, entry] of rateLimitBuckets.entries()) {
@@ -137,7 +148,7 @@ function requireHost(req, res, next) {
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   const session = verifyHostToken(token);
   if (!session) {
-    return res.status(403).json({ error: 'دسترسی میزبان نامعتبر یا منقضی شده است.' });
+    return res.status(403).json({ error: 'Invalid or expired host session.' });
   }
   req.hostSession = session;
   next();
@@ -148,17 +159,24 @@ app.set('trust proxy', 'loopback');
 app.disable('x-powered-by');
 
 app.use((req, res, next) => {
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  );
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), display-capture=(self)');
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
   next();
 });
 
 app.use(express.json({ limit: '32kb' }));
 
-// Static assets (including local livekit-client bundle & E2EE worker)
 app.use(
   '/vendor',
   express.static(path.join(publicDir, 'vendor'), {
@@ -185,22 +203,23 @@ app.get('/api/config', (_req, res) => {
     requiresPassword: true,
     e2eeRequired: true,
     e2eeKeySize: 256,
+    e2eeMinKeyLength: 16,
   });
 });
 
 app.post('/api/token', async (req, res) => {
   const ip = getClientIp(req);
   if (!checkRateLimit(ip, 'token', 20, 60_000)) {
-    return res.status(429).json({ error: 'تعداد تلاش‌ها زیاد است. کمی صبر کنید.' });
+    return res.status(429).json({ error: 'Too many attempts. Please wait a minute and try again.' });
   }
 
   const body = req.body && typeof req.body === 'object' ? req.body : {};
 
-  // Strictly enforce zero-knowledge: refuse any payload attempting to send E2EE keys to server
+  // Strictly enforce zero-knowledge: reject any request trying to transmit E2EE key material
   for (const field of FORBIDDEN_E2EE_FIELDS) {
     if (Object.prototype.hasOwnProperty.call(body, field)) {
       return res.status(400).json({
-        error: 'کلید رمزنگاری سراسری (E2EE) هرگز نباید به سرور ارسال شود.',
+        error: 'E2EE encryption keys must never be sent to the server.',
       });
     }
   }
@@ -211,11 +230,11 @@ app.post('/api/token', async (req, res) => {
   const room = requestedRoom || DEFAULT_ROOM;
 
   if (!name || name.length < 2) {
-    return res.status(400).json({ error: 'نام نمایشی باید حداقل ۲ کاراکتر باشد.' });
+    return res.status(400).json({ error: 'Display name must be at least 2 characters.' });
   }
   if (ALLOW_CUSTOM_ROOMS && body.room && !requestedRoom) {
     return res.status(400).json({
-      error: 'نام اتاق فقط می‌تواند شامل حروف انگلیسی کوچک، عدد، خط تیره و زیرخط (۲ تا ۴۸ کاراکتر) باشد.',
+      error: 'Room name may only contain lowercase letters, digits, hyphens, and underscores (2-48 chars).',
     });
   }
 
@@ -223,20 +242,18 @@ app.post('/api/token', async (req, res) => {
   const isGuest = GUEST_PASSWORD ? safeEqual(password, GUEST_PASSWORD) : false;
 
   if (!isHost && !isGuest) {
-    return res.status(401).json({ error: 'رمز عبور اتاق نادرست است.' });
+    return res.status(401).json({ error: 'Invalid room password.' });
   }
 
   if (lockedRooms.has(room) && !isHost) {
-    return res.status(423).json({ error: 'این اتاق توسط میزبان قفل شده است.' });
+    return res.status(423).json({ error: 'This room is currently locked by the host.' });
   }
 
-  // Enforce max participants via LiveKit SFU (best-effort if SFU is reachable)
   let currentCount = 0;
   try {
     const participants = await roomService.listParticipants(room);
     currentCount = Array.isArray(participants) ? participants.length : 0;
   } catch (err) {
-    // LiveKit returns NotFound when room has not been created yet — safe to treat as 0
     const msg = String(err?.message || '').toLowerCase();
     if (!msg.includes('not found') && !msg.includes('does not exist') && err?.code !== 'not_found') {
       console.warn('Could not query room participant count:', err?.code || err?.name || 'error');
@@ -245,12 +262,12 @@ app.post('/api/token', async (req, res) => {
 
   if (currentCount >= MAX_PARTICIPANTS && !isHost) {
     return res.status(403).json({
-      error: `ظرفیت اتاق (${MAX_PARTICIPANTS} نفر) تکمیل شده است.`,
+      error: `Room capacity (${MAX_PARTICIPANTS}) is full.`,
     });
   }
   if (currentCount >= MAX_PARTICIPANTS + 1 && isHost) {
     return res.status(403).json({
-      error: 'ظرفیت اتاق تکمیل شده است.',
+      error: 'Room capacity is full.',
     });
   }
 
@@ -306,14 +323,14 @@ app.post('/api/host/mute', requireHost, async (req, res) => {
   const muted = req.body?.muted !== false;
 
   if (!identity || !trackSid) {
-    return res.status(400).json({ error: 'شناسه کاربر و ترک الزامی است.' });
+    return res.status(400).json({ error: 'Participant identity and trackSid are required.' });
   }
   try {
     await roomService.mutePublishedTrack(room, identity, trackSid, muted);
     return res.json({ ok: true });
   } catch (err) {
     console.warn('mutePublishedTrack failed:', err?.code || err?.name || 'error');
-    return res.status(502).json({ error: 'خطا در قطع صدای کاربر.' });
+    return res.status(502).json({ error: 'Failed to update participant mute state.' });
   }
 });
 
@@ -321,14 +338,14 @@ app.post('/api/host/kick', requireHost, async (req, res) => {
   const room = req.hostSession.r;
   const identity = typeof req.body?.identity === 'string' ? req.body.identity.trim() : '';
   if (!identity || identity === req.hostSession.i) {
-    return res.status(400).json({ error: 'شناسه کاربر نامعتبر است.' });
+    return res.status(400).json({ error: 'Invalid participant identity.' });
   }
   try {
     await roomService.removeParticipant(room, identity);
     return res.json({ ok: true });
   } catch (err) {
     console.warn('removeParticipant failed:', err?.code || err?.name || 'error');
-    return res.status(502).json({ error: 'خطا در اخراج کاربر از اتاق.' });
+    return res.status(502).json({ error: 'Failed to remove participant from room.' });
   }
 });
 

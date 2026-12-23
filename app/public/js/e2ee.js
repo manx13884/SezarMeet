@@ -2,34 +2,35 @@
 (function (global) {
   'use strict';
 
+  const MIN_KEY_LENGTH = 16;
   const LK = () => global.LivekitClient;
 
   function checkSupport() {
     const lk = LK();
     if (!lk || typeof lk.isE2EESupported !== 'function') {
-      return { supported: false, reason: 'کتابخانه LiveKit بارگذاری نشده است.' };
+      return { supported: false, reason: 'LiveKit client library failed to load.' };
     }
     if (!global.isSecureContext || !global.crypto || !global.crypto.subtle) {
       return {
         supported: false,
-        reason: 'رمزنگاری سراسری نیازمند اتصال امن HTTPS (یا localhost) است.',
+        reason: 'End-to-end encryption requires HTTPS (or localhost).',
       };
     }
     if (typeof global.Worker === 'undefined') {
-      return { supported: false, reason: 'مرورگر از Web Worker پشتیبانی نمی‌کند.' };
+      return { supported: false, reason: 'This browser does not support Web Workers.' };
     }
     if (!lk.isE2EESupported()) {
       return {
         supported: false,
-        reason: 'مرورگر شما از WebRTC Encoded Transform برای E2EE پشتیبانی نمی‌کند. از آخرین نسخه Chrome، Edge، Firefox یا Safari استفاده کنید.',
+        reason: 'This browser does not support WebRTC Encoded Transform required for E2EE. Use a current version of Chrome, Edge, Firefox, or Safari.',
       };
     }
     return { supported: true, reason: '' };
   }
 
   function generatePassphrase() {
-    // 24 cryptographically random bytes -> 32-char URL-safe base64 string (192-bit entropy)
-    const bytes = new Uint8Array(24);
+    // 32 cryptographically random bytes -> 43-char URL-safe base64 string (256-bit entropy)
+    const bytes = new Uint8Array(32);
     crypto.getRandomValues(bytes);
     let bin = '';
     for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
@@ -48,7 +49,7 @@
     url.search = '';
     url.hash = '';
     if (room) url.searchParams.set('room', room);
-    // Hash fragment (#k=...) is NEVER sent to Nginx or the backend server
+    // URL hash fragment (#k=...) is NEVER transmitted to Nginx or the backend server
     if (e2eeKey) url.hash = `k=${encodeURIComponent(e2eeKey)}`;
     return url.toString();
   }
@@ -59,7 +60,6 @@
     const hex = Array.from(digest.slice(0, 8))
       .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
       .join('');
-    // Group into readable 4-char blocks: e.g. A4F2-91C8-0B3E-7D1A
     return `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`;
   }
 
@@ -69,8 +69,8 @@
       throw new Error(support.reason);
     }
     const cleanKey = (passphrase || '').trim();
-    if (cleanKey.length < 12) {
-      throw new Error('کلید رمزنگاری سراسری باید حداقل ۱۲ کاراکتر باشد.');
+    if (cleanKey.length < MIN_KEY_LENGTH) {
+      throw new Error(`E2EE key must be at least ${MIN_KEY_LENGTH} characters.`);
     }
 
     const { ExternalE2EEKeyProvider } = LK();
@@ -81,7 +81,7 @@
 
     await keyProvider.setKey(cleanKey);
 
-    // Use modern `encryption` field (encrypts media tracks AND data channels by default)
+    // Modern `encryption` field encrypts BOTH media tracks AND data channels by default
     const mergedOptions = {
       ...roomOptions,
       encryption: {
@@ -103,6 +103,7 @@
   }
 
   global.WebinarE2EE = {
+    MIN_KEY_LENGTH,
     checkSupport,
     generatePassphrase,
     readKeyFromHash,
