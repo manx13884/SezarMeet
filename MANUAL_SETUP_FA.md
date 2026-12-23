@@ -6,7 +6,7 @@
 ![Hardware](https://img.shields.io/badge/VPS-2%20vCPU%20%2F%204%20GB%20RAM-334155?style=flat-square)
 ![Isolation](https://img.shields.io/badge/Ports-18440%20%2F%2018880--18882%20Isolated-10b981?style=flat-square)
 
-این راهنما مخصوص زمانی است که می‌خواهید **بدون اجرای `setup.sh`** و به‌صورت **کاملاً دستی، شفاف و مهندسی** تمام اجزای سامانه وبینار رمزنگاری‌شده (**LiveKit SFU**، **پنل وب و API توکن**، **فایروال**، **Nginx** و **SSL**) را روی سرور اوبونتو/دبیان خود راه‌اندازی کنید — طوری که **هیچ تداخلی** با **Matrix Synapse**، **coturn**، **Element LiveKit** و **Nginx فعلی** ایجاد نشود.
+این راهنما مخصوص زمانی است که می‌خواهید **بدون اجرای `setup.sh`** و به‌صورت **کاملاً دستی، شفاف و مهندسی** تمام اجزای سامانه وبینار رمزنگاری‌شده (‏**LiveKit SFU**‏، **پنل وب و API توکن**، **فایروال**، **Nginx** و **SSL**)‏ را روی سرور اوبونتو/دبیان خود راه‌اندازی کنید — طوری که **هیچ تداخلی** با **Matrix Synapse**‏، **coturn**‏، **Element LiveKit** و **Nginx فعلی** ایجاد نشود.
 
 ---
 
@@ -20,16 +20,16 @@
 - [🔑 مرحله ۴: تولید کلیدها و رمزهای امن با OpenSSL](#-مرحله-۴-تولید-کلیدها-و-رمزهای-امن-با-openssl)
 - [⚙️ مرحله ۵: ساخت دستی فایل `.env`](#️-مرحله-۵-ساخت-دستی-فایل-env)
 - [📡 مرحله ۶: ساخت دستی فایل `livekit/livekit.yaml`](#-مرحله-۶-ساخت-دستی-فایل-livekitlivekityaml)
-- [🧱 مرحله ۷: تنظیم فایروال (UFW و پنل سرور)](#-مرحله-۷-تنظیم-فایروال-ufw-و-پنل-سرور)
+- [🧱 مرحله ۷: تنظیم فایروال (‏UFW و پنل سرور)](#-مرحله-۷-تنظیم-فایروال-ufw-و-پنل-سرور)
 - [🌐 مرحله ۸: تنظیم دستی Nginx (ایزوله و بدون دستکاری سایت‌های قبلی)](#-مرحله-۸-تنظیم-دستی-nginx-ایزوله-و-بدون-دستکاری-سایتهای-قبلی)
 - [🔒 مرحله ۹: دریافت گواهی SSL با Certbot و فعال‌سازی HSTS](#-مرحله-۹-دریافت-گواهی-ssl-با-certbot-و-فعالسازی-hsts)
 - [▶️ مرحله ۱۰: اجرای استک با Docker Compose و تست سلامت](#️-مرحله-۱۰-اجرای-استک-با-docker-compose-و-تست-سلامت)
-- [💻 مرحله ۱۱: اتصال با وب و اپلیکیشن دسکتاپ (Windows / Linux)](#-مرحله-۱۱-اتصال-با-وب-و-اپلیکیشن-دسکتاپ-windows--linux)
+- [💻 مرحله ۱۱: اتصال با وب و اپلیکیشن دسکتاپ (‏Windows / Linux)‏](#-مرحله-۱۱-اتصال-با-وب-و-اپلیکیشن-دسکتاپ-windows--linux)
 - [🛡️ چک‌لیست تایید امنیت E2EE و کم‌تاخیر بودن](#️-چکلیست-تایید-امنیت-e2ee-و-کمتاخیر-بودن)
 - [🧰 نگهداری، آپدیت و بکاپ‌گیری](#-نگهداری-آپدیت-و-بکاپگیری)
-- [🛠️ عیب‌یابی سریع (Troubleshooting)](#️-عیبیابی-سریع-troubleshooting)
+- [🛠️ عیب‌یابی سریع (‏Troubleshooting)‏](#️-عیبیابی-سریع-troubleshooting)
 - [⚡ تنظیمات پیشرفته و اختیاری](#-تنظیمات-پیشرفته-و-اختیاری)
-- [🧹 حذف کامل (Uninstall / Rollback)](#-حذف-کامل-uninstall--rollback)
+- [🧹 حذف کامل (‏Uninstall / Rollback)‏](#-حذف-کامل-uninstall--rollback)
 
 ---
 
@@ -53,13 +53,13 @@
 
 | سرویس | پورت / بازه | وضعیت |
 | :--- | :--- | :--- |
-| Nginx فعلی سرور | `80/tcp`, `443/tcp` | دست‌نخورده (فقط یک `vhost` مجزا اضافه می‌شود) |
+| ‏Nginx فعلی سرور | `80/tcp`, `443/tcp` | دست‌نخورده (فقط یک `vhost` مجزا اضافه می‌شود) |
 | Matrix Synapse | `8008`, `8448`, `8090`, `9000` | دست‌نخورده |
-| coturn | `3478/tcp+udp`, `5349/tcp+udp`, `49152-65535/udp` | دست‌نخورده (`turn.enabled: false` در LiveKit ما) |
+| coturn | `3478/tcp+udp`, `5349/tcp+udp`, `49152-65535/udp` | دست‌نخورده (‏`turn.enabled: false` در LiveKit ما) |
 | Element LiveKit | `7880`, `7881`, `7882`, `50000-60000/udp` | دست‌نخورده |
-| ephemeral لینوکس | `32768-60999` | دست‌نخورده |
-| **پنل وب جدید (`webinar-lk-web`)** | **`127.0.0.1:18440`** | فقط localhost |
-| **سیگنالینگ LiveKit جدید (`webinar-lk-sfu`)** | **`127.0.0.1:18880`** | فقط localhost |
+| ‏ephemeral لینوکس | `32768-60999` | دست‌نخورده |
+| **پنل وب جدید (‏`webinar-lk-web`‏)** | **`127.0.0.1:18440`** | فقط localhost |
+| **سیگنالینگ LiveKit جدید (‏`webinar-lk-sfu`‏)** | **`127.0.0.1:18880`** | فقط localhost |
 | **ICE/TCP Fallback** | **`18881/tcp`** | باز در فایروال |
 | **مدیای اصلی UDP Mux** | **`18882/udp`** | باز در فایروال (تک‌پورت فوق‌کم‌تاخیر) |
 
@@ -68,16 +68,16 @@
 ## ✅ پیش‌نیازها و بررسی اولیه سرور
 
 1. یک سرور **Ubuntu 22.04 / 24.04** یا **Debian 12** (حداقل ۲ هسته CPU و ۴ گیگابایت رم).
-2. یک ساب‌دامین اختصاصی (مثلاً `webinar.example.com`) که رکورد **DNS نوع A** آن به **IP عمومی سرور** اشاره کند:
+2. یک ساب‌دامین اختصاصی (مثلاً `webinar.example.com`‏) که رکورد **DNS نوع A** آن به **IP عمومی سرور** اشاره کند:
    ```bash
    # بررسی در سرور یا سیستم خودتان:
    dig +short webinar.example.com
    ```
-3. دسترسی SSH با کاربر دارای `sudo`.
-4. Nginx و Certbot از قبل روی سرور نصب و فعال هستند (برای Matrix Synapse).
+3. دسترسی SSH با کاربر دارای `sudo`‏.
+4. ‏Nginx و Certbot از قبل روی سرور نصب و فعال هستند (برای Matrix Synapse)‏.
 
 > [!TIP]
-> اگر از CDN مثل **Cloudflare** استفاده می‌کنید، تیک **Proxy (ابر نارنجی)** را برای ساب‌دامین `webinar.example.com` **خاموش (DNS Only / ابر خاکستری)** بگذارید تا ترافیک **UDP `18882`** و **WebRTC** مستقیم و کم‌تاخیر به سرورتان برسد!
+> اگر از CDN مثل **Cloudflare** استفاده می‌کنید، تیک **Proxy (ابر نارنجی)** را برای ساب‌دامین `webinar.example.com` **خاموش (‏DNS Only / ابر خاکستری)** بگذارید تا ترافیک **UDP `18882`** و **WebRTC** مستقیم و کم‌تاخیر به سرورتان برسد!
 
 ---
 
@@ -109,7 +109,7 @@ free -h
 docker --version && docker compose version
 ```
 
-اگر نصب **نیست**، با روش رسمی Docker نصب کنید (در Ubuntu/Debian):
+اگر نصب **نیست**، با روش رسمی Docker نصب کنید (در Ubuntu/Debian)‏:
 
 ```bash
 sudo apt-get update
@@ -149,7 +149,7 @@ cd /opt/livekit-webinar
 ls -la
 ```
 
-باید ساختار اصلی را ببینید: `docker-compose.yml`، `app/`، `livekit/`، `nginx/`، `desktop/` و `tests/`.
+باید ساختار اصلی را ببینید: `docker-compose.yml`‏، `app/`‏، `livekit/`‏، `nginx/`‏، `desktop/` و `tests/`‏.
 
 > [!NOTE]
 > در ادامه تمام مثال‌ها با فرض حضور شما در `/opt/livekit-webinar` نوشته شده‌اند.
@@ -158,7 +158,7 @@ ls -la
 
 ## 🔑 مرحله ۴: تولید کلیدها و رمزهای امن با OpenSSL
 
-چهار مقدار تصادفی بسازید و جایی امن (مثل Password Manager) یادداشت کنید:
+چهار مقدار تصادفی بسازید و جایی امن (مثل Password Manager)‏ یادداشت کنید:
 
 ```bash
 echo "LIVEKIT_API_KEY=wk_$(openssl rand -hex 8)"
@@ -168,15 +168,15 @@ echo "GUEST_PASSWORD=$(openssl rand -base64 18 | tr -d '/+=\n' | cut -c1-16)"
 ```
 
 > [!CAUTION]
-> **فرق مهم `PASSWORD` با `E2EE KEY`:**
+> **فرق مهم `PASSWORD` با `E2EE KEY`‏:**
 > - `HOST_PASSWORD` و `GUEST_PASSWORD` روی سرور ذخیره می‌شوند و فقط جلوی ورود افراد ناشناس و مصرف پهنای باند را می‌گیرند.
-> - **کلید رمزنگاری سراسری (E2EE)** **هرگز** در سرور یا فایل `.env` قرار نمی‌گیرد! این کلید فقط داخل مرورگر یا اپ دسکتاپ شما ساخته می‌شود و از طریق بخش `#k=...` لینک دعوت بین حداکثر ۴ نفر رد و بدل می‌شود.
+> - **کلید رمزنگاری سراسری (‏E2EE)‏** **هرگز** در سرور یا فایل `.env` قرار نمی‌گیرد! این کلید فقط داخل مرورگر یا اپ دسکتاپ شما ساخته می‌شود و از طریق بخش `#k=...` لینک دعوت بین حداکثر ۴ نفر رد و بدل می‌شود.
 
 ---
 
 ## ⚙️ مرحله ۵: ساخت دستی فایل `.env`
 
-دامنه خود (مثلاً `webinar.example.com`) و مقادیر مرحله ۴ را در فایل `.env` قرار دهید:
+دامنه خود (مثلاً `webinar.example.com`‏) و مقادیر مرحله ۴ را در فایل `.env` قرار دهید:
 
 ```bash
 nano /opt/livekit-webinar/.env
@@ -273,7 +273,7 @@ chmod 600 /opt/livekit-webinar/livekit/livekit.yaml
 
 ---
 
-## 🧱 مرحله ۷: تنظیم فایروال (UFW و پنل سرور)
+## 🧱 مرحله ۷: تنظیم فایروال (‏UFW و پنل سرور)
 
 فقط **۲ پورت** برای مدیای مستقیم و fallback باز کنید. پورت‌های `18440` و `18880` **نباید** باز شوند چون فقط روی `127.0.0.1` گوش می‌دهند:
 
@@ -284,7 +284,7 @@ sudo ufw status numbered
 ```
 
 > [!IMPORTANT]
-> اگر سرویس‌دهنده سرور (مثل Hetzner / DigitalOcean / AWS / ArvanCloud) **فایروال ابری جداگانه (Security Group / Cloud Firewall)** دارد، همان دو قانون (`18881/tcp` و `18882/udp` ورودی) را آنجا هم اضافه کنید.
+> اگر سرویس‌دهنده سرور (مثل Hetzner / DigitalOcean / AWS / ArvanCloud)‏ **فایروال ابری جداگانه (‏Security Group / Cloud Firewall)‏** دارد، همان دو قانون (‏`18881/tcp` و `18882/udp` ورودی) را آنجا هم اضافه کنید.
 
 ---
 
@@ -363,7 +363,7 @@ sudo systemctl reload nginx
 ```
 
 > [!TIP]
-> اگر `nginx -t` خطایی درباره تکراری بودن `map` نداد و `syntax is ok` نمایش داده شد، همه‌چیز تمیز است. (`reload` هیچ اتصال فعال Synapse را قطع نمی‌کند.)
+> اگر `nginx -t` خطایی درباره تکراری بودن `map` نداد و `syntax is ok` نمایش داده شد، همه‌چیز تمیز است. (‏`reload` هیچ اتصال فعال Synapse را قطع نمی‌کند.)
 
 ---
 
@@ -373,14 +373,14 @@ sudo systemctl reload nginx
 sudo certbot --nginx -d webinar.example.com
 ```
 
-پس از موفقیت، توصیه می‌شود خط `Strict-Transport-Security` را در `/etc/nginx/sites-available/livekit-webinar.conf` (در بلوک `listen 443 ssl;`) از حالت کامنت خارج کنید و دوباره ریلود نمایید:
+پس از موفقیت، توصیه می‌شود خط `Strict-Transport-Security` را در `/etc/nginx/sites-available/livekit-webinar.conf` (در بلوک `listen 443 ssl;`‏) از حالت کامنت خارج کنید و دوباره ریلود نمایید:
 
 ```bash
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
 > [!NOTE]
-> رمزنگاری E2EE در مرورگر (`crypto.subtle` و `RTCRtpScriptTransform`) **حتماً** نیازمند HTTPS است — بدون گواهی معتبر SSL کار نمی‌کند.
+> رمزنگاری E2EE در مرورگر (‏`crypto.subtle` و `RTCRtpScriptTransform`‏) **حتماً** نیازمند HTTPS است — بدون گواهی معتبر SSL کار نمی‌کند.
 
 ---
 
@@ -400,8 +400,8 @@ docker compose ps
 ```
 
 باید دو کانتینر را ببینید:
-- `webinar-lk-sfu` (`livekit/livekit-server:v1.13.4` — سقف `512m`)
-- `webinar-lk-web` (`node:22-alpine` — سقف `192m` — وضعیت `healthy`)
+- ‏`webinar-lk-sfu` (‏`livekit/livekit-server:v1.13.4`‏ — سقف `512m`‏)
+- ‏`webinar-lk-web` (‏`node:22-alpine`‏ — سقف `192m`‏ — وضعیت `healthy`‏)
 
 تست‌های سلامت سریع روی سرور:
 
@@ -427,11 +427,11 @@ docker compose logs --tail=50
 
 ---
 
-## 💻 مرحله ۱۱: اتصال با وب و اپلیکیشن دسکتاپ (Windows / Linux)
+## 💻 مرحله ۱۱: اتصال با وب و اپلیکیشن دسکتاپ (‏Windows / Linux)‏
 
 ### 🌐 نسخه وب
 1. آدرس `https://webinar.example.com` را باز کنید.
-2. **Display name**، **Room ID** و **`HOST_PASSWORD`** (از فایل `.env`) را وارد کنید.
+2. ‏**Display name**‏، **Room ID** و **`HOST_PASSWORD`** (از فایل `.env`‏) را وارد کنید.
 3. روی **`Generate 256-bit key`** کلیک کنید.
 4. روی **`Copy Invite`** بزنید — لینک چیزی شبیه این خواهد بود:
    ```text
@@ -439,15 +439,15 @@ docker compose logs --tail=50
    ```
 5. این لینک را به همراه **`GUEST_PASSWORD`** از یک کانال امن برای حداکثر ۳ هم‌تیمی بفرستید.
 
-### 🖥️ نسخه دسکتاپ (Windows & Linux)
-- **Windows (نصاب):** `SecureRoom-2.0.0-x64-Setup.exe`
-- **Windows (پرتابل تک‌فایل):** `SecureRoom-2.0.0-x64-Portable.exe`
-- **Linux (پرتابل):** `chmod +x SecureRoom-2.0.0-x64.AppImage && ./SecureRoom-2.0.0-x64.AppImage`
+### 🖥️ نسخه دسکتاپ (‏Windows & Linux)‏
+- ‏**Windows (نصاب):** `SecureRoom-2.0.0-x64-Setup.exe`
+- ‏**Windows (پرتابل تک‌فایل):** `SecureRoom-2.0.0-x64-Portable.exe`
+- ‏**Linux (پرتابل):** `chmod +x SecureRoom-2.0.0-x64.AppImage && ./SecureRoom-2.0.0-x64.AppImage`
 - **Linux (Debian / Ubuntu):** `sudo apt install ./SecureRoom-2.0.0-x64.deb`
 
 > فایل‌های آماده نصب از بخش [GitHub Releases](https://github.com/manx13884/livekit-webinar-e2ee/releases) قابل دانلود هستند.
 
-در نسخه دسکتاپ v2.0، آدرس سرور را **فقط یک بار** وارد می‌کنید (و هر زمان خواستید از بخش **Settings** تغییر می‌دهید). در حالت کاربری ثبت‌شده (`AUTH_MODE=registered` یا `both`) پس از واردکردن **کد تأیید سرور (Pairing Code)** و نام کاربری/رمز عبور متصل می‌شوید و کلیدهای E2EE به‌صورت خودکار ساخته می‌شوند.
+در نسخه دسکتاپ v2.0، آدرس سرور را **فقط یک بار** وارد می‌کنید (و هر زمان خواستید از بخش **Settings** تغییر می‌دهید). در حالت کاربری ثبت‌شده (‏`AUTH_MODE=registered` یا `both`‏) پس از واردکردن **کد تأیید سرور (‏Pairing Code)‏** و نام کاربری/رمز عبور متصل می‌شوید و کلیدهای E2EE به‌صورت خودکار ساخته می‌شوند.
 
 | میانبر سراسری | عملکرد |
 | :--- | :--- |
@@ -469,7 +469,7 @@ docker compose logs --tail=50
 
 ## 🧰 نگهداری، آپدیت و بکاپ‌گیری
 
-### 🔄 آپدیت کردن کانتینرها (بدون دستکاری `.env` و `livekit.yaml`)
+### 🔄 آپدیت کردن کانتینرها (بدون دستکاری `.env` و `livekit.yaml`‏)
 ```bash
 cd /opt/livekit-webinar
 docker compose pull livekit
@@ -496,14 +496,14 @@ chmod 600 ~/webinar-config-backup-*.tar.gz
 
 ---
 
-## 🛠️ عیب‌یابی سریع (Troubleshooting)
+## 🛠️ عیب‌یابی سریع (‏Troubleshooting)‏
 
 | مشکل / خطا | علت احتمالی | راه‌حل |
 | :--- | :--- | :--- |
-| **`could not resolve external IP`** در لاگ LiveKit | STUN خروجی سرور محدود است | در `livekit/livekit.yaml` مقدار `use_external_ip: false` و `node_ip: YOUR_PUBLIC_IP` را تنظیم و `docker compose restart livekit` بزنید |
-| در پنل شبکه **`TCP Direct`** به‌جای `UDP Direct` دیده می‌شود | پورت `18882/udp` بسته است | `sudo ufw allow 18882/udp` و بازکردن `18882/udp` در فایروال پنل VPS را چک کنید (و مطمئن شوید Cloudflare proxy خاموش است) |
-| خطای **`502 Bad Gateway`** در Nginx | سرویس `web` یا `livekit` هنوز بالا نیامده یا پورت فرق دارد | `docker compose ps` و `docker compose logs` را چک کنید |
-| خطای **`401 Unauthorized`** روی `/api/token` | رمز اتاق اشتباه است | `HOST_PASSWORD` / `GUEST_PASSWORD` در `.env` را چک کنید |
+| ‏**`could not resolve external IP`** در لاگ LiveKit | ‏STUN خروجی سرور محدود است | در `livekit/livekit.yaml` مقدار `use_external_ip: false` و `node_ip: YOUR_PUBLIC_IP` را تنظیم و `docker compose restart livekit` بزنید |
+| در پنل شبکه **`TCP Direct`** به‌جای `UDP Direct` دیده می‌شود | پورت `18882/udp` بسته است | ‏`sudo ufw allow 18882/udp` و بازکردن `18882/udp` در فایروال پنل VPS را چک کنید (و مطمئن شوید Cloudflare proxy خاموش است) |
+| خطای **`502 Bad Gateway`** در Nginx | سرویس `web` یا `livekit` هنوز بالا نیامده یا پورت فرق دارد | ‏`docker compose ps` و `docker compose logs` را چک کنید |
+| خطای **`401 Unauthorized`** روی `/api/token` | رمز اتاق اشتباه است | ‏`HOST_PASSWORD` / `GUEST_PASSWORD` در `.env` را چک کنید |
 | هشدار **`E2EE decryption failed`** / تصویر سیاه یک نفر | آن شخص کلید E2EE متفاوت وارد کرده | دقیقاً با همان لینک `#k=...` وارد شود و **Safety Code** را مقایسه کنید |
 | خطای **`E2EE Unsupported`** در مرورگر | بازکردن با `http://` یا مرورگر خیلی قدیمی | حتماً از `https://` و آخرین نسخه Chrome/Edge/Firefox/Safari استفاده کنید |
 | چک کردن مصرف رم کل سرور | اطمینان از فضای کافی برای Synapse | `free -h && docker stats --no-stream` |
@@ -513,10 +513,10 @@ chmod 600 ~/webinar-config-backup-*.tar.gz
 ## ⚡ تنظیمات پیشرفته و اختیاری
 
 ### ۱. انتقال مدیا به `443/udp` (شبیه پورت HTTP/3 وب بدون افت لیتنسی)
-اگر `sudo ss -uln | grep ':443 '` **خالی** است (Nginx از HTTP/3/QUIC استفاده نمی‌کند)، می‌توانید پورت `18882` را در `.env`، `livekit/livekit.yaml` و `ufw` به **`443/udp`** تغییر دهید تا مدیای UDP روی پورت استاندارد وب عبور کند (بدون هیچ افت سرعتی).
+اگر `sudo ss -uln | grep ':443 '` **خالی** است (‏Nginx از HTTP/3/QUIC استفاده نمی‌کند)، می‌توانید پورت `18882` را در `.env`‏، `livekit/livekit.yaml` و `ufw` به **`443/udp`** تغییر دهید تا مدیای UDP روی پورت استاندارد وب عبور کند (بدون هیچ افت سرعتی).
 
 ### ۲. بازاستفاده اختیاری از `coturn` فعلی سرور
-اگر کاربری پشت فایروال بسیار محدود بود (بستن هم‌زمان `18882/udp` و `18881/tcp`)، می‌توانید به‌جای راه‌اندازی TURN دوم، در `livekit/livekit.yaml` بخش زیر را اضافه کنید (با یک `static-auth-secret` اختصاصی که در `turnserver.conf` اضافه کرده‌اید):
+اگر کاربری پشت فایروال بسیار محدود بود (بستن هم‌زمان `18882/udp` و `18881/tcp`‏)، می‌توانید به‌جای راه‌اندازی TURN دوم، در `livekit/livekit.yaml` بخش زیر را اضافه کنید (با یک `static-auth-secret` اختصاصی که در `turnserver.conf` اضافه کرده‌اید):
 ```yaml
 rtc:
   turn_servers:
@@ -528,7 +528,7 @@ rtc:
 ```
 
 ### ۳. کاهش مصرف رم با استفاده از LiveKit فعلی Element
-اگر زمانی خواستید حتی ۱۳–۱۰۰ مگابایت رم کانتینر `webinar-lk-sfu` هم آزاد شود، می‌توانید فقط سرویس `web` را اجرا کنید (`docker compose up -d web`) و در `.env` مقادیر `LIVEKIT_INTERNAL_URL`، `LIVEKIT_PUBLIC_URL` و `API Key/Secret` را به LiveKit فعلی Element متصل نمایید (در این حالت نیازی به پورت‌های `18880–18882` نیست).
+اگر زمانی خواستید حتی ۱۳–۱۰۰ مگابایت رم کانتینر `webinar-lk-sfu` هم آزاد شود، می‌توانید فقط سرویس `web` را اجرا کنید (‏`docker compose up -d web`‏) و در `.env` مقادیر `LIVEKIT_INTERNAL_URL`‏، `LIVEKIT_PUBLIC_URL` و `API Key/Secret` را به LiveKit فعلی Element متصل نمایید (در این حالت نیازی به پورت‌های `18880–18882` نیست).
 
 ---
 
@@ -587,15 +587,15 @@ docker exec -it webinar-lk-web node scripts/admin.js list-invites
 
 ---
 
-### ۵. موتور دوم تماس: سرور `coturn` مستقل داخل Docker (نسخه ۲.۱ — با TLS و DTLS)
+### ۵. موتور دوم تماس: سرور `coturn` مستقل داخل Docker (نسخه ۲.۱ — با TLS و DTLS)‏
 
-برای مواقعی که **LiveKit** به‌دلیل محدودیت شبکه یا هر دلیل دیگری عملکرد مناسبی ندارد، یک سرور **coturn کاملاً مستقل داخل Docker** (`webinar-turn`) با پورت‌های غیردیفالت و بدون هیچ تداخلی با `coturn` اصلی سرور (متصل به Matrix/Element) اضافه شده است:
+برای مواقعی که **LiveKit** به‌دلیل محدودیت شبکه یا هر دلیل دیگری عملکرد مناسبی ندارد، یک سرور **coturn کاملاً مستقل داخل Docker** (‏`webinar-turn`‏) با پورت‌های غیردیفالت و بدون هیچ تداخلی با `coturn` اصلی سرور (متصل به Matrix/Element)‏ اضافه شده است:
 
 | سرویس / پورت | مقدار پیش‌فرض | توضیح |
 | :--- | :--- | :--- |
-| STUN / TURN (UDP و TCP) | `18900` | پورت غیرپیش‌فرض (تداخلی با `3478` ندارد) |
-| **TURNS (TLS/TCP و DTLS/UDP)** | `18901` | رمزنگاری‌شده با گواهی SSL (تداخلی با `5349` ندارد) |
-| بازه پورت Relay | `18910–18940/udp` | فقط ۳۱ پورت (خارج از بازه `49152–65535` و `50000–60000`) |
+| ‏STUN / TURN (‏UDP و TCP)‏ | `18900` | پورت غیرپیش‌فرض (تداخلی با `3478` ندارد) |
+| ‏**TURNS (‏TLS/TCP و DTLS/UDP)‏** | `18901` | رمزنگاری‌شده با گواهی SSL (تداخلی با `5349` ندارد) |
+| بازه پورت Relay | `18910–18940/udp` | فقط ۳۱ پورت (خارج از بازه `49152–65535` و `50000–60000`‏) |
 
 **راه‌اندازی TLS/DTLS برای `coturn` داکری:**
 ```bash
@@ -612,7 +612,7 @@ sudo ufw allow 18910:18940/udp comment "webinar-turn-relay"
 ```
 
 **خاموش / روشن کردن مستقل هر موتور (صرفه‌جویی در RAM و پورت):**
-در فایل `.env`:
+در فایل `.env`‏:
 ```env
 # هر دو فعال (پیش‌فرض):
 COMPOSE_PROFILES=livekit,turn
@@ -638,13 +638,13 @@ docker compose up -d --build --remove-orphans
 ```
 
 > [!NOTE]
-> در Nginx باید یک بلاک `location /turn-rtc` هم (مطابق `nginx/livekit-webinar.conf.tpl`) به `http://127.0.0.1:18440` فوروارد شود تا سیگنالینگ WebSocket موتور TURN/TURNS Mesh روی همان پورت `443` عبور کند. کلاینت‌های وب و دسکتاپ به‌صورت خودکار با سرور هماهنگ می‌شوند و اگر یکی از دو موتور خاموش باشد، دکمه‌اش را غیرفعال می‌کنند.
+> در Nginx باید یک بلاک `location /turn-rtc` هم (مطابق `nginx/livekit-webinar.conf.tpl`‏) به `http://127.0.0.1:18440` فوروارد شود تا سیگنالینگ WebSocket موتور TURN/TURNS Mesh روی همان پورت `443` عبور کند. کلاینت‌های وب و دسکتاپ به‌صورت خودکار با سرور هماهنگ می‌شوند و اگر یکی از دو موتور خاموش باشد، دکمه‌اش را غیرفعال می‌کنند.
 
 ---
 
-## 🧹 حذف کامل (Uninstall / Rollback)
+## 🧹 حذف کامل (‏Uninstall / Rollback)‏
 
-برای پاک‌کردن کامل این استک (بدون هیچ اثری روی Matrix Synapse، coturn و Element):
+برای پاک‌کردن کامل این استک (بدون هیچ اثری روی Matrix Synapse، coturn و Element)‏:
 
 ```bash
 cd /opt/livekit-webinar
