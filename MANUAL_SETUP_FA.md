@@ -445,7 +445,7 @@ docker compose logs --tail=50
 - ‏**Linux (پرتابل):** `chmod +x SezarMeet-2.2.0-x64.AppImage && ./SezarMeet-2.2.0-x64.AppImage`
 - **Linux (Debian / Ubuntu):** `sudo apt install ./SezarMeet-2.2.0-x64.deb`
 
-> فایل‌های آماده نصب از بخش [GitHub Releases](https://github.com/manx13884/livekit-webinar-e2ee/releases) قابل دانلود هستند.
+> فایل‌های آماده نصب از بخش [GitHub Releases](https://github.com/manx13884/SezarMeet/releases) قابل دانلود هستند.
 
 در نسخه دسکتاپ v2.0، آدرس سرور را **فقط یک بار** وارد می‌کنید (و هر زمان خواستید از بخش **Settings** تغییر می‌دهید). در حالت کاربری ثبت‌شده (‏`AUTH_MODE=registered` یا `both`‏) پس از واردکردن **کد تأیید سرور (‏Pairing Code)‏** و نام کاربری/رمز عبور متصل می‌شوید و کلیدهای E2EE به‌صورت خودکار ساخته می‌شوند.
 

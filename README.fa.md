@@ -12,7 +12,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/manx13884/livekit-webinar-e2ee/releases/latest">
+  <a href="https://github.com/manx13884/SezarMeet/releases/latest">
     <img src="https://img.shields.io/badge/دانلود-نسخه_v2.2.0-14b8a6?style=for-the-badge&logo=github" alt="Download v2.2.0" />
   </a>
   <img src="https://img.shields.io/badge/E2EE-AES--256--GCM-0d9488?style=for-the-badge" alt="AES-256-GCM" />
@@ -141,7 +141,7 @@ flowchart LR
 
 ### گام ۱ — دانلود پروژه روی سرور
 ```bash
-sudo git clone https://github.com/manx13884/livekit-webinar-e2ee.git /opt/livekit-webinar
+sudo git clone https://github.com/manx13884/SezarMeet.git /opt/livekit-webinar
 cd /opt/livekit-webinar
 ```
 
@@ -257,7 +257,7 @@ docker exec -it webinar-lk-web node scripts/admin.js revoke-invite <INVITE_ID>
 
 ## 💻 دانلود اپلیکیشن دسکتاپ (ویندوز و لینوکس)
 
-فایل‌های آماده نصب به‌صورت خودکار توسط GitHub Actions بیلد و در **[بخش Releases](https://github.com/manx13884/livekit-webinar-e2ee/releases/latest)** منتشر می‌شوند:
+فایل‌های آماده نصب به‌صورت خودکار توسط GitHub Actions بیلد و در **[بخش Releases](https://github.com/manx13884/SezarMeet/releases/latest)** منتشر می‌شوند:
 
 | سیستم‌عامل | فایل | توضیح |
 | :--- | :--- | :--- |

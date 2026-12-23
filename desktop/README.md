@@ -47,4 +47,4 @@ npm run build:win
 ```
 
 ## Automated Releases (GitHub Actions)
-Pushing a `v*` tag triggers [.github/workflows/desktop-build.yml](../.github/workflows/desktop-build.yml) to build native Windows and Linux installers and publish them + `SHA256SUMS.txt` directly to the **[GitHub Releases](https://github.com/manx13884/livekit-webinar-e2ee/releases)** page.
+Pushing a `v*` tag triggers [.github/workflows/desktop-build.yml](../.github/workflows/desktop-build.yml) to build native Windows and Linux installers and publish them + `SHA256SUMS.txt` directly to the **[GitHub Releases](https://github.com/manx13884/SezarMeet/releases)** page.

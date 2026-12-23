@@ -12,7 +12,7 @@ Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS+DTL
 </p>
 
 <p>
-  <a href="https://github.com/manx13884/livekit-webinar-e2ee/releases/latest">
+  <a href="https://github.com/manx13884/SezarMeet/releases/latest">
     <img src="https://img.shields.io/badge/Download-v2.2.0_Installers-14b8a6?style=for-the-badge&logo=github" alt="Download v2.2.0" />
   </a>
   <img src="https://img.shields.io/badge/E2EE-AES--256--GCM-0d9488?style=for-the-badge" alt="AES-256-GCM" />
@@ -141,7 +141,7 @@ flowchart LR
 
 ### Step 1 — Clone the Repository
 ```bash
-sudo git clone https://github.com/manx13884/livekit-webinar-e2ee.git /opt/livekit-webinar
+sudo git clone https://github.com/manx13884/SezarMeet.git /opt/livekit-webinar
 cd /opt/livekit-webinar
 ```
 
@@ -265,7 +265,7 @@ docker exec -it webinar-lk-web node scripts/admin.js revoke-invite <INVITE_ID>
 
 ## 💻 Desktop Apps (Windows & Linux Downloads)
 
-Prebuilt, checksum-verified installers are automatically built on GitHub Actions and attached to **[GitHub Releases](https://github.com/manx13884/livekit-webinar-e2ee/releases/latest)**:
+Prebuilt, checksum-verified installers are automatically built on GitHub Actions and attached to **[GitHub Releases](https://github.com/manx13884/SezarMeet/releases/latest)**:
 
 | Platform | File | Notes |
 | :--- | :--- | :--- |
