@@ -1,6 +1,6 @@
 {
   "name": "livekit-webinar-app",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "private": true,
   "description": "Lightweight E2EE LiveKit webinar web app and token server",
   "type": "module",

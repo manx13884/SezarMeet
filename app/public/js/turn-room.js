@@ -57,6 +57,9 @@
         target.srcObject = new MediaStream([mediaTrack]);
         target.autoplay = true;
         if (kind === 'video') target.playsInline = true;
+        if (typeof target.play === 'function') {
+          try { target.play().catch(() => {}); } catch {}
+        }
         attached.add(target);
         return target;
       },
@@ -123,11 +126,11 @@
         usedFallbackTcp: Boolean(arguments[2]),
       };
     }
-    // auto: prefer STUN + TURN UDP first (avoid opening unused TURNS TCP/TLS allocations per peer!)
+    // auto: prefer STUN + TURN UDP first, keep plain TURN TCP as fallback for UDP-blocked networks
     const autoList = [];
     for (const s of list) {
       const urls = extractUrls(s).filter(
-        (u) => u.startsWith('stun:') || (u.startsWith('turn:') && u.includes('transport=udp'))
+        (u) => u.startsWith('stun:') || u.startsWith('turn:')
       );
       if (urls.length) autoList.push({ ...s, urls });
     }
@@ -314,10 +317,19 @@
       const pub = { track: wrap, trackSid: mediaTrack.id, source, kind: mediaTrack.kind, isMuted: !mediaTrack.enabled };
       this.localParticipant._pubs.set(source, pub);
 
+      const SRC = LK().Track.Source;
       const dummyStream = new MediaStream([mediaTrack]);
       for (const peer of this.peers.values()) {
-        const sender = peer.pc.addTrack(mediaTrack, dummyStream);
-        this._applySenderParams(sender, source);
+        if (source === SRC.Microphone && peer.audioSender) {
+          await peer.audioSender.replaceTrack(mediaTrack).catch(() => {});
+          this._applySenderParams(peer.audioSender, source);
+        } else if (source === SRC.Camera && peer.videoSender) {
+          await peer.videoSender.replaceTrack(mediaTrack).catch(() => {});
+          this._applySenderParams(peer.videoSender, source);
+        } else {
+          const sender = peer.pc.addTrack(mediaTrack, dummyStream);
+          this._applySenderParams(sender, source);
+        }
       }
       this._broadcastTrackMeta();
       this._emit(LK().RoomEvent.LocalTrackPublished, pub);
@@ -327,10 +339,17 @@
       this.trackSourceById.delete(mediaTrack.id);
       const pub = this.localParticipant._pubs.get(source);
       this.localParticipant._pubs.delete(source);
+      const SRC = LK().Track.Source;
       for (const peer of this.peers.values()) {
-        for (const sender of peer.pc.getSenders()) {
-          if (sender.track && sender.track.id === mediaTrack.id) {
-            try { peer.pc.removeTrack(sender); } catch {}
+        if (source === SRC.Microphone && peer.audioSender) {
+          await peer.audioSender.replaceTrack(null).catch(() => {});
+        } else if (source === SRC.Camera && peer.videoSender) {
+          await peer.videoSender.replaceTrack(null).catch(() => {});
+        } else {
+          for (const sender of peer.pc.getSenders()) {
+            if (sender.track && sender.track.id === mediaTrack.id) {
+              try { peer.pc.removeTrack(sender); } catch {}
+            }
           }
         }
       }
@@ -369,6 +388,8 @@
     }
 
     async connect(wsUrl, ticket) {
+      // Never let a leftover LiveKit tcp filter strip UDP candidates from TURN Mesh
+      global.WebinarTransport?.clearCandidateFilter?.();
       this.aesKey = await deriveRoomAesKey(this.roomName, this.passphrase);
       await new Promise((resolve, reject) => {
         const u = new URL(wsUrl);
@@ -431,16 +452,30 @@
         iceTransportPolicy: this.rtcConfig.iceTransportPolicy,
         bundlePolicy: 'max-bundle',
       });
-      const isOfferer = this.localParticipant.identity < peerId;
+      // Perfect Negotiation: deterministic polite peer breaks offer collisions without infinite reneg loops
+      const polite = this.localParticipant.identity < peerId;
+      // Fixed m= order (0=audio, 1=video, 2=application) prevents SDP mid collisions & rejected DataChannels
+      const SRC = LK().Track.Source;
+      const audioTx = pc.addTransceiver('audio', { direction: 'sendrecv' });
+      const videoTx = pc.addTransceiver('video', { direction: 'sendrecv' });
+
+      // Pre-negotiated DataChannel (id: 0) created AFTER audio+video transceivers
       const peer = {
         pc,
         dc: null,
+        audioTx,
+        videoTx,
+        audioSender: audioTx.sender,
+        videoSender: videoTx.sender,
         participant,
         trackMeta: new Map(),
         pendingIce: [],
-        isOfferer,
+        polite,
         makingOffer: false,
-        pendingReneg: false,
+        ignoreOffer: false,
+        isSettingRemoteAnswerPending: false,
+        signalQueue: Promise.resolve(),
+        iceRestartTimer: null,
       };
       this.peers.set(peerId, peer);
 
@@ -450,13 +485,18 @@
         dc.addEventListener('open', () => this._broadcastTrackMeta(peerId));
         dc.addEventListener('message', (ev) => this._handleEncryptedData(peerId, ev.data));
       };
-
-      // Pre-negotiated DataChannel (id: 0) guarantees m=application is always present on both sides
       wireDC(pc.createDataChannel('e2ee-data', { ordered: true, negotiated: true, id: 0 }));
 
-      // Add existing local tracks AFTER DataChannel setup
+      // Attach any already-published local tracks onto fixed transceivers (no extra renegotiation!)
       for (const pub of this.localParticipant._pubs.values()) {
-        if (pub.track?.mediaStreamTrack) {
+        if (!pub.track?.mediaStreamTrack) continue;
+        if (pub.source === SRC.Microphone) {
+          peer.audioSender.replaceTrack(pub.track.mediaStreamTrack).catch(() => {});
+          this._applySenderParams(peer.audioSender, pub.source);
+        } else if (pub.source === SRC.Camera) {
+          peer.videoSender.replaceTrack(pub.track.mediaStreamTrack).catch(() => {});
+          this._applySenderParams(peer.videoSender, pub.source);
+        } else {
           const sender = pc.addTrack(pub.track.mediaStreamTrack, new MediaStream([pub.track.mediaStreamTrack]));
           this._applySenderParams(sender, pub.source);
         }
@@ -468,13 +508,37 @@
         }
       });
 
+      pc.addEventListener('iceconnectionstatechange', () => {
+        if (pc.iceConnectionState === 'failed') {
+          clearTimeout(peer.iceRestartTimer);
+          peer.iceRestartTimer = setTimeout(() => {
+            if (this.peers.get(peerId) === peer && pc.signalingState !== 'closed') {
+              try { pc.restartIce(); } catch {}
+            }
+          }, 300);
+        } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+          clearTimeout(peer.iceRestartTimer);
+        }
+      });
+
       pc.addEventListener('track', (ev) => {
         const mt = ev.track;
         const meta = peer.trackMeta.get(mt.id);
-        const defaultSrc = mt.kind === 'audio' ? LK().Track.Source.Microphone : LK().Track.Source.Camera;
-        const source = meta?.source || defaultSrc;
+        let source;
+        if (ev.transceiver === peer.audioTx) source = SRC.Microphone;
+        else if (ev.transceiver === peer.videoTx) source = SRC.Camera;
+        else source = meta?.source || (mt.kind === 'audio' ? SRC.ScreenShareAudio : SRC.ScreenShare);
+
         const wrap = makeTrackWrapper(mt, source, mt.id);
-        const pub = { track: wrap, trackSid: mt.id, source, kind: mt.kind, isMuted: Boolean(meta?.muted) };
+        // Fixed transceivers start muted until peer meta announces the source is live
+        const isBase = source === SRC.Microphone || source === SRC.Camera;
+        const pub = {
+          track: wrap,
+          trackSid: mt.id,
+          source,
+          kind: mt.kind,
+          isMuted: isBase ? (meta ? Boolean(meta.muted) : true) : Boolean(meta?.muted),
+        };
         participant._pubs.set(source, pub);
         this._emit(LK().RoomEvent.TrackSubscribed, wrap, pub, participant);
 
@@ -484,74 +548,91 @@
         });
       });
 
-      const sendOffer = async () => {
-        if (!peer.isOfferer) {
-          this._wsSend({ t: 'signal', to: peerId, data: { reneg: true } });
-          return;
-        }
-        if (peer.makingOffer || pc.signalingState !== 'stable') {
-          peer.pendingReneg = true;
-          return;
-        }
-        peer.makingOffer = true;
-        peer.pendingReneg = false;
-        try {
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          this._wsSend({ t: 'signal', to: peerId, data: { description: pc.localDescription } });
-        } catch {} finally {
-          peer.makingOffer = false;
-        }
-      };
-      peer.sendOffer = sendOffer;
-
-      let renegTimer = null;
+      let negTimer = null;
       pc.addEventListener('negotiationneeded', () => {
-        clearTimeout(renegTimer);
-        renegTimer = setTimeout(() => sendOffer(), 40);
+        clearTimeout(negTimer);
+        negTimer = setTimeout(() => {
+          peer.signalQueue = peer.signalQueue
+            .then(async () => {
+              if (this.peers.get(peerId) !== peer || pc.signalingState !== 'stable') return;
+              try {
+                peer.makingOffer = true;
+                await pc.setLocalDescription();
+                if (pc.localDescription) {
+                  this._wsSend({ t: 'signal', to: peerId, data: { description: pc.localDescription } });
+                }
+              } catch (err) {
+                console.warn('[TurnMesh] negotiationneeded error:', err?.message || err);
+              } finally {
+                peer.makingOffer = false;
+              }
+            })
+            .catch((err) => console.warn('[TurnMesh] neg queue error:', err?.message || err));
+        }, 30);
       });
 
       this._emit(LK().RoomEvent.ParticipantConnected, participant);
       return peer;
     }
 
-    async _handleSignal(fromId, data) {
+    _handleSignal(fromId, data) {
       let peer = this.peers.get(fromId);
       if (!peer) {
         peer = this._ensurePeer(fromId, 'Participant', 'guest', false);
       }
-      const { pc } = peer;
+      // Serialize signaling ops per peer so concurrent WS frames never race SDP/ICE state
+      peer.signalQueue = peer.signalQueue
+        .then(() => this._processSignal(fromId, peer, data))
+        .catch((err) => console.warn('[TurnMesh] signal error:', err?.message || err));
+      return peer.signalQueue;
+    }
 
-      if (data.reneg) {
-        if (peer.isOfferer) peer.sendOffer();
-        return;
-      }
+    async _processSignal(fromId, peer, data) {
+      if (!peer || this.peers.get(fromId) !== peer) return;
+      const { pc } = peer;
+      if (pc.signalingState === 'closed') return;
 
       if (data.description) {
         const desc = data.description;
+        const readyForOffer =
+          !peer.makingOffer &&
+          (pc.signalingState === 'stable' || peer.isSettingRemoteAnswerPending);
+        const offerCollision = desc.type === 'offer' && !readyForOffer;
+
+        peer.ignoreOffer = !peer.polite && offerCollision;
+        if (peer.ignoreOffer) return;
+
         try {
+          peer.isSettingRemoteAnswerPending = desc.type === 'answer';
+          await pc.setRemoteDescription(desc);
+          peer.isSettingRemoteAnswerPending = false;
+
+          while (peer.pendingIce.length) {
+            const cand = peer.pendingIce.shift();
+            await pc.addIceCandidate(cand).catch(() => {});
+          }
+
           if (desc.type === 'offer') {
-            if (pc.signalingState !== 'stable') return;
-            await pc.setRemoteDescription(desc);
-            while (peer.pendingIce.length) {
-              await pc.addIceCandidate(peer.pendingIce.shift()).catch(() => {});
-            }
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            this._wsSend({ t: 'signal', to: fromId, data: { description: pc.localDescription } });
-          } else if (desc.type === 'answer' && pc.signalingState === 'have-local-offer') {
-            await pc.setRemoteDescription(desc);
-            while (peer.pendingIce.length) {
-              await pc.addIceCandidate(peer.pendingIce.shift()).catch(() => {});
-            }
-            if (peer.pendingReneg && peer.isOfferer) {
-              peer.sendOffer();
+            await pc.setLocalDescription();
+            if (pc.localDescription) {
+              this._wsSend({ t: 'signal', to: fromId, data: { description: pc.localDescription } });
             }
           }
-        } catch {}
+        } catch (err) {
+          peer.isSettingRemoteAnswerPending = false;
+          if (!peer.ignoreOffer) {
+            console.warn('[TurnMesh] SDP error:', err?.message || err);
+          }
+        }
       } else if (data.candidate) {
         if (pc.remoteDescription) {
-          await pc.addIceCandidate(data.candidate).catch(() => {});
+          try {
+            await pc.addIceCandidate(data.candidate);
+          } catch (err) {
+            if (!peer.ignoreOffer) {
+              console.warn('[TurnMesh] ICE candidate error:', err?.message || err);
+            }
+          }
         } else {
           peer.pendingIce.push(data.candidate);
         }
@@ -570,33 +651,40 @@
         );
         const env = JSON.parse(dec.decode(plainBuf));
         if (env.k === 'meta' && Array.isArray(env.tracks)) {
-          const activeIds = new Set();
+          const SRC = LK().Track.Source;
+          const activeSources = new Map();
           for (const tm of env.tracks) {
-            activeIds.add(tm.id);
-            const prev = peer.trackMeta.get(tm.id);
+            activeSources.set(tm.source, Boolean(tm.muted));
             peer.trackMeta.set(tm.id, { source: tm.source, muted: Boolean(tm.muted) });
-            // Re-classify track if metadata arrived after ontrack
-            for (const [oldSrc, pub] of Array.from(peer.participant._pubs.entries())) {
-              if (pub.trackSid === tm.id) {
-                pub.isMuted = Boolean(tm.muted);
-                if (oldSrc !== tm.source) {
-                  peer.participant._pubs.delete(oldSrc);
-                  pub.source = tm.source;
-                  pub.track.source = tm.source;
-                  peer.participant._pubs.set(tm.source, pub);
-                  this._emit(LK().RoomEvent.TrackSubscribed, pub.track, pub, peer.participant);
-                }
+            const existingBySrc = peer.participant._pubs.get(tm.source);
+            if (existingBySrc) {
+              const prevMuted = existingBySrc.isMuted;
+              existingBySrc.isMuted = Boolean(tm.muted);
+              if (prevMuted !== existingBySrc.isMuted) {
+                this._emit(existingBySrc.isMuted ? LK().RoomEvent.TrackMuted : LK().RoomEvent.TrackUnmuted);
               }
             }
-            if (prev && prev.muted !== tm.muted) {
-              this._emit(tm.muted ? LK().RoomEvent.TrackMuted : LK().RoomEvent.TrackUnmuted);
+            // Re-classify dynamic screen-share tracks if metadata arrived after ontrack
+            for (const [oldSrc, pub] of Array.from(peer.participant._pubs.entries())) {
+              if (pub.trackSid === tm.id && oldSrc !== tm.source) {
+                peer.participant._pubs.delete(oldSrc);
+                pub.source = tm.source;
+                pub.track.source = tm.source;
+                pub.isMuted = Boolean(tm.muted);
+                peer.participant._pubs.set(tm.source, pub);
+                this._emit(LK().RoomEvent.TrackSubscribed, pub.track, pub, peer.participant);
+              }
             }
           }
-          // Clean up unpublished remote tracks
+          // Update fixed mic/cam as muted when absent; unpublish dynamic screen tracks
           for (const [src, pub] of Array.from(peer.participant._pubs.entries())) {
-            if (!activeIds.has(pub.trackSid)) {
-              peer.participant._pubs.delete(src);
-              this._emit(LK().RoomEvent.TrackUnsubscribed, pub.track, pub, peer.participant);
+            if (!activeSources.has(src)) {
+              if (src === SRC.Microphone || src === SRC.Camera) {
+                pub.isMuted = true;
+              } else {
+                peer.participant._pubs.delete(src);
+                this._emit(LK().RoomEvent.TrackUnsubscribed, pub.track, pub, peer.participant);
+              }
             }
           }
           this._emit(LK().RoomEvent.TrackMuted);
@@ -611,6 +699,7 @@
     _removePeer(peerId) {
       const peer = this.peers.get(peerId);
       if (!peer) return;
+      clearTimeout(peer.iceRestartTimer);
       this.peers.delete(peerId);
       this.remoteParticipants.delete(peerId);
       try { peer.dc?.close(); } catch {}

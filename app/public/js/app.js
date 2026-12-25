@@ -754,7 +754,15 @@
       enterRoomUI();
     } catch (err) {
       cleanupSession();
-      showLobbyError(err?.message || 'Connection failed.');
+      const rawMsg = err?.message || 'Connection failed.';
+      if (rawMsg.toLowerCase().includes('could not establish pc connection')) {
+        const hint = state.effectiveTransportMode === 'tls'
+          ? ' (TURN/TLS relay failed — check firewall ports 18901/tcp & 18910-18999/udp, coturn certs, or switch Settings -> Transport to Auto/TCP.)'
+          : ' (Media ports unreachable — check firewall ports 18882/udp & 18881/tcp and LiveKit node_ip.)';
+        showLobbyError(rawMsg + hint);
+      } else {
+        showLobbyError(rawMsg);
+      }
       startLobbyPreview();
     } finally {
       btn.disabled = false; btn.textContent = 'Join Webinar';
@@ -861,6 +869,9 @@
           toast(`${participant.name || 'Participant'} is sharing desktop audio.`, 'ok');
         }
         $('audio-container').appendChild(el);
+        if (typeof el.play === 'function') {
+          try { el.play().catch(() => {}); } catch {}
+        }
       } else if (track.source === LK.Track.Source.ScreenShare) {
         showScreenShare(track, participant);
       }
