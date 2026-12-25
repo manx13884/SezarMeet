@@ -13,7 +13,7 @@ Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS) We
 
 <p>
   <a href="https://github.com/manx13884/SezarMeet/releases/latest">
-    <img src="https://img.shields.io/badge/Download-v3.1.0_Installers-14b8a6?style=for-the-badge&logo=github" alt="Download v3.1.0" />
+    <img src="https://img.shields.io/badge/Download-v3.1.1_Installers-14b8a6?style=for-the-badge&logo=github" alt="Download v3.1.1" />
   </a>
   <img src="https://img.shields.io/badge/E2EE-AES--256--GCM-0d9488?style=for-the-badge" alt="AES-256-GCM" />
   <img src="https://img.shields.io/badge/Max_Users-4_Concurrent-334155?style=for-the-badge" alt="Max 4 Users" />
@@ -278,10 +278,10 @@ Prebuilt, checksum-verified installers are automatically built on GitHub Actions
 
 | Platform | File | Notes |
 | :--- | :--- | :--- |
-| 🪟 **Windows (Installer)** | `SezarMeet-3.1.0-x64-Setup.exe` | NSIS installer with Desktop & Start Menu shortcuts |
-| 🪟 **Windows (Portable)** | `SezarMeet-3.1.0-x64-Portable.exe` | Single standalone `.exe`, no installation needed |
-| 🐧 **Linux (AppImage)** | `SezarMeet-3.1.0-x86_64.AppImage` | `chmod +x` and run on any x64 distro |
-| 🐧 **Linux (Debian/Ubuntu)** | `SezarMeet-3.1.0-amd64.deb` | `sudo apt install ./SezarMeet-3.1.0-amd64.deb` |
+| 🪟 **Windows (Installer)** | `SezarMeet-3.1.1-x64-Setup.exe` | NSIS installer with Desktop & Start Menu shortcuts |
+| 🪟 **Windows (Portable)** | `SezarMeet-3.1.1-x64-Portable.exe` | Single standalone `.exe`, no installation needed |
+| 🐧 **Linux (AppImage)** | `SezarMeet-3.1.1-x86_64.AppImage` | `chmod +x` and run on any x64 distro |
+| 🐧 **Linux (Debian/Ubuntu)** | `SezarMeet-3.1.1-amd64.deb` | `sudo apt install ./SezarMeet-3.1.1-amd64.deb` |
 | 🔍 **Checksums** | `SHA256SUMS.txt` | Verify file integrity |
 
 **Desktop Features & Shortcuts:**
