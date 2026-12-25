@@ -2,7 +2,7 @@
   "name": "sezarmeet-desktop",
   "desktopName": "sezarmeet",
   "productName": "SezarMeet",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "description": "Lightweight, low-latency, end-to-end encrypted LiveKit webinar client for Windows and Linux",
   "homepage": "https://github.com/manx13884/SezarMeet",
   "main": "src/main.js",

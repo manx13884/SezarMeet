@@ -34,16 +34,16 @@ npm start
 ```bash
 npm run build:linux
 # Outputs in desktop/dist/:
-#   SezarMeet-3.0.0-x86_64.AppImage
-#   SezarMeet-3.0.0-amd64.deb
+#   SezarMeet-3.1.0-x86_64.AppImage
+#   SezarMeet-3.1.0-amd64.deb
 ```
 
 ### Build Windows packages (`NSIS` installer & `Portable` `.exe`)
 ```bash
 npm run build:win
 # Outputs in desktop/dist/:
-#   SezarMeet-3.0.0-x64-Setup.exe
-#   SezarMeet-3.0.0-x64-Portable.exe
+#   SezarMeet-3.1.0-x64-Setup.exe
+#   SezarMeet-3.1.0-x64-Portable.exe
 ```
 
 ## Automated Releases (GitHub Actions)

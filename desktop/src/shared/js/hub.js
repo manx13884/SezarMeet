@@ -282,7 +282,8 @@
         nm.textContent = room.name;
         const sub = document.createElement('div');
         sub.className = 'hub-row-sub';
-        sub.textContent = `${room.members.length} members · ${room.activeEngine === 'turn' ? 'TURN' : 'LiveKit'}`;
+        const modeLabel = (room.activeTransportMode || room.transportMode || 'auto').toUpperCase();
+        sub.textContent = `${room.members.length} members · ${room.activeEngine === 'turn' ? 'TURN' : 'LiveKit'} · ${modeLabel}`;
         txt.append(nm, sub);
         info.append(txt);
 
@@ -328,6 +329,7 @@
       }
       const room = `call-${Math.random().toString(36).slice(2, 10)}`;
       const engine = this.opts.getDefaultEngine();
+      const transportMode = this.opts.getTransportMode?.() || 'auto';
       const rawKey = E2EE().generatePassphrase();
       let keyEnvelope;
       try {
@@ -339,7 +341,7 @@
       const res = await this.opts.api('/api/calls/ring', {
         method: 'POST',
         authorization: `Bearer ${this.opts.getSessionToken()}`,
-        body: { calleeId: peer.id, room, roomName: peer.displayName, engine, video, keyEnvelope },
+        body: { calleeId: peer.id, room, roomName: peer.displayName, engine, transportMode, video, keyEnvelope },
       });
       if (!res.ok) return this.opts.onToast(res.data?.error || 'Could not place call.', 'err');
 
@@ -349,12 +351,12 @@
       } else {
         $('calling-avatar').textContent = (peer.displayName || '?').charAt(0).toUpperCase();
         $('calling-target').textContent = `Calling ${peer.displayName}…`;
-        $('calling-sub').textContent = `Ringing (${engine === 'turn' ? 'TURN' : 'LiveKit'} · automatic E2EE)`;
+        $('calling-sub').textContent = `Ringing (${engine === 'turn' ? 'TURN' : 'LiveKit'} · ${transportMode.toUpperCase()} · automatic E2EE)`;
         $('calling-overlay')?.classList.remove('hidden');
         startRinging();
       }
       // Join the call room right away so audio/video is warm when callee picks up!
-      await this.opts.onJoinRoom({ room, engine, e2eeKey: rawKey, video });
+      await this.opts.onJoinRoom({ room, engine, transportMode, e2eeKey: rawKey, video });
     }
 
     async cancelOutgoing() {
@@ -374,11 +376,13 @@
     _showIncomingCall(call, keyEnvelope) {
       this.incomingCall = call;
       this.incomingKeyEnvelope = keyEnvelope;
+      const modeTag = (call.transportMode || 'auto').toUpperCase();
+      const engTag = call.engine === 'turn' ? 'TURN' : 'LiveKit';
       $('ring-avatar').textContent = (call.callerName || '?').charAt(0).toUpperCase();
       $('ring-caller').textContent = `${call.callerName}`;
       $('ring-sub').textContent = call.isGroupInvite
-        ? `Inviting you to live call (${call.engine === 'turn' ? 'TURN' : 'LiveKit'} · E2EE)`
-        : `Incoming ${call.video ? 'video' : 'audio'} call (${call.engine === 'turn' ? 'TURN' : 'LiveKit'} · E2EE)`;
+        ? `Inviting you to live call (${engTag} · ${modeTag} · E2EE)`
+        : `Incoming ${call.video ? 'video' : 'audio'} call (${engTag} · ${modeTag} · E2EE)`;
       $('ring-overlay')?.classList.remove('hidden');
       startRinging();
       this.opts.onNotify?.('Incoming SezarMeet call', `${call.callerName} is calling you…`);
@@ -430,6 +434,7 @@
       await this.opts.onJoinRoom({
         room: c.room,
         engine: c.engine,
+        transportMode: c.transportMode || 'auto',
         e2eeKey: roomKey,
         video,
       });
@@ -484,6 +489,7 @@
           name,
           kind: 'group',
           engine: this.opts.getDefaultEngine(),
+          transportMode: this.opts.getTransportMode?.() || 'auto',
           members: [me.id, ...checked],
           keyEnvelopes,
         },
@@ -510,6 +516,7 @@
       await this.opts.onJoinRoom({
         room: room.id,
         engine: room.activeEngine || room.engine,
+        transportMode: room.activeTransportMode || room.transportMode || 'auto',
         e2eeKey: roomKey,
         video: true,
       });
@@ -552,6 +559,7 @@
                 room: active.room,
                 roomName: active.room,
                 engine: active.engine,
+                transportMode: active.transportMode || 'auto',
                 video: true,
                 isGroupInvite: true,
                 keyEnvelope: env,

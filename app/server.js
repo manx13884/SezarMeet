@@ -15,7 +15,7 @@ import { attachEventsHub } from './lib/ws-events.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, 'public');
 
-const VERSION = '3.0.1';
+const VERSION = '3.1.0';
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number.parseInt(process.env.PORT || '18440', 10);
 const SERVER_NAME = (process.env.SERVER_NAME || 'SezarMeet').trim().slice(0, 60);
@@ -339,19 +339,40 @@ function resolveEventsWsUrl(req) {
   return `${proto}://${host}/events`;
 }
 
-const activeRoomEngines = new Map(); // room -> { engine, updatedAt }
-const activeCalls = new Map(); // callId -> { id, room, engine, callerId, callerName, calleeId, video, status, createdAt }
+const activeRoomSettings = new Map(); // room -> { engine, transportMode, updatedAt }
+const activeCalls = new Map(); // callId -> { id, room, engine, transportMode, callerId, callerName, calleeId, video, status, createdAt }
 
-function getRoomActiveEngine(room) {
-  const entry = activeRoomEngines.get(room);
-  if (entry && Date.now() - entry.updatedAt < 4 * 60 * 60 * 1000) return entry.engine;
+function sanitizeTransportMode(value, fallback = '') {
+  if (value === 'auto' || value === 'tcp' || value === 'tls') return value;
+  return fallback;
+}
+
+function getRoomActiveSettings(room) {
+  const entry = activeRoomSettings.get(room);
+  if (entry && Date.now() - entry.updatedAt < 4 * 60 * 60 * 1000) {
+    return { engine: entry.engine, transportMode: entry.transportMode };
+  }
   const stored = store.getRoom(room);
-  if (stored?.engine) return stored.engine;
+  if (stored?.engine) {
+    return {
+      engine: stored.engine,
+      transportMode: sanitizeTransportMode(stored.transportMode, DEFAULT_TRANSPORT_MODE),
+    };
+  }
   return null;
 }
 
-function markRoomEngine(room, engine) {
-  activeRoomEngines.set(room, { engine: engine === 'turn' ? 'turn' : 'livekit', updatedAt: Date.now() });
+function getRoomActiveEngine(room) {
+  return getRoomActiveSettings(room)?.engine || null;
+}
+
+function markRoomSettings(room, engine, transportMode) {
+  const prev = activeRoomSettings.get(room);
+  activeRoomSettings.set(room, {
+    engine: engine === 'turn' ? 'turn' : 'livekit',
+    transportMode: sanitizeTransportMode(transportMode, prev?.transportMode || DEFAULT_TRANSPORT_MODE),
+    updatedAt: Date.now(),
+  });
 }
 
 function getClientIp(req) {
@@ -606,6 +627,7 @@ app.post('/api/auth/setup-admin', (req, res) => {
       ok: true,
       sessionToken,
       deviceToken: signDeviceToken(),
+      eventsWsUrl: resolveEventsWsUrl(req),
       user: created,
     });
   } catch (err) {
@@ -785,12 +807,14 @@ app.post('/api/token', async (req, res) => {
   const { role, isHost, displayName, room, userId, pendingInviteToken } = auth;
 
   // Prevent engine mismatch conflicts: if room is already active on TURN, tell client to switch cleanly
-  const existingEngine = getRoomActiveEngine(room);
-  if (existingEngine === 'turn' && TURN_ENABLED && body.forceEngine !== true && turnSignal.countParticipants(room) > 0) {
+  const existingSettings = getRoomActiveSettings(room);
+  const existingTurnCount = turnSignal.countParticipants(room);
+  if (TURN_ENABLED && body.forceEngine !== true && existingTurnCount > 0) {
     return res.status(409).json({
       error: 'This room is active on TURN/TURNS. Switching automatically…',
       engineConflict: true,
       activeEngine: 'turn',
+      activeTransportMode: existingSettings?.transportMode || DEFAULT_TRANSPORT_MODE,
     });
   }
 
@@ -816,7 +840,14 @@ app.post('/api/token', async (req, res) => {
     return res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
   }
 
-  markRoomEngine(room, 'livekit');
+  const reqTransportMode = sanitizeTransportMode(body.transportMode, '');
+  if (currentCount === 0 || !existingSettings) {
+    markRoomSettings(room, 'livekit', reqTransportMode || existingSettings?.transportMode || DEFAULT_TRANSPORT_MODE);
+  } else if (existingSettings.engine !== 'livekit') {
+    markRoomSettings(room, 'livekit', existingSettings.transportMode || reqTransportMode || DEFAULT_TRANSPORT_MODE);
+  }
+  const canonicalSettings = getRoomActiveSettings(room) || { engine: 'livekit', transportMode: DEFAULT_TRANSPORT_MODE };
+
   const identity = `${isHost ? 'h' : 'u'}-${crypto.randomBytes(5).toString('hex')}`;
   const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
     identity,
@@ -848,6 +879,8 @@ app.post('/api/token', async (req, res) => {
     locked: lockedRooms.has(room),
     maxParticipants: MAX_PARTICIPANTS,
     hostToken,
+    roomSettings: canonicalSettings,
+    roomHasActivePeers: currentCount > 0,
     transport: {
       defaultMode: DEFAULT_TRANSPORT_MODE,
       forceMode: FORCE_TRANSPORT_MODE,
@@ -885,6 +918,7 @@ app.post('/api/turn/session', async (req, res) => {
   const { role, isHost, displayName, room, pendingInviteToken } = auth;
 
   // Prevent engine mismatch conflicts: if room is already active on LiveKit, auto-direct client there
+  const existingSettings = getRoomActiveSettings(room);
   if (LIVEKIT_ENABLED && roomService && body.forceEngine !== true && turnSignal.countParticipants(room) === 0) {
     try {
       const lkParts = await roomService.listParticipants(room);
@@ -893,6 +927,7 @@ app.post('/api/turn/session', async (req, res) => {
           error: 'This room is active on LiveKit SFU. Switching automatically…',
           engineConflict: true,
           activeEngine: 'livekit',
+          activeTransportMode: existingSettings?.transportMode || DEFAULT_TRANSPORT_MODE,
         });
       }
     } catch {}
@@ -911,7 +946,14 @@ app.post('/api/turn/session', async (req, res) => {
     return res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
   }
 
-  markRoomEngine(room, 'turn');
+  const reqTransportMode = sanitizeTransportMode(body.transportMode, '');
+  if (currentCount === 0 || !existingSettings) {
+    markRoomSettings(room, 'turn', reqTransportMode || existingSettings?.transportMode || DEFAULT_TRANSPORT_MODE);
+  } else if (existingSettings.engine !== 'turn') {
+    markRoomSettings(room, 'turn', existingSettings.transportMode || reqTransportMode || DEFAULT_TRANSPORT_MODE);
+  }
+  const canonicalSettings = getRoomActiveSettings(room) || { engine: 'turn', transportMode: DEFAULT_TRANSPORT_MODE };
+
   const identity = `${isHost ? 'h' : 'u'}-${crypto.randomBytes(5).toString('hex')}`;
   const ticket = signTurnTicket({ room, identity, name: displayName, role });
   const hostToken = isHost ? signHostToken(room, identity, 'turn') : null;
@@ -928,6 +970,8 @@ app.post('/api/turn/session', async (req, res) => {
     maxParticipants: meshCap,
     hostToken,
     iceServers: buildMeshIceServers(identity),
+    roomSettings: canonicalSettings,
+    roomHasActivePeers: currentCount > 0,
     transport: {
       defaultMode: DEFAULT_TRANSPORT_MODE,
       forceMode: FORCE_TRANSPORT_MODE,
@@ -938,11 +982,15 @@ app.post('/api/turn/session', async (req, res) => {
 
 // ==================== ZERO-KNOWLEDGE GROUP ROOMS & 1:1 CALL RINGING ====================
 app.get('/api/rooms', requireUser, (req, res) => {
-  const list = store.listRoomsForUser(req.user.id).map((r) => ({
-    ...r,
-    activeEngine: getRoomActiveEngine(r.id) || r.engine,
-    onlineCount: turnSignal.countParticipants(r.id),
-  }));
+  const list = store.listRoomsForUser(req.user.id).map((r) => {
+    const active = getRoomActiveSettings(r.id);
+    return {
+      ...r,
+      activeEngine: active?.engine || r.engine,
+      activeTransportMode: active?.transportMode || r.transportMode || DEFAULT_TRANSPORT_MODE,
+      onlineCount: turnSignal.countParticipants(r.id),
+    };
+  });
   res.json({ rooms: list });
 });
 
@@ -951,17 +999,19 @@ app.post('/api/rooms', requireUser, (req, res) => {
   if (rejectForbiddenKeys(body, res)) return;
   try {
     const engine = body.engine === 'turn' && TURN_ENABLED ? 'turn' : (LIVEKIT_ENABLED ? 'livekit' : 'turn');
+    const transportMode = sanitizeTransportMode(body.transportMode, DEFAULT_TRANSPORT_MODE);
     const members = Array.isArray(body.members) ? body.members.map(String) : [];
     const room = store.createRoom({
       id: body.id ? sanitizeRoom(body.id) : undefined,
       name: body.name,
       kind: body.kind === 'direct' ? 'direct' : 'group',
       engine,
+      transportMode,
       createdBy: req.user.id,
       members,
       keyEnvelopes: body.keyEnvelopes || {},
     });
-    markRoomEngine(room.id, engine);
+    markRoomSettings(room.id, engine, transportMode);
     for (const uid of room.members) {
       if (uid === req.user.id) continue;
       eventsHub.sendToUser(uid, {
@@ -969,11 +1019,15 @@ app.post('/api/rooms', requireUser, (req, res) => {
         roomId: room.id,
         name: room.name,
         engine: room.engine,
+        transportMode: room.transportMode,
         fromName: req.user.displayName,
         keyEnvelope: room.keyEnvelopes?.[uid] || null,
       });
     }
-    res.status(201).json({ ok: true, room: { id: room.id, name: room.name, engine: room.engine, members: room.members } });
+    res.status(201).json({
+      ok: true,
+      room: { id: room.id, name: room.name, engine: room.engine, transportMode: room.transportMode, members: room.members },
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -991,11 +1045,13 @@ app.post('/api/rooms/:id/members', requireUser, (req, res) => {
   if (!targetUserId) return res.status(400).json({ error: 'userId is required.' });
   try {
     const updated = store.addRoomMember(room.id, targetUserId, body.keyEnvelope || null);
+    const active = getRoomActiveSettings(updated.id);
     eventsHub.sendToUser(targetUserId, {
       t: 'room:invite',
       roomId: updated.id,
       name: updated.name,
-      engine: getRoomActiveEngine(updated.id) || updated.engine,
+      engine: active?.engine || updated.engine,
+      transportMode: active?.transportMode || updated.transportMode || DEFAULT_TRANSPORT_MODE,
       fromName: req.user.displayName,
       keyEnvelope: updated.keyEnvelopes?.[targetUserId] || null,
     });
@@ -1012,6 +1068,7 @@ app.delete('/api/rooms/:id', requireUser, (req, res) => {
     return res.status(403).json({ error: 'Only room creator or admin can delete this room.' });
   }
   store.deleteRoom(room.id);
+  activeRoomSettings.delete(room.id);
   for (const uid of room.members) {
     eventsHub.sendToUser(uid, { t: 'room:deleted', roomId: room.id });
   }
@@ -1025,7 +1082,11 @@ app.post('/api/calls/ring', requireUser, (req, res) => {
   const calleeId = String(body.calleeId || '');
   const room = sanitizeRoom(body.room) || `call-${crypto.randomBytes(4).toString('hex')}`;
   const requestedEngine = body.engine === 'turn' && TURN_ENABLED ? 'turn' : (LIVEKIT_ENABLED ? 'livekit' : 'turn');
-  const engine = getRoomActiveEngine(room) || requestedEngine;
+  const requestedTransport = sanitizeTransportMode(body.transportMode, DEFAULT_TRANSPORT_MODE);
+  const isGroupInvite = Boolean(body.isGroupInvite);
+  const existing = getRoomActiveSettings(room);
+  const engine = isGroupInvite && existing?.engine ? existing.engine : requestedEngine;
+  const transportMode = isGroupInvite && existing?.transportMode ? existing.transportMode : requestedTransport;
   const callee = store.findUserById(calleeId);
   if (!callee) return res.status(404).json({ error: 'User not found.' });
   if (callee.id === req.user.id) return res.status(400).json({ error: 'Cannot call yourself.' });
@@ -1041,16 +1102,17 @@ app.post('/api/calls/ring', requireUser, (req, res) => {
     room,
     roomName: sanitizeDisplayName(body.roomName) || `${req.user.displayName}'s call`,
     engine,
+    transportMode,
     callerId: req.user.id,
     callerName: req.user.displayName,
     calleeId: callee.id,
     video: body.video !== false,
-    isGroupInvite: Boolean(body.isGroupInvite),
+    isGroupInvite,
     status: 'ringing',
     createdAt: Date.now(),
   };
   activeCalls.set(callId, call);
-  markRoomEngine(room, engine);
+  markRoomSettings(room, engine, transportMode);
 
   const delivered = eventsHub.sendToUser(callee.id, {
     t: 'call:ring',
@@ -1076,7 +1138,14 @@ app.post('/api/calls/answer', requireUser, (req, res) => {
   const call = activeCalls.get(callId);
   if (!call || call.calleeId !== req.user.id) return res.status(404).json({ error: 'Call not found or expired.' });
   call.status = 'accepted';
-  eventsHub.sendToUser(call.callerId, { t: 'call:accepted', callId, room: call.room, engine: call.engine, byName: req.user.displayName });
+  eventsHub.sendToUser(call.callerId, {
+    t: 'call:accepted',
+    callId,
+    room: call.room,
+    engine: call.engine,
+    transportMode: call.transportMode,
+    byName: req.user.displayName,
+  });
   activeCalls.delete(callId);
   res.json({ ok: true, call });
 });

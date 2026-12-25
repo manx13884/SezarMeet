@@ -380,7 +380,7 @@ export class StateStore {
   }
 
   // ==================== PERSISTENT GROUP / DIRECT ROOMS (ZERO-KNOWLEDGE KEY ENVELOPES) ====================
-  createRoom({ id, name, kind = 'group', engine = 'livekit', createdBy, members = [], keyEnvelopes = {} }) {
+  createRoom({ id, name, kind = 'group', engine = 'livekit', transportMode = 'auto', createdBy, members = [], keyEnvelopes = {} }) {
     this._syncFromDisk();
     const roomId = typeof id === 'string' && /^[a-z0-9_-]{2,48}$/.test(id)
       ? id
@@ -390,6 +390,7 @@ export class StateStore {
 
     const cleanName = String(name || roomId).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 48) || roomId;
     const validEngine = engine === 'turn' ? 'turn' : 'livekit';
+    const validTransport = ['auto', 'tcp', 'tls'].includes(transportMode) ? transportMode : 'auto';
     const validKind = kind === 'direct' ? 'direct' : 'group';
     const memberSet = new Set([createdBy, ...(Array.isArray(members) ? members : [])].filter((uid) =>
       this.state.users.some((u) => u.id === uid)
@@ -407,6 +408,7 @@ export class StateStore {
       name: cleanName,
       kind: validKind,
       engine: validEngine,
+      transportMode: validTransport,
       createdBy,
       members: Array.from(memberSet),
       keyEnvelopes: cleanEnvelopes,
@@ -431,6 +433,7 @@ export class StateStore {
         name: r.name,
         kind: r.kind,
         engine: r.engine,
+        transportMode: ['auto', 'tcp', 'tls'].includes(r.transportMode) ? r.transportMode : 'auto',
         createdBy: r.createdBy,
         members: r.members.map((mid) => {
           const u = this.state.users.find((x) => x.id === mid);

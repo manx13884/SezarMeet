@@ -320,12 +320,16 @@
       const SRC = LK().Track.Source;
       const dummyStream = new MediaStream([mediaTrack]);
       for (const peer of this.peers.values()) {
-        if (source === SRC.Microphone && peer.audioSender) {
-          await peer.audioSender.replaceTrack(mediaTrack).catch(() => {});
-          this._applySenderParams(peer.audioSender, source);
-        } else if (source === SRC.Camera && peer.videoSender) {
-          await peer.videoSender.replaceTrack(mediaTrack).catch(() => {});
-          this._applySenderParams(peer.videoSender, source);
+        if (source === SRC.Microphone) {
+          if (peer.audioSender) {
+            await peer.audioSender.replaceTrack(mediaTrack).catch(() => {});
+            this._applySenderParams(peer.audioSender, source);
+          }
+        } else if (source === SRC.Camera) {
+          if (peer.videoSender) {
+            await peer.videoSender.replaceTrack(mediaTrack).catch(() => {});
+            this._applySenderParams(peer.videoSender, source);
+          }
         } else {
           const sender = peer.pc.addTrack(mediaTrack, dummyStream);
           this._applySenderParams(sender, source);
@@ -341,10 +345,10 @@
       this.localParticipant._pubs.delete(source);
       const SRC = LK().Track.Source;
       for (const peer of this.peers.values()) {
-        if (source === SRC.Microphone && peer.audioSender) {
-          await peer.audioSender.replaceTrack(null).catch(() => {});
-        } else if (source === SRC.Camera && peer.videoSender) {
-          await peer.videoSender.replaceTrack(null).catch(() => {});
+        if (source === SRC.Microphone) {
+          if (peer.audioSender) await peer.audioSender.replaceTrack(null).catch(() => {});
+        } else if (source === SRC.Camera) {
+          if (peer.videoSender) await peer.videoSender.replaceTrack(null).catch(() => {});
         } else {
           for (const sender of peer.pc.getSenders()) {
             if (sender.track && sender.track.id === mediaTrack.id) {
@@ -452,21 +456,18 @@
         iceTransportPolicy: this.rtcConfig.iceTransportPolicy,
         bundlePolicy: 'max-bundle',
       });
-      // Perfect Negotiation: deterministic polite peer breaks offer collisions without infinite reneg loops
+      // Perfect Negotiation: deterministic polite peer breaks any glare cleanly.
+      // Only the impolite peer (!polite) creates the initial 3 m= sections (audio, video, data)
+      // so both peers always agree on mid 0/1/2 with zero offer collision or extra recvonly transceivers.
       const polite = this.localParticipant.identity < peerId;
-      // Fixed m= order (0=audio, 1=video, 2=application) prevents SDP mid collisions & rejected DataChannels
       const SRC = LK().Track.Source;
-      const audioTx = pc.addTransceiver('audio', { direction: 'sendrecv' });
-      const videoTx = pc.addTransceiver('video', { direction: 'sendrecv' });
-
-      // Pre-negotiated DataChannel (id: 0) created AFTER audio+video transceivers
       const peer = {
         pc,
         dc: null,
-        audioTx,
-        videoTx,
-        audioSender: audioTx.sender,
-        videoSender: videoTx.sender,
+        audioTx: null,
+        videoTx: null,
+        audioSender: null,
+        videoSender: null,
         participant,
         trackMeta: new Map(),
         pendingIce: [],
@@ -476,30 +477,49 @@
         isSettingRemoteAnswerPending: false,
         signalQueue: Promise.resolve(),
         iceRestartTimer: null,
+        wireDC: null,
+        attachLocalToBaseSenders: null,
       };
       this.peers.set(peerId, peer);
 
-      const wireDC = (dc) => {
+      peer.wireDC = (dc) => {
         if (peer.dc) return;
         peer.dc = dc;
         dc.addEventListener('open', () => this._broadcastTrackMeta(peerId));
         dc.addEventListener('message', (ev) => this._handleEncryptedData(peerId, ev.data));
       };
-      wireDC(pc.createDataChannel('e2ee-data', { ordered: true, negotiated: true, id: 0 }));
 
-      // Attach any already-published local tracks onto fixed transceivers (no extra renegotiation!)
-      for (const pub of this.localParticipant._pubs.values()) {
-        if (!pub.track?.mediaStreamTrack) continue;
-        if (pub.source === SRC.Microphone) {
-          peer.audioSender.replaceTrack(pub.track.mediaStreamTrack).catch(() => {});
-          this._applySenderParams(peer.audioSender, pub.source);
-        } else if (pub.source === SRC.Camera) {
-          peer.videoSender.replaceTrack(pub.track.mediaStreamTrack).catch(() => {});
-          this._applySenderParams(peer.videoSender, pub.source);
-        } else {
-          const sender = pc.addTrack(pub.track.mediaStreamTrack, new MediaStream([pub.track.mediaStreamTrack]));
-          this._applySenderParams(sender, pub.source);
+      peer.attachLocalToBaseSenders = () => {
+        for (const pub of this.localParticipant._pubs.values()) {
+          if (!pub.track?.mediaStreamTrack) continue;
+          if (pub.source === SRC.Microphone && peer.audioSender) {
+            if (peer.audioSender.track !== pub.track.mediaStreamTrack) {
+              peer.audioSender.replaceTrack(pub.track.mediaStreamTrack).catch(() => {});
+              this._applySenderParams(peer.audioSender, pub.source);
+            }
+          } else if (pub.source === SRC.Camera && peer.videoSender) {
+            if (peer.videoSender.track !== pub.track.mediaStreamTrack) {
+              peer.videoSender.replaceTrack(pub.track.mediaStreamTrack).catch(() => {});
+              this._applySenderParams(peer.videoSender, pub.source);
+            }
+          } else if (pub.source !== SRC.Microphone && pub.source !== SRC.Camera) {
+            const already = pc.getSenders().some((s) => s.track === pub.track.mediaStreamTrack);
+            if (!already) {
+              const sender = pc.addTrack(pub.track.mediaStreamTrack, new MediaStream([pub.track.mediaStreamTrack]));
+              this._applySenderParams(sender, pub.source);
+            }
+          }
         }
+      };
+
+      if (!polite) {
+        // Fixed m= order (0=audio, 1=video, 2=application) prevents SDP mid collisions & rejected DataChannels
+        peer.audioTx = pc.addTransceiver('audio', { direction: 'sendrecv' });
+        peer.videoTx = pc.addTransceiver('video', { direction: 'sendrecv' });
+        peer.audioSender = peer.audioTx.sender;
+        peer.videoSender = peer.videoTx.sender;
+        peer.wireDC(pc.createDataChannel('e2ee-data', { ordered: true, negotiated: true, id: 0 }));
+        peer.attachLocalToBaseSenders();
       }
 
       pc.addEventListener('icecandidate', (ev) => {
@@ -525,9 +545,21 @@
         const mt = ev.track;
         const meta = peer.trackMeta.get(mt.id);
         let source;
-        if (ev.transceiver === peer.audioTx) source = SRC.Microphone;
-        else if (ev.transceiver === peer.videoTx) source = SRC.Camera;
-        else source = meta?.source || (mt.kind === 'audio' ? SRC.ScreenShareAudio : SRC.ScreenShare);
+        if (ev.transceiver === peer.audioTx) {
+          source = SRC.Microphone;
+        } else if (ev.transceiver === peer.videoTx) {
+          source = SRC.Camera;
+        } else if (!peer.audioTx && mt.kind === 'audio' && !meta) {
+          peer.audioTx = ev.transceiver;
+          peer.audioSender = ev.transceiver.sender;
+          source = SRC.Microphone;
+        } else if (!peer.videoTx && mt.kind === 'video' && !meta) {
+          peer.videoTx = ev.transceiver;
+          peer.videoSender = ev.transceiver.sender;
+          source = SRC.Camera;
+        } else {
+          source = meta?.source || (mt.kind === 'audio' ? SRC.ScreenShareAudio : SRC.ScreenShare);
+        }
 
         const wrap = makeTrackWrapper(mt, source, mt.id);
         // Fixed transceivers start muted until peer meta announces the source is live
@@ -555,6 +587,8 @@
           peer.signalQueue = peer.signalQueue
             .then(async () => {
               if (this.peers.get(peerId) !== peer || pc.signalingState !== 'stable') return;
+              // Polite peer waits for impolite peer's initial offer before initiating any renegotiation
+              if (peer.polite && !pc.remoteDescription) return;
               try {
                 peer.makingOffer = true;
                 await pc.setLocalDescription();
@@ -606,6 +640,28 @@
           peer.isSettingRemoteAnswerPending = desc.type === 'answer';
           await pc.setRemoteDescription(desc);
           peer.isSettingRemoteAnswerPending = false;
+
+          if (desc.type === 'offer') {
+            // Adopt offered base audio/video transceivers as sendrecv & attach local tracks before answering
+            for (const tx of pc.getTransceivers()) {
+              const kind = tx.receiver?.track?.kind;
+              if (!peer.audioTx && kind === 'audio') {
+                peer.audioTx = tx;
+                peer.audioSender = tx.sender;
+                try { tx.direction = 'sendrecv'; } catch {}
+              } else if (!peer.videoTx && kind === 'video') {
+                peer.videoTx = tx;
+                peer.videoSender = tx.sender;
+                try { tx.direction = 'sendrecv'; } catch {}
+              } else if (tx === peer.audioTx || tx === peer.videoTx) {
+                try { if (tx.direction === 'recvonly') tx.direction = 'sendrecv'; } catch {}
+              }
+            }
+            if (!peer.dc) {
+              peer.wireDC(pc.createDataChannel('e2ee-data', { ordered: true, negotiated: true, id: 0 }));
+            }
+            peer.attachLocalToBaseSenders();
+          }
 
           while (peer.pendingIce.length) {
             const cand = peer.pendingIce.shift();
@@ -720,7 +776,7 @@
         old.stop();
         this.localStreams.mic = nt;
       } else if (kind === 'videoinput' && this.localStreams.cam) {
-        const s = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+        const s = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: deviceId }, width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 24, max: 24 } } });
         const nt = s.getVideoTracks()[0];
         if (!nt) return;
         const old = this.localStreams.cam;
@@ -730,6 +786,13 @@
         }
         old.stop();
         this.localStreams.cam = nt;
+      } else if (kind === 'audiooutput') {
+        const els = document.querySelectorAll('#audio-container audio');
+        for (const el of els) {
+          if (typeof el.setSinkId === 'function') {
+            try { await el.setSinkId(deviceId); } catch {}
+          }
+        }
       }
     }
 

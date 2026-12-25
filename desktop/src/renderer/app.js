@@ -1,4 +1,4 @@
-/* SezarMeet v2.3 — Native Desktop E2EE Webinar Client */
+/* SezarMeet v3.1 — Native Desktop E2EE Webinar Client */
 (function () {
   'use strict';
 
@@ -11,7 +11,7 @@
   const $ = (id) => document.getElementById(id);
 
   const state = {
-    appInfo: { version: '2.0.0', platform: 'linux', supportsLoopbackAudio: false },
+    appInfo: { version: '3.1.0', platform: 'linux', supportsLoopbackAudio: false },
     serverUrl: '',
     serverConnected: false,
     config: {
@@ -405,6 +405,7 @@
       getUser: () => state.user,
       getKeyPair: () => state.dmKeyPair,
       getDefaultEngine: () => state.callEngine,
+      getTransportMode: () => Transport.resolveEffectiveMode(state.transportOverride, state.config.transport),
       getEventsWsUrl: () => {
         if (state.config.eventsWsUrl) return state.config.eventsWsUrl;
         if (!state.serverUrl) return '';
@@ -417,17 +418,22 @@
         inRoom: Boolean(state.room),
         room: state.roomName,
         engine: state.activeEngine,
+        transportMode: state.effectiveTransportMode || 'auto',
         e2eeKey: state.e2eeKey,
       }),
-      onJoinRoom: async ({ room, engine, e2eeKey, video }) => {
+      onJoinRoom: async ({ room, engine, transportMode, e2eeKey, video }) => {
         if (state.room) return toast('Leave the current call first to switch rooms.', 'err');
         $('join-room').value = room;
         $('join-e2ee-key').value = e2eeKey;
-        state.callEngine = engine === 'turn' && state.config.engines?.turn?.enabled ? 'turn' : 'livekit';
-        state.previewCamOn = Boolean(video);
+        const targetEngine = engine === 'turn' && state.config.engines?.turn?.enabled ? 'turn' : 'livekit';
         state.activeTab = 'account';
-        syncEngineUI();
-        await joinRoom({ overrideRoom: room, overrideEngine: state.callEngine, overrideKey: e2eeKey, overrideVideo: video });
+        await joinRoom({
+          overrideRoom: room,
+          overrideEngine: targetEngine,
+          overrideTransportMode: transportMode,
+          overrideKey: e2eeKey,
+          overrideVideo: video,
+        });
       },
       onToast: (m, t) => toast(m, t),
       onNotify: (title, body) => API.showNotification?.(title, body),
@@ -635,6 +641,7 @@
       state.sessionToken = res.data.sessionToken;
       state.deviceToken = res.data.deviceToken || '';
       state.user = res.data.user;
+      if (res.data.eventsWsUrl) state.config.eventsWsUrl = res.data.eventsWsUrl;
       await API.setPrefs({ sessionToken: state.sessionToken, deviceToken: state.deviceToken });
       $('setup-password').value = '';
       await initCompanionCrypto();
@@ -774,14 +781,15 @@
       e2eeKey = E2EE.generatePassphrase();
       $('join-e2ee-key').value = e2eeKey;
     }
-    if (opts.overrideVideo === false) state.previewCamOn = false;
+    const desiredCam = opts.overrideVideo !== undefined ? Boolean(opts.overrideVideo) : state.previewCamOn;
     if (!isAccount && name.length < 2) return showLobbyError('Display name must be at least 2 characters.');
 
     const btn = $('join-submit-btn');
     btn.disabled = true; btn.textContent = 'Connecting…';
 
     try {
-      const body = { name, room };
+      const requestedTransport = opts.overrideTransportMode || Transport.resolveEffectiveMode(state.transportOverride, state.config.transport);
+      const body = { name, room, transportMode: requestedTransport };
       let authorization = '';
       if (isAccount) authorization = `Bearer ${state.sessionToken}`;
       else if (state.inviteToken) body.inviteToken = state.inviteToken;
@@ -790,17 +798,24 @@
       let chosenEngine = opts.overrideEngine || state.callEngine;
       let isTurn = chosenEngine === 'turn' && Boolean(state.config.engines?.turn?.enabled);
       let endpoint = isTurn ? '/api/turn/session' : '/api/token';
+      let conflictTransportMode = '';
+      let didConflictToast = false;
 
       // Zero-knowledge IPC bridge strictly forbids e2eeKey fields!
       let res = await apiReq(endpoint, { method: 'POST', authorization, body });
       if (res.status === 409 && res.data?.engineConflict && res.data?.activeEngine) {
         chosenEngine = res.data.activeEngine;
-        state.callEngine = chosenEngine;
-        syncEngineUI();
+        conflictTransportMode = res.data.activeTransportMode || '';
         isTurn = chosenEngine === 'turn';
         endpoint = isTurn ? '/api/turn/session' : '/api/token';
-        toast(`Room is active on ${isTurn ? 'TURN/TURNS' : 'LiveKit SFU'} — switching automatically.`, 'ok');
-        res = await apiReq(endpoint, { method: 'POST', authorization, body: { ...body, forceEngine: true } });
+        const modeTag = conflictTransportMode ? ` · ${(Transport.MODES[conflictTransportMode]?.label || conflictTransportMode.toUpperCase())}` : '';
+        toast(`Room is active on ${isTurn ? 'TURN/TURNS' : 'LiveKit SFU'}${modeTag} — switching automatically.`, 'ok');
+        didConflictToast = true;
+        res = await apiReq(endpoint, {
+          method: 'POST',
+          authorization,
+          body: { ...body, forceEngine: true, transportMode: conflictTransportMode || requestedTransport },
+        });
       }
       if (!res.ok) throw new Error(res.data?.error || 'Authentication failed.');
       const data = res.data;
@@ -814,9 +829,21 @@
       const selectedCam = $('lobby-cam-select').value || undefined;
       stopLobbyPreview();
 
-      const effMode = Transport.resolveEffectiveMode(state.transportOverride, data.transport);
+      const savedEffMode = Transport.resolveEffectiveMode(state.transportOverride, data.transport);
+      const syncedTransport = data.transport?.forceMode
+        ? data.transport.defaultMode
+        : (conflictTransportMode
+          || (data.roomHasActivePeers && data.roomSettings?.transportMode ? data.roomSettings.transportMode : '')
+          || opts.overrideTransportMode
+          || state.transportOverride);
+      const effMode = Transport.resolveEffectiveMode(syncedTransport, data.transport);
       state.effectiveTransportMode = effMode;
       state.activeEngine = isTurn ? 'turn' : 'livekit';
+      if (!didConflictToast && !data.transport?.forceMode && (effMode !== savedEffMode || (opts.overrideEngine && opts.overrideEngine !== state.callEngine))) {
+        const engLabel = isTurn ? 'TURN/TURNS' : 'LiveKit SFU';
+        const modeLabel = Transport.MODES[effMode]?.label || effMode.toUpperCase();
+        toast(`Synced with caller settings: ${engLabel} · ${modeLabel}`, 'ok');
+      }
 
       let activeRoom;
       let e2eeCtx = null;
@@ -865,7 +892,7 @@
       state.room = activeRoom; state.e2eeCtx = e2eeCtx; state.e2eeKey = e2eeKey;
       state.roomName = data.room; state.displayName = data.name; state.role = data.role;
       state.hostToken = data.hostToken; state.locked = Boolean(data.locked);
-      state.micOn = state.previewMicOn; state.camOn = state.previewCamOn;
+      state.micOn = state.previewMicOn; state.camOn = desiredCam;
       state.screenOn = false; state.audioShareOn = false; state.audioShareTrack = null;
       state.handRaised = false; state.raisedHands.clear(); state.pinnedIdentity = '';
       state.wbOpen = false; state.chessOpen = false; state.chatOpen = false; state.participantsOpen = false;
@@ -1753,9 +1780,13 @@
   }
 
   async function leaveRoom(disconnect) {
+    if ($('calling-overlay') && !$('calling-overlay').classList.contains('hidden')) {
+      try { state.hub?.cancelOutgoing(); } catch {}
+    }
     const r = state.room; state.room = null;
     if (r && disconnect) { try { await r.disconnect(); } catch {} }
     cleanupSession();
+    state.effectiveTransportMode = Transport.resolveEffectiveMode(state.transportOverride, state.config.transport);
     pushCallState();
     $('room-screen').classList.add('hidden');
     $('lobby-screen').classList.remove('hidden');
@@ -1764,6 +1795,14 @@
     $('participants-drawer').classList.add('hidden');
     $('desktop-audio-pill').classList.add('hidden');
     $('chess-active-dot')?.classList.add('hidden');
+    $('latency-text').textContent = '-- ms';
+    $('transport-text').textContent = '--';
+    $('stat-rtt').textContent = '-- ms';
+    $('stat-transport').textContent = '--';
+    $('stat-tx').textContent = '-- kbps';
+    $('stat-rx').textContent = '-- kbps';
+    $('stat-loss').textContent = '-- %';
+    $('stats-pill-btn')?.classList.remove('secure', 'warn', 'bad');
     $('e2ee-badge-btn').classList.add('secure');
     $('e2ee-badge-btn').classList.remove('bad');
     state.hostToken = null;
