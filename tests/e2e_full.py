@@ -1468,39 +1468,73 @@ def suite_whiteboard(r: SuiteRunner, cluster: TestCluster) -> None:
                 wait_vis(bob, "#whiteboard-panel", timeout=6000)
                 alice.wait_for_timeout(200)
 
-                # Pen + color + size
+                # Pen slot 1 popover -> select crimson #e11d48 & size L (7px)
+                alice.click("#whiteboard-panel .wb-btn[title='Pen']")
+                wait_vis(alice, "#whiteboard-panel .wb-popover:not(.hidden)")
                 alice.click("#whiteboard-panel .wb-color[title='Color #e11d48']")
-                alice.click("#whiteboard-panel .wb-size[title='Stroke 8px']")
+                alice.click("#whiteboard-panel .wb-size[title='Stroke 7px']")
+                alice.keyboard.press("Escape")
                 drag_on_canvas(alice, 120, 120, 280, 200)
 
-                # Line, Arrow, Rect, Ellipse, Laser
-                alice.click("#whiteboard-panel .wb-btn[title='Line']")
+                # Independent Pen Slot 2
+                alice.click("#whiteboard-panel .wb-pen-slot[data-pen-slot='1']")
+                drag_on_canvas(alice, 140, 160, 260, 140)
+
+                # Union-masked Highlighter
+                alice.click("#whiteboard-panel .wb-btn[title='Highlighter (H)']")
+                drag_on_canvas(alice, 100, 220, 320, 220)
+                drag_on_canvas(alice, 180, 190, 240, 250)
+
+                # Line, Arrow, Dashed Rect, Ellipse, Laser
+                alice.click("#whiteboard-panel .wb-btn[title='Line (L)']")
                 drag_on_canvas(alice, 80, 260, 300, 260)
-                alice.click("#whiteboard-panel .wb-btn[title='Arrow']")
+                alice.click("#whiteboard-panel .wb-btn[title='Arrow (A)']")
                 drag_on_canvas(alice, 320, 120, 420, 220)
-                alice.click("#whiteboard-panel .wb-btn[title='Rectangle']")
+                alice.click("#whiteboard-panel .wb-btn[title='Dashed shapes (D)']")
+                alice.click("#whiteboard-panel .wb-btn[title='Rectangle (R)']")
                 drag_on_canvas(alice, 100, 300, 220, 380)
-                alice.click("#whiteboard-panel .wb-btn[title='Ellipse']")
+                alice.click("#whiteboard-panel .wb-btn[title='Dashed shapes (D)']")
+                alice.click("#whiteboard-panel .wb-btn[title='Ellipse (C)']")
                 drag_on_canvas(alice, 280, 300, 380, 380)
                 alice.click("#whiteboard-panel .wb-btn[title='Laser pointer']")
                 drag_on_canvas(alice, 150, 150, 250, 180)
 
-                # Text tool
+                # Rich Text tool (supports Persian/RTL + Vazirmatn)
                 alice.click("#whiteboard-panel .wb-btn[title='Text']")
                 box = alice.locator("#whiteboard-panel canvas").bounding_box()
                 assert box
                 alice.mouse.click(box["x"] + 340, box["y"] + 280)
-                txt_inp = alice.locator("#whiteboard-panel input, #whiteboard-panel textarea").first
+                txt_inp = alice.locator("#whiteboard-panel .wb-text-input").first
                 if txt_inp.is_visible():
                     txt_inp.fill("SezarE2EE")
                     txt_inp.press("Enter")
 
-                # Wait past the 1600ms ephemeral laser TTL so Undo/Redo measures only persistent ink
-                alice.wait_for_timeout(1900)
+                # Sticky Note tool
+                alice.click("#whiteboard-panel .wb-btn[title='Sticky Note (N)']")
+                alice.mouse.click(box["x"] + 500, box["y"] + 200)
+                sticky_inp = alice.locator("#whiteboard-panel .wb-sticky-input").first
+                wait_vis(alice, "#whiteboard-panel .wb-sticky-input")
+                sticky_inp.fill("InkZero Note")
+                alice.click("#whiteboard-panel .wb-btn[title='Select / Move']")
+
+                # Wait past the 850ms InkZero laser TTL so Undo/Redo measures persistent ink
+                alice.wait_for_timeout(1200)
                 wait_until(lambda: canvas_ink_pixels(alice) > 150, 5.0, "alice ink")
                 wait_until(lambda: canvas_ink_pixels(bob) > 150, 8.0, "bob synced ink")
                 ink_before_undo = canvas_ink_pixels(alice)
-                save_shot(r.cfg, bob, "e2e_whiteboard.png")
+                save_shot(r.cfg, bob, "e2e_inkzero_light.png")
+
+                # Dark/Light smart-invert board theme (toggle via More menu, then back to Light)
+                alice.click("#whiteboard-panel .wb-btn[title='More options (Theme, Grid, Pen, .inkz, SVG)']")
+                alice.click("#whiteboard-panel .wb-menu-item:has-text('Board: Light')")
+                wait_until(lambda: alice.locator("#whiteboard-panel").get_attribute("data-theme") == "dark", 3.0, "alice dark theme")
+                wait_until(lambda: bob.locator("#whiteboard-panel").get_attribute("data-theme") == "dark", 5.0, "bob dark theme synced")
+                alice.wait_for_timeout(200)
+                save_shot(r.cfg, alice, "e2e_inkzero_dark.png")
+                alice.click("#whiteboard-panel .wb-menu-item:has-text('Board: Dark')")
+                wait_until(lambda: alice.locator("#whiteboard-panel").get_attribute("data-theme") == "light", 3.0, "alice light theme")
+                wait_until(lambda: bob.locator("#whiteboard-panel").get_attribute("data-theme") == "light", 5.0, "bob light theme synced")
+                alice.keyboard.press("Escape")
 
                 # Late joiner snapshot sync (Carol)
                 join_guest_url(carol, base, room, key, "Carol", password=cluster.guest_pw)
@@ -1508,7 +1542,21 @@ def suite_whiteboard(r: SuiteRunner, cluster: TestCluster) -> None:
                 wait_vis(carol, "#whiteboard-panel")
                 wait_until(lambda: canvas_ink_pixels(carol) > 100, 10.0, "carol snapshot ink")
 
-                # Undo / Redo via buttons
+                # Multi-page slides: Add page 2, draw, verify switch & delete
+                alice.click("#whiteboard-panel .wb-page-bar button[title='New page (Ctrl+N)']")
+                assert alice.locator("#whiteboard-panel .wb-page-bar span").inner_text() == "2 / 2"
+                alice.click("#whiteboard-panel .wb-btn[title='Pen']")
+                drag_on_canvas(alice, 120, 150, 260, 200)
+                wait_until(lambda: canvas_ink_pixels(alice) > 20, 3.0, "page 2 ink")
+                alice.click("#whiteboard-panel .wb-page-bar button[title='Delete current page']")
+                assert alice.locator("#whiteboard-panel .wb-page-bar span").inner_text() == "1 / 1"
+                wait_until(lambda: canvas_ink_pixels(alice) > 150, 3.0, "back on page 1")
+
+                # Undo / Redo via buttons (draw a dedicated stroke over blank canvas so pixel count clearly changes)
+                alice.click("#whiteboard-panel .wb-btn[title='Pen']")
+                drag_on_canvas(alice, 420, 420, 560, 460)
+                alice.wait_for_timeout(150)
+                ink_before_undo = canvas_ink_pixels(alice)
                 alice.click("#whiteboard-panel .wb-btn[title='Undo (Ctrl+Z)']")
                 wait_until(lambda: canvas_ink_pixels(alice) < ink_before_undo, 4.0, "undo reduced ink")
                 ink_after_undo = canvas_ink_pixels(alice)
@@ -1519,25 +1567,44 @@ def suite_whiteboard(r: SuiteRunner, cluster: TestCluster) -> None:
                     f"Redo mismatch: before={ink_before_undo}, undo={ink_after_undo}, redo={ink_after_redo}"
                 )
 
-                # Zoom controls
+                # Zoom controls (+ / Fit / Reset)
                 alice.click("#whiteboard-panel .wb-zoom-badge button:has-text('+')")
                 assert alice.locator("#whiteboard-panel .wb-zoom-badge span").inner_text() != "100%"
                 alice.click("#whiteboard-panel .wb-zoom-badge button[title='Reset zoom']")
                 assert alice.locator("#whiteboard-panel .wb-zoom-badge span").inner_text() == "100%"
+                alice.click("#whiteboard-panel .wb-zoom-badge button[title='Fit to content (F)']")
+                alice.click("#whiteboard-panel .wb-zoom-badge button[title='Reset zoom']")
 
                 # Pan tool
                 alice.click("#whiteboard-panel .wb-btn[title='Pan canvas']")
                 drag_on_canvas(alice, 200, 200, 240, 220)
 
-                # Object Eraser
+                # Eraser: Partial Split mode test
                 alice.click("#whiteboard-panel .wb-btn[title='Eraser (object)']")
-                drag_on_canvas(alice, 120, 120, 280, 200)
+                alice.click("#whiteboard-panel .wb-btn[title='Eraser (object)']")
+                wait_vis(alice, "#whiteboard-panel .wb-chip-btn:has-text('Partial Split')")
+                alice.click("#whiteboard-panel .wb-chip-btn:has-text('Partial Split')")
+                alice.keyboard.press("Escape")
+                drag_on_canvas(alice, 180, 120, 180, 280)
 
                 # Export PNG download
                 with alice.expect_download(timeout=5000) as dl_info:
                     alice.click("#whiteboard-panel .wb-btn[title='Export PNG locally']")
                 dl = dl_info.value
                 assert dl.suggested_filename.lower().endswith(".png"), dl.suggested_filename
+
+                # Export SVG & native binary .inkz v3 download
+                alice.click("#whiteboard-panel .wb-btn[title='More options (Theme, Grid, Pen, .inkz, SVG)']")
+                with alice.expect_download(timeout=5000) as dl_svg:
+                    alice.click("#whiteboard-panel .wb-menu-item:has-text('Export SVG')")
+                assert dl_svg.value.suggested_filename.lower().endswith(".svg")
+
+                alice.click("#whiteboard-panel .wb-btn[title='More options (Theme, Grid, Pen, .inkz, SVG)']")
+                with alice.expect_download(timeout=5000) as dl_inkz:
+                    alice.click("#whiteboard-panel .wb-menu-item:has-text('Save .inkz')")
+                inkz_path = dl_inkz.value.path()
+                raw_inkz = Path(inkz_path).read_bytes()
+                assert raw_inkz[:4] == b"INKZ" and int.from_bytes(raw_inkz[4:8], "little") == 3, f"Bad .inkz header: {raw_inkz[:8]!r}"
 
                 # Clear board (with confirm)
                 alice._dialog_reply = True  # type: ignore[attr-defined]
@@ -1549,7 +1616,7 @@ def suite_whiteboard(r: SuiteRunner, cluster: TestCluster) -> None:
                 leave_room_clean(bob)
                 leave_room_clean(carol)
 
-            r.check("wb_tools_sync_snapshot_undo_zoom_export_clear", test_whiteboard_full_lifecycle)
+            r.check("wb_inkzero_full_lifecycle", test_whiteboard_full_lifecycle)
         finally:
             browser.close()
 

@@ -16,6 +16,8 @@ const files = [
   ['js/whiteboard.js', 'js/whiteboard.js'],
   ['js/chess.js', 'js/chess.js'],
   ['js/hub.js', 'js/hub.js'],
+  ['fonts/Vazirmatn-Regular.ttf', 'fonts/Vazirmatn-Regular.ttf'],
+  ['fonts/Vazirmatn-Bold.ttf', 'fonts/Vazirmatn-Bold.ttf'],
 ];
 
 for (const [srcRel, dstRel] of files) {

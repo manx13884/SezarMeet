@@ -969,7 +969,7 @@
   function initWhiteboard() {
     if (state.whiteboard) state.whiteboard.destroy();
     state.whiteboard = new window.E2EEWhiteboard($('whiteboard-panel'), {
-      onSend: (msg, reliable) => sendData(msg, reliable),
+      onSend: (msg, reliable, dest) => sendData(msg, reliable, dest),
       getLocalId: () => state.room?.localParticipant?.identity || 'local',
       getLocalName: () => state.displayName,
       onToast: (m, t) => toast(m, t),
@@ -998,8 +998,11 @@
       toast(`${p.name || 'Participant'} joined.`, 'ok');
       renderAllParticipants();
       if (shouldSendSnapshot()) {
-        const items = state.whiteboard?.getSnapshot() || [];
-        if (items.length) sendData({ t: 'wb:snapshot', items }, true, [p.identity]);
+        if (state.whiteboard?.sendSnapshotTo) state.whiteboard.sendSnapshotTo(p.identity);
+        else {
+          const items = state.whiteboard?.getSnapshot() || [];
+          if (items.length) sendData({ t: 'wb:snapshot', items }, true, [p.identity]);
+        }
         if (state.chess?.hasActiveState()) sendData({ t: 'chess:snapshot', state: state.chess.getSnapshot() }, true, [p.identity]);
       }
       if (state.handRaised) sendData({ t: 'hand', raised: true }, true, [p.identity]);
@@ -1087,8 +1090,11 @@
         } else if (msg.t === 'react' && typeof msg.emoji === 'string') {
           showReaction(msg.emoji.slice(0, 4), senderName);
         } else if (msg.t === 'wb:req' && senderId && shouldSendSnapshot()) {
-          const items = state.whiteboard?.getSnapshot() || [];
-          if (items.length) sendData({ t: 'wb:snapshot', items }, true, [senderId]);
+          if (state.whiteboard?.sendSnapshotTo) state.whiteboard.sendSnapshotTo(senderId);
+          else {
+            const items = state.whiteboard?.getSnapshot() || [];
+            if (items.length) sendData({ t: 'wb:snapshot', items }, true, [senderId]);
+          }
         } else if (msg.t && msg.t.startsWith('wb:')) {
           state.whiteboard?.handleMessage(msg, senderId);
         } else if (msg.t === 'chess:req' && senderId && shouldSendSnapshot() && state.chess?.hasActiveState()) {

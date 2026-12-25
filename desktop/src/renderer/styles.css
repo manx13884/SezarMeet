@@ -1,3 +1,18 @@
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/shared/fonts/Vazirmatn-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/shared/fonts/Vazirmatn-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --bg-base: #0c0f14;
   --bg-panel: #131720;
@@ -203,21 +218,63 @@ code { font-family: var(--mono); font-size: 10.5px; background: rgba(255,255,255
 .screenshare-wrap video { width: 100%; height: 100%; object-fit: contain; }
 .screenshare-label { position: absolute; top: 7px; left: 7px; padding: 2px 7px; border-radius: 999px; background: rgba(12,15,20,0.84); font-size: 10.5px; }
 
-/* Whiteboard */
-.whiteboard-wrap { flex: 1; min-height: 0; background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius-md); position: relative; overflow: hidden; display: flex; flex-direction: column; }
-.wb-toolbar { position: absolute; top: 7px; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; align-items: center; gap: 2px; padding: 3px 5px; background: rgba(19,23,32,0.94); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow); max-width: calc(100% - 14px); overflow-x: auto; }
-.wb-btn { width: 26px; height: 26px; border-radius: 5px; color: var(--text-muted); display: inline-grid; place-items: center; flex-shrink: 0; }
+/* Whiteboard (InkZero Port) */
+.whiteboard-wrap, .inkz-wb { flex: 1; min-height: 0; background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius-md); position: relative; overflow: hidden; display: flex; flex-direction: column; transition: background 0.16s ease; }
+.inkz-wb[data-theme="dark"] { background: #0f131a; }
+.wb-toolbar { position: absolute; top: 7px; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; align-items: center; gap: 2px; padding: 3px 5px; background: rgba(19,23,32,0.95); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow); max-width: calc(100% - 14px); overflow-x: auto; scrollbar-width: none; }
+.wb-toolbar::-webkit-scrollbar { display: none; }
+.wb-btn { width: 26px; height: 26px; border-radius: 5px; color: var(--text-muted); display: inline-grid; place-items: center; flex-shrink: 0; position: relative; transition: background 0.12s, color 0.12s; }
 .wb-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
 .wb-btn.active { background: var(--accent); color: #05201d; }
+.wb-pen-slot { width: 28px; padding: 0; gap: 1px; display: inline-flex; align-items: center; justify-content: center; }
+.wb-pen-dot { width: 10px; height: 10px; border-radius: 999px; border: 1.5px solid rgba(255,255,255,0.72); box-shadow: 0 0 0 1px rgba(0,0,0,0.28); flex-shrink: 0; }
+.wb-pen-slot.active .wb-pen-dot { border-color: #05201d; }
+.wb-pen-num { font-size: 9.5px; font-weight: 700; line-height: 1; font-family: var(--mono); }
 .wb-sep { width: 1px; height: 16px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
-.wb-color { width: 17px; height: 17px; border-radius: 999px; border: 2px solid transparent; flex-shrink: 0; }
-.wb-color.active { border-color: #fff; transform: scale(1.1); }
-.wb-size { padding: 0 5px; height: 22px; border-radius: 4px; font-size: 10px; font-weight: 600; color: var(--text-muted); flex-shrink: 0; }
-.wb-size.active { background: var(--bg-hover); color: var(--text); }
+.wb-color { width: 19px; height: 19px; border-radius: 999px; border: 2px solid rgba(255,255,255,0.16); flex-shrink: 0; cursor: pointer; transition: transform 0.1s, border-color 0.1s; }
+.wb-color:hover { transform: scale(1.1); }
+.wb-color.active { border-color: #fff; transform: scale(1.14); box-shadow: 0 0 0 1.5px var(--accent); }
+.wb-size { padding: 0 6px; height: 22px; min-width: 26px; border-radius: 4px; font-size: 10px; font-weight: 600; color: var(--text-muted); flex-shrink: 0; background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
+.wb-size:hover { background: var(--bg-hover); color: var(--text); }
+.wb-size.active { background: var(--accent); color: #05201d; border-color: var(--accent); }
 .wb-canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
-.wb-zoom-badge { position: absolute; bottom: 7px; left: 7px; background: rgba(19,23,32,0.88); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 2px 6px; font-size: 10px; font-family: var(--mono); color: var(--text); display: flex; align-items: center; gap: 4px; }
-.wb-status-chip { position: absolute; bottom: 7px; right: 7px; background: rgba(19,23,32,0.88); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 2px 6px; font-size: 10px; color: #5eead4; display: inline-flex; align-items: center; gap: 4px; }
-.wb-text-input { position: absolute; z-index: 20; background: rgba(255,255,255,0.96); border: 1.5px solid #0d9488; border-radius: 4px; padding: 2px 6px; color: #0f172a; min-width: 110px; outline: none; font-family: var(--font); box-shadow: 0 4px 12px rgba(0,0,0,0.16); }
+
+/* InkZero Floating Popovers */
+.wb-popover { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); z-index: 25; min-width: 210px; padding: 8px 10px; background: rgba(19,23,32,0.97); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 7px; color: var(--text); font-size: 11px; }
+.wb-pop-more { left: auto; right: 10px; transform: none; min-width: 196px; padding: 5px; gap: 2px; }
+.wb-pop-title { font-size: 10.5px; font-weight: 600; color: var(--text-muted); letter-spacing: 0.02em; }
+.wb-swatch-row { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; max-width: 230px; }
+.wb-pop-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.wb-pop-sep { height: 1px; background: var(--border); margin: 3px 0; }
+.wb-color-picker { width: 34px; height: 22px; border: 1px solid var(--border); border-radius: 4px; background: transparent; padding: 0; cursor: pointer; }
+.wb-stroke-preview { height: 22px; border-radius: 4px; background: rgba(255,255,255,0.06); border: 1px solid var(--border-subtle); display: flex; align-items: center; padding: 0 8px; }
+.inkz-wb[data-theme="light"] .wb-stroke-preview { background: #f8fafc; }
+.wb-chip-btn { flex: 1; height: 24px; padding: 0 8px; border-radius: 4px; font-size: 10.5px; font-weight: 600; color: var(--text-muted); background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
+.wb-chip-btn:hover { background: var(--bg-hover); color: var(--text); }
+.wb-chip-btn.active { background: var(--accent); color: #05201d; border-color: var(--accent); }
+.wb-menu-item { width: 100%; text-align: left; padding: 5px 8px; border-radius: 4px; font-size: 11px; color: var(--text); display: flex; align-items: center; justify-content: space-between; }
+.wb-menu-item:hover { background: var(--bg-hover); color: #5eead4; }
+
+/* Bottom Floating Bars */
+.wb-zoom-badge { position: absolute; bottom: 7px; left: 7px; z-index: 10; background: rgba(19,23,32,0.9); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 2px 5px; font-size: 10px; font-family: var(--mono); color: var(--text); display: flex; align-items: center; gap: 3px; }
+.wb-zoom-badge button { min-width: 19px; height: 19px; padding: 0 4px; border-radius: 3px; color: var(--text-muted); font-size: 10.5px; font-family: var(--font); display: inline-grid; place-items: center; }
+.wb-zoom-badge button:hover { background: var(--bg-hover); color: var(--text); }
+.wb-page-bar { position: absolute; bottom: 7px; left: 50%; transform: translateX(-50%); z-index: 10; background: rgba(19,23,32,0.9); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 2px 5px; font-size: 10.5px; font-family: var(--mono); color: var(--text); display: flex; align-items: center; gap: 3px; }
+.wb-page-bar span { padding: 0 4px; min-width: 34px; text-align: center; }
+.wb-page-bar button { width: 20px; height: 19px; border-radius: 3px; color: var(--text-muted); font-size: 12px; line-height: 1; display: inline-grid; place-items: center; }
+.wb-page-bar button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.wb-page-bar button:disabled { opacity: 0.35; cursor: default; }
+.wb-status-chip { position: absolute; bottom: 7px; right: 7px; z-index: 10; background: rgba(19,23,32,0.9); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 3px 7px; font-size: 10px; color: #5eead4; display: inline-flex; align-items: center; gap: 4px; pointer-events: none; }
+.wb-focus-exit { position: absolute; top: 8px; right: 8px; z-index: 30; padding: 4px 10px; border-radius: 999px; background: rgba(19,23,32,0.9); border: 1px solid var(--accent); color: #5eead4; font-size: 10.5px; font-weight: 600; box-shadow: var(--shadow); }
+
+/* Rich Text & Sticky Inline Editors */
+.wb-text-input { position: absolute; z-index: 20; background: rgba(255,255,255,0.97); border: 1.5px solid #0d9488; border-radius: 5px; padding: 3px 7px; color: #0f172a; min-width: 140px; outline: none; font-family: "Vazirmatn", var(--font); box-shadow: 0 4px 14px rgba(0,0,0,0.2); }
+.wb-sticky-input { resize: none; border-color: rgba(15,23,42,0.35); padding: 8px 10px; line-height: 1.38; border-radius: 0 0 8px 8px; }
+.wb-text-toolbar { position: absolute; z-index: 30; display: flex; align-items: center; gap: 3px; padding: 3px 5px; background: rgba(19,23,32,0.96); border: 1px solid var(--border); border-radius: 6px; box-shadow: var(--shadow); }
+.wb-mini-select { height: 21px; font-size: 10px; background: var(--bg-base); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; outline: none; }
+.wb-mini-btn { min-width: 22px; height: 21px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 700; color: var(--text-muted); background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
+.wb-mini-btn:hover { background: var(--bg-hover); color: var(--text); }
+.wb-mini-btn.active { background: var(--accent); color: #05201d; border-color: var(--accent); }
 
 /* Drawers */
 .side-drawer { width: 272px; flex-shrink: 0; background: var(--bg-panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
