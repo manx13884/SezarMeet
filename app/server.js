@@ -246,7 +246,10 @@ function requireUser(req, res, next) {
 
 function requireAdmin(req, res, next) {
   const user = verifyUserSession(extractBearer(req));
-  if (!user || user.role !== 'admin') {
+  if (!user) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  }
+  if (user.role !== 'admin') {
     return res.status(403).json({ error: 'Administrator privileges required.' });
   }
   req.user = user;
@@ -255,18 +258,24 @@ function requireAdmin(req, res, next) {
 
 function requireHost(req, res, next) {
   const bearer = extractBearer(req);
+  if (!bearer) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
   const hostSess = verifyHostToken(bearer);
   if (hostSess) {
     req.hostSession = hostSess;
     return next();
   }
   const user = verifyUserSession(bearer);
-  if (user && (user.role === 'admin' || user.role === 'host')) {
-    const room = sanitizeRoom(req.body?.room) || DEFAULT_ROOM;
-    req.hostSession = { r: room, i: user.id, e: req.body?.engine || DEFAULT_CALL_ENGINE };
-    return next();
+  if (user) {
+    if (user.role === 'admin' || user.role === 'host') {
+      const room = sanitizeRoom(req.body?.room) || DEFAULT_ROOM;
+      req.hostSession = { r: room, i: user.id, e: req.body?.engine || DEFAULT_CALL_ENGINE };
+      return next();
+    }
+    return res.status(403).json({ error: 'Host privileges required.' });
   }
-  return res.status(403).json({ error: 'Invalid or expired host session.' });
+  return res.status(401).json({ error: 'Invalid or expired host session.' });
 }
 
 function buildCoturnCreds(secret, identity) {
@@ -981,16 +990,29 @@ app.post('/api/turn/session', async (req, res) => {
 });
 
 // ==================== ZERO-KNOWLEDGE GROUP ROOMS & 1:1 CALL RINGING ====================
-app.get('/api/rooms', requireUser, (req, res) => {
-  const list = store.listRoomsForUser(req.user.id).map((r) => {
-    const active = getRoomActiveSettings(r.id);
-    return {
-      ...r,
-      activeEngine: active?.engine || r.engine,
-      activeTransportMode: active?.transportMode || r.transportMode || DEFAULT_TRANSPORT_MODE,
-      onlineCount: turnSignal.countParticipants(r.id),
-    };
-  });
+app.get('/api/rooms', requireUser, async (req, res) => {
+  const rooms = store.listRoomsForUser(req.user.id);
+  const list = await Promise.all(
+    rooms.map(async (r) => {
+      const active = getRoomActiveSettings(r.id);
+      const turnCount = turnSignal.countParticipants(r.id);
+      let lkCount = 0;
+      if (turnCount === 0 && LIVEKIT_ENABLED && roomService) {
+        try {
+          const lkParts = await roomService.listParticipants(r.id);
+          lkCount = Array.isArray(lkParts) ? lkParts.length : 0;
+        } catch {}
+      }
+      const onlineCount = turnCount + lkCount;
+      const liveEngine = turnCount > 0 ? 'turn' : (lkCount > 0 ? 'livekit' : (active?.engine || r.engine));
+      return {
+        ...r,
+        activeEngine: liveEngine,
+        activeTransportMode: active?.transportMode || r.transportMode || DEFAULT_TRANSPORT_MODE,
+        onlineCount,
+      };
+    })
+  );
   res.json({ rooms: list });
 });
 

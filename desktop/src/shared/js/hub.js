@@ -513,10 +513,25 @@
       } else {
         return this.opts.onToast('No encrypted key envelope found for this group.', 'err');
       }
+      // Refresh live room occupancy: if someone is already inside, auto-sync to them;
+      // if the room is empty, let this initiator start it with their current settings.
+      let target = room;
+      try {
+        await this.refreshRooms();
+        const fresh = this.rooms.find((r) => r.id === room.id);
+        if (fresh) target = fresh;
+      } catch {}
+      const hasPeers = Number(target.onlineCount || 0) > 0;
+      const engine = hasPeers
+        ? (target.activeEngine || target.engine)
+        : this.opts.getDefaultEngine();
+      const transportMode = hasPeers
+        ? (target.activeTransportMode || target.transportMode || 'auto')
+        : (this.opts.getTransportMode?.() || 'auto');
       await this.opts.onJoinRoom({
-        room: room.id,
-        engine: room.activeEngine || room.engine,
-        transportMode: room.activeTransportMode || room.transportMode || 'auto',
+        room: target.id,
+        engine,
+        transportMode,
         e2eeKey: roomKey,
         video: true,
       });

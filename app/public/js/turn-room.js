@@ -420,7 +420,8 @@
           } else if (msg.t === 'host-mute') {
             if (msg.muted) this.localParticipant.setMicrophoneEnabled(false).catch(() => {});
           } else if (msg.t === 'kicked') {
-            this.disconnect();
+            await this.disconnect();
+            this._emit(LK().RoomEvent.Disconnected);
           }
         });
 
