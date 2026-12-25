@@ -13,7 +13,7 @@
 
 <p>
   <a href="https://github.com/manx13884/SezarMeet/releases/latest">
-    <img src="https://img.shields.io/badge/دانلود-نسخه_v3.1.1-14b8a6?style=for-the-badge&logo=github" alt="Download v3.1.1" />
+    <img src="https://img.shields.io/badge/دانلود-نسخه_v3.2.0-14b8a6?style=for-the-badge&logo=github" alt="Download v3.2.0" />
   </a>
   <img src="https://img.shields.io/badge/E2EE-AES--256--GCM-0d9488?style=for-the-badge" alt="AES-256-GCM" />
   <img src="https://img.shields.io/badge/ظرفیت-حداکثر_۴_نفر-334155?style=for-the-badge" alt="Max 4 Users" />
@@ -357,10 +357,10 @@ docker exec -it webinar-lk-web node scripts/admin.js revoke-invite <INVITE_ID>
 
 | سیستم‌عامل | فایل | توضیح |
 | :--- | :--- | :--- |
-| 🪟 **ویندوز (نصاب)** | `SezarMeet-3.1.1-x64-Setup.exe` | نصاب کامل با شورتکات دسکتاپ و منوی استارت |
-| 🪟 **ویندوز (پرتابل)** | `SezarMeet-3.1.1-x64-Portable.exe` | تک‌فایل بدون نیاز به نصب |
-| 🐧 **لینوکس (‏AppImage)‏** | `SezarMeet-3.1.1-x86_64.AppImage` | اجرای مستقیم با `chmod +x` |
-| 🐧 **لینوکس (‏Debian/Ubuntu)‏** | `SezarMeet-3.1.1-amd64.deb` | نصب با `sudo apt install ./SezarMeet-3.1.1-amd64.deb` |
+| 🪟 **ویندوز (نصاب)** | `SezarMeet-3.2.0-x64-Setup.exe` | نصاب کامل با شورتکات دسکتاپ و منوی استارت |
+| 🪟 **ویندوز (پرتابل)** | `SezarMeet-3.2.0-x64-Portable.exe` | تک‌فایل بدون نیاز به نصب |
+| 🐧 **لینوکس (‏AppImage)‏** | `SezarMeet-3.2.0-x86_64.AppImage` | اجرای مستقیم با `chmod +x` |
+| 🐧 **لینوکس (‏Debian/Ubuntu)‏** | `SezarMeet-3.2.0-amd64.deb` | نصب با `sudo apt install ./SezarMeet-3.2.0-amd64.deb` |
 | 🔍 **چک‌سام** | `SHA256SUMS.txt` | بررسی سلامت فایل‌ها |
 
 **میانبرهای سریع دسکتاپ:** `Ctrl+Shift+M` (میوت میکروفون) ‏· `Ctrl+Shift+V` (قطع/وصل دوربین) · نگه‌داشتن `Space` (‏Push-to-Talk هنگام میوت).
