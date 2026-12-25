@@ -159,7 +159,7 @@
     const hint = $('engine-status-hint');
     if (hint) {
       hint.textContent = state.callEngine === 'turn'
-        ? (state.config.engines?.turn?.tlsEnabled ? `Mesh · TLS/DTLS :${state.config.engines.turn.tlsPort}` : `Mesh · :${state.config.engines?.turn?.port || 18900}`)
+        ? (state.config.engines?.turn?.tlsEnabled ? `Mesh · TLS :${state.config.engines.turn.tlsPort}` : `Mesh · :${state.config.engines?.turn?.port || 18900}`)
         : 'SFU · E2EE';
     }
   }
@@ -171,7 +171,7 @@
     $('setting-transport').value = state.transportOverride || '';
     const note = [];
     if (state.config.transport.forceMode) {
-      note.push(`Server default: ${state.config.transport.defaultMode.toUpperCase()} (enforced unless overridden).`);
+      note.push(`Server policy enforces ${state.config.transport.defaultMode.toUpperCase()}.`);
     }
     if (!state.config.transport.turnTlsConfigured) {
       note.push('TURN/TLS is not configured on this server; TCP/TLS falls back to ICE/TCP.');
@@ -237,13 +237,18 @@
         if (me.ok) {
           const data = await me.json();
           state.user = data.user;
+          if (data.eventsWsUrl) state.config.eventsWsUrl = data.eventsWsUrl;
           await initCompanionCrypto();
+          initHub();
+          state.hub?.connectEvents();
+          state.hub?.refresh();
         } else {
           state.sessionToken = '';
           localStorage.removeItem(LS_SESSION);
         }
       } catch {}
     }
+    initHub();
 
     if (state.config.authMode === 'registered') state.activeTab = 'account';
     else if (state.config.authMode === 'guest') state.activeTab = 'guest';
@@ -271,30 +276,88 @@
     } catch {}
   }
 
+  function initHub() {
+    if (state.hub || !window.SezarHub) return;
+    state.hub = new window.SezarHub({
+      api: async (path, init = {}) => {
+        const headers = { Accept: 'application/json' };
+        if (init.authorization) headers.Authorization = init.authorization;
+        let body;
+        if (init.body !== undefined) {
+          headers['Content-Type'] = 'application/json';
+          body = JSON.stringify(init.body);
+        }
+        try {
+          const res = await fetch(path, { method: init.method || 'GET', headers, body });
+          const data = await res.json().catch(() => ({}));
+          return { ok: res.ok, status: res.status, data };
+        } catch (err) {
+          return { ok: false, status: 0, data: { error: err?.message || 'Network error' } };
+        }
+      },
+      getSessionToken: () => state.sessionToken,
+      getUser: () => state.user,
+      getKeyPair: () => state.dmKeyPair,
+      getDefaultEngine: () => state.callEngine,
+      getEventsWsUrl: () => state.config.eventsWsUrl || `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/events`,
+      getActiveRoom: () => ({
+        inRoom: Boolean(state.room),
+        room: state.roomName,
+        engine: state.activeEngine,
+        e2eeKey: state.e2eeKey,
+      }),
+      onJoinRoom: async ({ room, engine, e2eeKey, video }) => {
+        if (state.room) return toast('Leave the current call first to switch rooms.', 'err');
+        $('join-room').value = room;
+        $('join-e2ee-key').value = e2eeKey;
+        state.callEngine = engine === 'turn' && state.config.engines?.turn?.enabled ? 'turn' : 'livekit';
+        state.previewCamOn = Boolean(video);
+        state.activeTab = 'account';
+        syncEngineUI();
+        await joinRoom({ overrideRoom: room, overrideEngine: state.callEngine, overrideKey: e2eeKey, overrideVideo: video });
+      },
+      onToast: (m, t) => toast(m, t),
+      onNotify: () => {},
+      onDmEvent: () => { if (state.dmActivePeer) loadDmMessages(); },
+      openModal: (id) => openModal(id),
+      closeModal: (id) => closeModal(id),
+    });
+  }
+
   function updateAuthUI() {
     const mode = state.config.authMode;
-    $('auth-tabs').classList.toggle('hidden', mode !== 'both');
+    const needsSetup = Boolean(state.config.needsAdminSetup && mode !== 'guest' && !state.user);
+    const showTabs = mode === 'both' && (!needsSetup || state.config.hasLegacyPasswords);
+    $('auth-tabs').classList.toggle('hidden', !showTabs);
     $('tab-account').classList.toggle('active', state.activeTab === 'account');
     $('tab-guest').classList.toggle('active', state.activeTab === 'guest');
 
+    $('setup-admin-form')?.classList.add('hidden');
     $('pair-form').classList.add('hidden');
     $('login-form').classList.add('hidden');
     $('join-form').classList.add('hidden');
     $('signed-in-bar').classList.add('hidden');
+    $('signed-in-hub')?.classList.add('hidden');
+    $('open-admin-btn')?.classList.add('hidden');
     $('guest-access-fields').classList.add('hidden');
     $('lobby-dm-btn').classList.toggle('hidden', !state.user);
     $('change-pw-form').classList.toggle('hidden', !state.user);
+
+    if (needsSetup && (state.activeTab === 'account' || !state.config.hasLegacyPasswords)) {
+      $('setup-admin-form')?.classList.remove('hidden');
+      return;
+    }
 
     if (state.activeTab === 'account' && mode !== 'guest') {
       if (state.user) {
         $('join-form').classList.remove('hidden');
         $('signed-in-bar').classList.remove('hidden');
+        $('signed-in-hub')?.classList.remove('hidden');
+        $('open-admin-btn')?.classList.toggle('hidden', state.user.role !== 'admin');
         $('signed-in-name').textContent = `${state.user.displayName} (@${state.user.username})`;
         $('signed-in-role').textContent = state.user.role;
         $('join-name-field').classList.add('hidden');
         $('join-name').required = false;
-      } else if (state.config.requiresPairing && !state.deviceToken) {
-        $('pair-form').classList.remove('hidden');
       } else {
         $('login-form').classList.remove('hidden');
       }
@@ -428,6 +491,34 @@
       updateAuthUI();
     });
 
+    $('setup-admin-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showLobbyError('');
+      const pairingCode = $('setup-pairing-code').value.trim();
+      const username = $('setup-username').value.trim();
+      const displayName = $('setup-display-name').value.trim();
+      const password = $('setup-password').value;
+      const res = await fetch('/api/auth/setup-admin', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pairingCode, username, displayName, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return showLobbyError(data.error || 'Admin setup failed.');
+      state.config.needsAdminSetup = false;
+      state.sessionToken = data.sessionToken;
+      state.deviceToken = data.deviceToken || '';
+      state.user = data.user;
+      localStorage.setItem(LS_SESSION, state.sessionToken);
+      if (state.deviceToken) localStorage.setItem(LS_DEVICE, state.deviceToken);
+      $('setup-password').value = '';
+      await initCompanionCrypto();
+      initHub();
+      state.hub?.connectEvents();
+      state.hub?.refresh();
+      toast(`Admin account @${data.user.username} created! Click "Users" to add teammates.`, 'ok');
+      updateAuthUI();
+    });
+
     $('pair-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       showLobbyError('');
@@ -451,22 +542,20 @@
       const password = $('login-password').value;
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Device-Token': state.deviceToken },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (data.needsPairing) {
-          state.deviceToken = ''; localStorage.removeItem(LS_DEVICE);
-          updateAuthUI();
-        }
-        return showLobbyError(data.error || 'Sign-in failed.');
-      }
+      if (!res.ok) return showLobbyError(data.error || 'Sign-in failed.');
       state.sessionToken = data.sessionToken;
       state.user = data.user;
+      if (data.eventsWsUrl) state.config.eventsWsUrl = data.eventsWsUrl;
       localStorage.setItem(LS_SESSION, state.sessionToken);
       $('login-password').value = '';
       await initCompanionCrypto();
+      initHub();
+      state.hub?.connectEvents();
+      state.hub?.refresh();
       toast(`Signed in as ${data.user.displayName}.`, 'ok');
       updateAuthUI();
     });
@@ -477,6 +566,7 @@
       }
       state.sessionToken = ''; state.user = null;
       state.dmKeyPair = null; state.dmActivePeer = null; state.dmPeers = [];
+      state.hub?.disconnectEvents();
       stopDmPoll();
       localStorage.removeItem(LS_SESSION);
       updateAuthUI();
@@ -537,20 +627,21 @@
   }
 
   /* ==================== JOIN ROOM ==================== */
-  async function joinRoom() {
+  async function joinRoom(opts = {}) {
     showLobbyError('');
     const support = E2EE.checkSupport();
     if (!support.supported) return showLobbyError(support.reason);
 
     const isAccount = Boolean(state.user && state.activeTab === 'account');
     const name = isAccount ? state.user.displayName : $('join-name').value.trim();
-    const room = $('join-room').value.trim().toLowerCase();
+    const room = (opts.overrideRoom || $('join-room').value).trim().toLowerCase();
     const password = $('join-password').value;
-    let e2eeKey = $('join-e2ee-key').value.trim();
+    let e2eeKey = (opts.overrideKey || $('join-e2ee-key').value).trim();
     if (!e2eeKey || e2eeKey.length < E2EE.MIN_KEY_LENGTH) {
       e2eeKey = E2EE.generatePassphrase();
       $('join-e2ee-key').value = e2eeKey;
     }
+    if (opts.overrideVideo === false) state.previewCamOn = false;
 
     if (!isAccount && name.length < 2) return showLobbyError('Display name must be at least 2 characters.');
 
@@ -564,12 +655,25 @@
       else if (state.inviteToken) body.inviteToken = state.inviteToken;
       else body.password = password;
 
-      const isTurn = state.callEngine === 'turn' && Boolean(state.config.engines?.turn?.enabled);
-      const endpoint = isTurn ? '/api/turn/session' : '/api/token';
+      let chosenEngine = opts.overrideEngine || state.callEngine;
+      let isTurn = chosenEngine === 'turn' && Boolean(state.config.engines?.turn?.enabled);
+      let endpoint = isTurn ? '/api/turn/session' : '/api/token';
 
       // Zero-knowledge: NEVER include e2eeKey in body!
-      const res = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
-      const data = await res.json().catch(() => ({}));
+      let res = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
+      let data = await res.json().catch(() => ({}));
+
+      // Auto-resolve engine mismatch conflict seamlessly!
+      if (res.status === 409 && data.engineConflict && data.activeEngine) {
+        chosenEngine = data.activeEngine;
+        state.callEngine = chosenEngine;
+        syncEngineUI();
+        isTurn = chosenEngine === 'turn';
+        endpoint = isTurn ? '/api/turn/session' : '/api/token';
+        toast(`Room is active on ${isTurn ? 'TURN/TURNS' : 'LiveKit SFU'} — switching automatically.`, 'ok');
+        res = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, forceEngine: true }) });
+        data = await res.json().catch(() => ({}));
+      }
       if (!res.ok) throw new Error(data.error || 'Authentication failed.');
 
       if (!isAccount) localStorage.setItem(LS_NAME, name);
@@ -669,6 +773,7 @@
     const isHost = state.role === 'host' && state.hostToken;
     $('host-lock-btn').classList.toggle('hidden', !isHost);
     $('mute-all-btn').classList.toggle('hidden', !isHost);
+    $('add-people-btn')?.classList.toggle('hidden', !state.user);
     if (isHost) updateLockUI();
 
     state.sessionStartedAt = Date.now();
@@ -886,8 +991,11 @@
       return toast('Audio sharing is not supported in this browser.', 'err');
     }
     try {
-      // Request display media with audio; immediately discard video so ONLY desktop/tab audio is sent!
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      // Request display media with raw audio (no AEC/NS/AGC so system audio isn't gated and mic isn't ducked)
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
       stream.getVideoTracks().forEach((vt) => vt.stop());
       const audioTrack = stream.getAudioTracks()[0];
       if (!audioTrack) {
@@ -900,8 +1008,12 @@
         name: 'desktop-audio',
         source: LK.Track.Source.ScreenShareAudio,
         dtx: false,
-        red: true,
+        red: false,
       });
+      // Re-assert microphone state so publishing ScreenShareAudio never silences the mic
+      if (state.micOn) {
+        try { await state.room.localParticipant.setMicrophoneEnabled(true); } catch {}
+      }
       state.audioShareTrack = audioTrack;
       state.audioShareOn = true;
       syncDockUI();

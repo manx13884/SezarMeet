@@ -10,6 +10,7 @@ const {
   globalShortcut,
   nativeImage,
   clipboard,
+  Notification,
 } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -27,6 +28,7 @@ const ALLOWED_EXACT_API_PATHS = new Set([
   '/api/token',
   '/api/turn/session',
   '/api/auth/pair',
+  '/api/auth/setup-admin',
   '/api/auth/login',
   '/api/auth/me',
   '/api/auth/change-password',
@@ -41,13 +43,22 @@ const ALLOWED_EXACT_API_PATHS = new Set([
   '/api/messages/peers',
   '/api/messages/send',
   '/api/messages/inbox',
+  '/api/rooms',
+  '/api/calls/ring',
+  '/api/calls/answer',
+  '/api/calls/decline',
+  '/api/calls/cancel',
   '/api/admin/users',
   '/api/admin/pairing/rotate',
 ]);
 
 const ALLOWED_PATTERN_API_PATHS = [
   /^\/api\/invites\/[a-zA-Z0-9_-]{1,80}$/,
+  /^\/api\/rooms\/[a-zA-Z0-9_-]{1,80}$/,
+  /^\/api\/rooms\/[a-zA-Z0-9_-]{1,80}\/members$/,
   /^\/api\/admin\/users\/[a-zA-Z0-9_-]{1,80}$/,
+  /^\/api\/admin\/users\/[a-zA-Z0-9_-]{1,80}\/update$/,
+  /^\/api\/admin\/users\/[a-zA-Z0-9_-]{1,80}\/reset-password$/,
 ];
 
 const FORBIDDEN_E2EE_FIELDS = [
@@ -212,6 +223,8 @@ function parseDeepLink(rawUrl) {
 }
 
 // ==================== LOCAL PRIVILEGED PROTOCOL ====================
+const staticAssetCache = new Map();
+
 function registerAppProtocol() {
   protocol.handle(APP_SCHEME, (request) => {
     const reqUrl = new URL(request.url);
@@ -234,18 +247,24 @@ function registerAppProtocol() {
     if (!fullPath.startsWith(baseDir + path.sep)) {
       return new Response('Forbidden', { status: 403 });
     }
-    if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
-      return new Response('Not found', { status: 404 });
+
+    let cached = staticAssetCache.get(fullPath);
+    if (!cached) {
+      if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+        return new Response('Not found', { status: 404 });
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      cached = {
+        contentType: MIME_TYPES[ext] || 'application/octet-stream',
+        data: fs.readFileSync(fullPath),
+      };
+      staticAssetCache.set(fullPath, cached);
     }
 
-    const ext = path.extname(fullPath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    const data = fs.readFileSync(fullPath);
-
-    return new Response(data, {
+    return new Response(cached.data, {
       status: 200,
       headers: {
-        'Content-Type': contentType,
+        'Content-Type': cached.contentType,
         'Content-Security-Policy':
           "default-src 'self' app:; script-src 'self' app:; worker-src 'self' app: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' app: ws: wss:; img-src 'self' app: data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'",
         'X-Content-Type-Options': 'nosniff',
@@ -455,16 +474,31 @@ function registerIpcHandlers() {
   ipcMain.handle('screen:list-sources', async () => {
     const sources = await desktopCapturer.getSources({
       types: ['screen', 'window'],
-      thumbnailSize: { width: 320, height: 180 },
+      thumbnailSize: { width: 240, height: 135 },
       fetchWindowIcons: true,
     });
     return sources.map((s) => ({
       id: s.id,
       name: s.name,
       kind: s.id.startsWith('screen:') ? 'screen' : 'window',
-      thumbnail: s.thumbnail.toDataURL(),
-      appIcon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '',
+      thumbnail: s.thumbnail.isEmpty() ? '' : `data:image/jpeg;base64,${s.thumbnail.toJPEG(68).toString('base64')}`,
+      appIcon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.resize({ width: 16, height: 16 }).toDataURL() : '',
     }));
+  });
+
+  ipcMain.handle('notify:show', (_ev, payload) => {
+    try {
+      if (Notification && Notification.isSupported()) {
+        const n = new Notification({
+          title: String(payload?.title || 'SezarMeet').slice(0, 60),
+          body: String(payload?.body || '').slice(0, 140),
+        });
+        n.on('click', () => showWindow());
+        n.show();
+      }
+      if (mainWindow && !mainWindow.isFocused()) showWindow();
+    } catch {}
+    return true;
   });
 
   ipcMain.handle('screen:select-source', (_ev, selection) => {

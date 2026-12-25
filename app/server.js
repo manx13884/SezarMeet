@@ -10,11 +10,12 @@ import {
   verifyPasswordHash,
 } from './lib/store.js';
 import { attachTurnSignaling } from './lib/ws-signal.js';
+import { attachEventsHub } from './lib/ws-events.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, 'public');
 
-const VERSION = '2.3.0';
+const VERSION = '3.0.0';
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number.parseInt(process.env.PORT || '18440', 10);
 const SERVER_NAME = (process.env.SERVER_NAME || 'SezarMeet').trim().slice(0, 60);
@@ -282,12 +283,10 @@ function buildLiveKitTurnCredentials(identity) {
   }
   if (TURN_ENABLED && TURN_TLS_ENABLED) {
     const { username, credential } = buildCoturnCreds(TURN_SECRET, identity);
+    // Chromium uses TCP/TLS for turns: (ignores DTLS); sending single TCP URL prevents doubling coturn allocations
     return [
       {
-        urls: [
-          `turns:${TURN_HOST}:${TURN_TLS_PORT}?transport=tcp`,
-          `turns:${TURN_HOST}:${TURN_TLS_PORT}?transport=udp`,
-        ],
+        urls: [`turns:${TURN_HOST}:${TURN_TLS_PORT}?transport=tcp`],
         username,
         credential,
       },
@@ -311,11 +310,9 @@ function buildMeshIceServers(identity) {
     },
   ];
   if (TURN_TLS_ENABLED) {
-    servers.unshift({
-      urls: [
-        `turns:${TURN_HOST}:${TURN_TLS_PORT}?transport=tcp`,
-        `turns:${TURN_HOST}:${TURN_TLS_PORT}?transport=udp`,
-      ],
+    // Keep TURNS TCP/TLS available for mode='tls' without placing it ahead of UDP in auto mode
+    servers.push({
+      urls: [`turns:${TURN_HOST}:${TURN_TLS_PORT}?transport=tcp`],
       username,
       credential,
     });
@@ -334,6 +331,27 @@ function resolveTurnWsUrl(req) {
   const proto = req.headers['x-forwarded-proto'] === 'https' ? 'wss' : 'ws';
   const host = req.headers.host || `127.0.0.1:${PORT}`;
   return `${proto}://${host}/turn-rtc`;
+}
+
+function resolveEventsWsUrl(req) {
+  const proto = req.headers['x-forwarded-proto'] === 'https' ? 'wss' : 'ws';
+  const host = req.headers.host || `127.0.0.1:${PORT}`;
+  return `${proto}://${host}/events`;
+}
+
+const activeRoomEngines = new Map(); // room -> { engine, updatedAt }
+const activeCalls = new Map(); // callId -> { id, room, engine, callerId, callerName, calleeId, video, status, createdAt }
+
+function getRoomActiveEngine(room) {
+  const entry = activeRoomEngines.get(room);
+  if (entry && Date.now() - entry.updatedAt < 4 * 60 * 60 * 1000) return entry.engine;
+  const stored = store.getRoom(room);
+  if (stored?.engine) return stored.engine;
+  return null;
+}
+
+function markRoomEngine(room, engine) {
+  activeRoomEngines.set(room, { engine: engine === 'turn' ? 'turn' : 'livekit', updatedAt: Date.now() });
 }
 
 function getClientIp(req) {
@@ -503,13 +521,17 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.get('/api/config', (_req, res) => {
+app.get('/api/config', (req, res) => {
+  const needsAdminSetup = !store.hasUsers() && AUTH_MODE !== 'guest';
   res.json({
     version: VERSION,
     serverName: SERVER_NAME,
     webClientEnabled: WEB_CLIENT_ENABLED,
     authMode: AUTH_MODE,
-    requiresPairing: REQUIRE_PAIRING_CODE && AUTH_MODE !== 'guest',
+    needsAdminSetup,
+    // Normal registered users log in directly with username + password (no pairing code required!)
+    requiresPairing: false,
+    setupRequiresPairing: REQUIRE_PAIRING_CODE && needsAdminSetup,
     hasLegacyPasswords: Boolean(HOST_PASSWORD || GUEST_PASSWORD),
     defaultRoom: DEFAULT_ROOM,
     allowCustomRooms: ALLOW_CUSTOM_ROOMS,
@@ -518,6 +540,7 @@ app.get('/api/config', (_req, res) => {
     e2eeKeySize: 256,
     e2eeMinKeyLength: 16,
     defaultEngine: DEFAULT_CALL_ENGINE,
+    eventsWsUrl: resolveEventsWsUrl(req),
     engines: {
       livekit: { enabled: LIVEKIT_ENABLED },
       turn: {
@@ -536,7 +559,7 @@ app.get('/api/config', (_req, res) => {
   });
 });
 
-// ==================== SERVER PAIRING & REGISTERED AUTH ====================
+// ==================== FIRST-RUN ADMIN SETUP, PAIRING & REGISTERED AUTH ====================
 app.post('/api/auth/pair', (req, res) => {
   const ip = getClientIp(req);
   if (!checkRateLimit(ip, 'pair', 12, 60_000)) {
@@ -549,9 +572,50 @@ app.post('/api/auth/pair', (req, res) => {
   return res.json({ ok: true, deviceToken: signDeviceToken() });
 });
 
+app.post('/api/auth/setup-admin', (req, res) => {
+  const ip = getClientIp(req);
+  if (!checkRateLimit(ip, 'setup-admin', 10, 60_000)) {
+    return res.status(429).json({ error: 'Too many setup attempts. Please wait a minute.' });
+  }
+  if (store.hasUsers()) {
+    return res.status(403).json({ error: 'Initial admin account already exists. Please sign in.' });
+  }
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rejectForbiddenKeys(body, res)) return;
+
+  if (REQUIRE_PAIRING_CODE) {
+    const devToken = String(req.headers['x-device-token'] || body.deviceToken || '');
+    const code = String(body.pairingCode || '').trim().toUpperCase();
+    const okDev = verifyDeviceToken(devToken);
+    const okCode = code && safeEqualString(code, store.getPairingCode());
+    if (!okDev && !okCode) {
+      return res.status(401).json({ error: 'Invalid server verification code.' });
+    }
+  }
+
+  try {
+    const created = store.createUser({
+      username: body.username,
+      password: body.password,
+      displayName: body.displayName || body.username,
+      role: 'admin',
+    });
+    const fullUser = store.findUserById(created.id);
+    const sessionToken = signUserSession(fullUser);
+    return res.status(201).json({
+      ok: true,
+      sessionToken,
+      deviceToken: signDeviceToken(),
+      user: created,
+    });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+});
+
 app.post('/api/auth/login', (req, res) => {
   const ip = getClientIp(req);
-  if (!checkRateLimit(ip, 'login', 15, 60_000)) {
+  if (!checkRateLimit(ip, 'login', 20, 60_000)) {
     return res.status(429).json({ error: 'Too many login attempts. Please wait a minute.' });
   }
   if (AUTH_MODE === 'guest') {
@@ -559,16 +623,6 @@ app.post('/api/auth/login', (req, res) => {
   }
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   if (rejectForbiddenKeys(body, res)) return;
-
-  if (REQUIRE_PAIRING_CODE) {
-    const devToken = String(req.headers['x-device-token'] || body.deviceToken || '');
-    if (!verifyDeviceToken(devToken)) {
-      return res.status(403).json({
-        error: 'Device verification required. Enter the server pairing code first.',
-        needsPairing: true,
-      });
-    }
-  }
 
   const user = store.findUserByUsername(body.username);
   if (!user || !verifyPasswordHash(body.password, user.passHash)) {
@@ -578,6 +632,7 @@ app.post('/api/auth/login', (req, res) => {
   const sessionToken = signUserSession(user);
   return res.json({
     sessionToken,
+    eventsWsUrl: resolveEventsWsUrl(req),
     user: {
       id: user.id,
       username: user.username,
@@ -591,6 +646,7 @@ app.post('/api/auth/login', (req, res) => {
 app.get('/api/auth/me', requireUser, (req, res) => {
   const u = req.user;
   res.json({
+    eventsWsUrl: resolveEventsWsUrl(req),
     user: {
       id: u.id,
       username: u.username,
@@ -619,9 +675,11 @@ app.post('/api/auth/logout', requireUser, (req, res) => {
   res.json({ ok: true });
 });
 
-// ==================== ADMIN USER MANAGEMENT ====================
+// ==================== ADMIN USER MANAGEMENT (GRAPHICAL + API) ====================
 app.get('/api/admin/users', requireAdmin, (_req, res) => {
-  res.json({ users: store.listUsers(), pairingCode: store.getPairingCode() });
+  const onlineSet = new Set(eventsHub ? eventsHub.getOnlineUserIds() : []);
+  const users = store.listUsers().map((u) => ({ ...u, online: onlineSet.has(u.id) }));
+  res.json({ users, pairingCode: store.getPairingCode() });
 });
 
 app.post('/api/admin/users', requireAdmin, (req, res) => {
@@ -632,7 +690,30 @@ app.post('/api/admin/users', requireAdmin, (req, res) => {
       displayName: req.body?.displayName,
       role: req.body?.role || 'user',
     });
+    eventsHub?.broadcastAll({ t: 'peers:changed' });
     res.status(201).json({ user });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/users/:id/update', requireAdmin, (req, res) => {
+  try {
+    const user = store.updateUser(req.params.id, {
+      role: req.body?.role,
+      displayName: req.body?.displayName,
+    });
+    eventsHub?.broadcastAll({ t: 'peers:changed' });
+    res.json({ ok: true, user });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/users/:id/reset-password', requireAdmin, (req, res) => {
+  try {
+    store.updateUserPassword(req.params.id, String(req.body?.newPassword || ''));
+    res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -643,6 +724,7 @@ app.delete('/api/admin/users/:id', requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'You cannot delete your own admin account.' });
   }
   const ok = store.deleteUser(req.params.id);
+  if (ok) eventsHub?.broadcastAll({ t: 'peers:changed' });
   res.status(ok ? 200 : 404).json(ok ? { ok: true } : { error: 'User not found.' });
 });
 
@@ -702,6 +784,16 @@ app.post('/api/token', async (req, res) => {
   if (!auth) return;
   const { role, isHost, displayName, room, userId, pendingInviteToken } = auth;
 
+  // Prevent engine mismatch conflicts: if room is already active on TURN, tell client to switch cleanly
+  const existingEngine = getRoomActiveEngine(room);
+  if (existingEngine === 'turn' && TURN_ENABLED && body.forceEngine !== true && turnSignal.countParticipants(room) > 0) {
+    return res.status(409).json({
+      error: 'This room is active on TURN/TURNS. Switching automatically…',
+      engineConflict: true,
+      activeEngine: 'turn',
+    });
+  }
+
   let currentCount = 0;
   try {
     const participants = await roomService.listParticipants(room);
@@ -724,6 +816,7 @@ app.post('/api/token', async (req, res) => {
     return res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
   }
 
+  markRoomEngine(room, 'livekit');
   const identity = `${isHost ? 'h' : 'u'}-${crypto.randomBytes(5).toString('hex')}`;
   const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
     identity,
@@ -763,7 +856,7 @@ app.post('/api/token', async (req, res) => {
   });
 });
 
-// ==================== ENGINE 2: TURN/TURNS WEBRTC MESH SESSION ====================
+// ==================== REALTIME PRESENCE & CALL EVENTS WS + TURN/TURNS SIGNALING ====================
 const server = http.createServer(app);
 const turnSignal = attachTurnSignaling(server, {
   path: '/turn-rtc',
@@ -771,8 +864,12 @@ const turnSignal = attachTurnSignaling(server, {
   maxParticipants: Math.min(4, MAX_PARTICIPANTS),
   lockedRooms,
 });
+const eventsHub = attachEventsHub(server, {
+  path: '/events',
+  verifyUserSession,
+});
 
-app.post('/api/turn/session', (req, res) => {
+app.post('/api/turn/session', async (req, res) => {
   if (!TURN_ENABLED) {
     return res.status(403).json({ error: 'TURN/TURNS engine is disabled on this server. Switch to LiveKit.' });
   }
@@ -787,6 +884,20 @@ app.post('/api/turn/session', (req, res) => {
   if (!auth) return;
   const { role, isHost, displayName, room, pendingInviteToken } = auth;
 
+  // Prevent engine mismatch conflicts: if room is already active on LiveKit, auto-direct client there
+  if (LIVEKIT_ENABLED && roomService && body.forceEngine !== true && turnSignal.countParticipants(room) === 0) {
+    try {
+      const lkParts = await roomService.listParticipants(room);
+      if (Array.isArray(lkParts) && lkParts.length > 0) {
+        return res.status(409).json({
+          error: 'This room is active on LiveKit SFU. Switching automatically…',
+          engineConflict: true,
+          activeEngine: 'livekit',
+        });
+      }
+    } catch {}
+  }
+
   const meshCap = Math.min(4, MAX_PARTICIPANTS);
   const currentCount = turnSignal.countParticipants(room);
   if (currentCount >= meshCap && !isHost) {
@@ -800,6 +911,7 @@ app.post('/api/turn/session', (req, res) => {
     return res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
   }
 
+  markRoomEngine(room, 'turn');
   const identity = `${isHost ? 'h' : 'u'}-${crypto.randomBytes(5).toString('hex')}`;
   const ticket = signTurnTicket({ room, identity, name: displayName, role });
   const hostToken = isHost ? signHostToken(room, identity, 'turn') : null;
@@ -822,6 +934,171 @@ app.post('/api/turn/session', (req, res) => {
       turnTlsConfigured: TURN_TLS_ENABLED,
     },
   });
+});
+
+// ==================== ZERO-KNOWLEDGE GROUP ROOMS & 1:1 CALL RINGING ====================
+app.get('/api/rooms', requireUser, (req, res) => {
+  const list = store.listRoomsForUser(req.user.id).map((r) => ({
+    ...r,
+    activeEngine: getRoomActiveEngine(r.id) || r.engine,
+    onlineCount: turnSignal.countParticipants(r.id),
+  }));
+  res.json({ rooms: list });
+});
+
+app.post('/api/rooms', requireUser, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rejectForbiddenKeys(body, res)) return;
+  try {
+    const engine = body.engine === 'turn' && TURN_ENABLED ? 'turn' : (LIVEKIT_ENABLED ? 'livekit' : 'turn');
+    const members = Array.isArray(body.members) ? body.members.map(String) : [];
+    const room = store.createRoom({
+      id: body.id ? sanitizeRoom(body.id) : undefined,
+      name: body.name,
+      kind: body.kind === 'direct' ? 'direct' : 'group',
+      engine,
+      createdBy: req.user.id,
+      members,
+      keyEnvelopes: body.keyEnvelopes || {},
+    });
+    markRoomEngine(room.id, engine);
+    for (const uid of room.members) {
+      if (uid === req.user.id) continue;
+      eventsHub.sendToUser(uid, {
+        t: 'room:invite',
+        roomId: room.id,
+        name: room.name,
+        engine: room.engine,
+        fromName: req.user.displayName,
+        keyEnvelope: room.keyEnvelopes?.[uid] || null,
+      });
+    }
+    res.status(201).json({ ok: true, room: { id: room.id, name: room.name, engine: room.engine, members: room.members } });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/rooms/:id/members', requireUser, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rejectForbiddenKeys(body, res)) return;
+  const room = store.getRoom(req.params.id);
+  if (!room) return res.status(404).json({ error: 'Room not found.' });
+  if (!room.members.includes(req.user.id) && req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Only room members can invite others.' });
+  }
+  const targetUserId = String(body.userId || '');
+  if (!targetUserId) return res.status(400).json({ error: 'userId is required.' });
+  try {
+    const updated = store.addRoomMember(room.id, targetUserId, body.keyEnvelope || null);
+    eventsHub.sendToUser(targetUserId, {
+      t: 'room:invite',
+      roomId: updated.id,
+      name: updated.name,
+      engine: getRoomActiveEngine(updated.id) || updated.engine,
+      fromName: req.user.displayName,
+      keyEnvelope: updated.keyEnvelopes?.[targetUserId] || null,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/rooms/:id', requireUser, (req, res) => {
+  const room = store.getRoom(req.params.id);
+  if (!room) return res.status(404).json({ error: 'Room not found.' });
+  if (room.createdBy !== req.user.id && req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Only room creator or admin can delete this room.' });
+  }
+  store.deleteRoom(room.id);
+  for (const uid of room.members) {
+    eventsHub.sendToUser(uid, { t: 'room:deleted', roomId: room.id });
+  }
+  res.json({ ok: true });
+});
+
+// Ring a registered user (1:1 direct call OR add teammate to live group call)
+app.post('/api/calls/ring', requireUser, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rejectForbiddenKeys(body, res)) return;
+  const calleeId = String(body.calleeId || '');
+  const room = sanitizeRoom(body.room) || `call-${crypto.randomBytes(4).toString('hex')}`;
+  const requestedEngine = body.engine === 'turn' && TURN_ENABLED ? 'turn' : (LIVEKIT_ENABLED ? 'livekit' : 'turn');
+  const engine = getRoomActiveEngine(room) || requestedEngine;
+  const callee = store.findUserById(calleeId);
+  if (!callee) return res.status(404).json({ error: 'User not found.' });
+  if (callee.id === req.user.id) return res.status(400).json({ error: 'Cannot call yourself.' });
+
+  const keyEnvelope = body.keyEnvelope || null;
+  if (keyEnvelope && ('d' in (keyEnvelope.senderPubJwk || {}))) {
+    return res.status(400).json({ error: 'Private key material rejected.' });
+  }
+
+  const callId = `call_${crypto.randomBytes(6).toString('hex')}`;
+  const call = {
+    id: callId,
+    room,
+    roomName: sanitizeDisplayName(body.roomName) || `${req.user.displayName}'s call`,
+    engine,
+    callerId: req.user.id,
+    callerName: req.user.displayName,
+    calleeId: callee.id,
+    video: body.video !== false,
+    isGroupInvite: Boolean(body.isGroupInvite),
+    status: 'ringing',
+    createdAt: Date.now(),
+  };
+  activeCalls.set(callId, call);
+  markRoomEngine(room, engine);
+
+  const delivered = eventsHub.sendToUser(callee.id, {
+    t: 'call:ring',
+    call,
+    keyEnvelope,
+  });
+
+  setTimeout(() => {
+    const c = activeCalls.get(callId);
+    if (c && c.status === 'ringing') {
+      c.status = 'missed';
+      eventsHub.sendToUser(c.callerId, { t: 'call:missed', callId });
+      eventsHub.sendToUser(c.calleeId, { t: 'call:cancel', callId });
+      activeCalls.delete(callId);
+    }
+  }, 45_000).unref?.();
+
+  res.status(201).json({ ok: true, call, delivered, online: eventsHub.isOnline(callee.id) });
+});
+
+app.post('/api/calls/answer', requireUser, (req, res) => {
+  const callId = String(req.body?.callId || '');
+  const call = activeCalls.get(callId);
+  if (!call || call.calleeId !== req.user.id) return res.status(404).json({ error: 'Call not found or expired.' });
+  call.status = 'accepted';
+  eventsHub.sendToUser(call.callerId, { t: 'call:accepted', callId, room: call.room, engine: call.engine, byName: req.user.displayName });
+  activeCalls.delete(callId);
+  res.json({ ok: true, call });
+});
+
+app.post('/api/calls/decline', requireUser, (req, res) => {
+  const callId = String(req.body?.callId || '');
+  const call = activeCalls.get(callId);
+  if (!call || call.calleeId !== req.user.id) return res.status(404).json({ error: 'Call not found.' });
+  call.status = 'declined';
+  eventsHub.sendToUser(call.callerId, { t: 'call:declined', callId, byName: req.user.displayName });
+  activeCalls.delete(callId);
+  res.json({ ok: true });
+});
+
+app.post('/api/calls/cancel', requireUser, (req, res) => {
+  const callId = String(req.body?.callId || '');
+  const call = activeCalls.get(callId);
+  if (!call || call.callerId !== req.user.id) return res.status(404).json({ error: 'Call not found.' });
+  call.status = 'cancelled';
+  eventsHub.sendToUser(call.calleeId, { t: 'call:cancel', callId });
+  activeCalls.delete(callId);
+  res.json({ ok: true });
 });
 
 // ==================== HOST MODERATION (DUAL-ENGINE) ====================
@@ -909,6 +1186,7 @@ app.post('/api/host/kick', requireHost, async (req, res) => {
 app.post('/api/messages/pubkey', requireUser, (req, res) => {
   try {
     const saved = store.setUserPubKey(req.user.id, req.body?.pubKeyJwk);
+    eventsHub.broadcastAll({ t: 'peers:changed' }, req.user.id);
     res.json({ ok: true, ...saved });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -916,7 +1194,12 @@ app.post('/api/messages/pubkey', requireUser, (req, res) => {
 });
 
 app.get('/api/messages/peers', requireUser, (req, res) => {
-  res.json({ peers: store.listMessengerPeers(req.user.id) });
+  const onlineSet = new Set(eventsHub.getOnlineUserIds());
+  const peers = store.listMessengerPeers(req.user.id).map((p) => ({
+    ...p,
+    online: onlineSet.has(p.id),
+  }));
+  res.json({ peers });
 });
 
 app.post('/api/messages/send', requireUser, (req, res) => {
@@ -938,6 +1221,7 @@ app.post('/api/messages/send', requireUser, (req, res) => {
       iv: body.iv,
       senderPubJwk: body.senderPubJwk,
     });
+    eventsHub.sendToUser(saved.to, { t: 'dm:new', from: saved.from, messageId: saved.id });
     res.status(201).json({ ok: true, message: saved });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -958,9 +1242,9 @@ app.use('/api', (_req, res) => {
 server.listen(PORT, HOST, () => {
   console.log(
     `webinar-lk-web v${VERSION} listening on http://${HOST}:${PORT} ` +
-    `(mode=${AUTH_MODE}, webClient=${WEB_CLIENT_ENABLED}, livekit=${LIVEKIT_ENABLED}, turn=${TURN_ENABLED}, defaultEngine=${DEFAULT_CALL_ENGINE})`
+    `(mode=${AUTH_MODE}, webClient=${WEB_CLIENT_ENABLED}, livekit=${LIVEKIT_ENABLED}, turn=${TURN_ENABLED}, defaultEngine=${DEFAULT_CALL_ENGINE}, needsAdminSetup=${!store.hasUsers()})`
   );
-  if (AUTH_MODE !== 'guest' && REQUIRE_PAIRING_CODE) {
-    console.log(`Server Pairing Code: ${store.getPairingCode()} (share only with trusted users)`);
+  if (AUTH_MODE !== 'guest' && !store.hasUsers()) {
+    console.log(`Initial Admin Setup Pairing Code: ${store.getPairingCode()} (enter once in the client UI to create the admin account)`);
   }
 });

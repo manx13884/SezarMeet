@@ -94,23 +94,28 @@
 
   function filterIceServers(iceServers, mode) {
     const list = Array.isArray(iceServers) ? iceServers : [];
+    const extractUrls = (s) => (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => typeof u === 'string');
+
     if (mode === 'tls') {
       const tlsOnly = [];
       for (const s of list) {
-        const urls = (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => typeof u === 'string' && u.startsWith('turns:'));
+        // Chromium ignores turns:...?transport=udp (DTLS) and opens TCP/TLS anyway — send single TCP URL to halve allocations
+        const urls = extractUrls(s).filter((u) => u.startsWith('turns:') && !u.includes('transport=udp'));
         if (urls.length) tlsOnly.push({ ...s, urls });
       }
       if (tlsOnly.length) return { iceServers: tlsOnly, iceTransportPolicy: 'relay', usedFallbackTcp: false };
-      // Fall back to TCP relay if TLS isn't active yet
       return filterIceServers(list, 'tcp', true);
     }
     if (mode === 'tcp') {
       const tcpOnly = [];
       for (const s of list) {
-        const urls = (Array.isArray(s.urls) ? s.urls : [s.urls]).filter(
-          (u) => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:')) && u.includes('transport=tcp')
+        const urls = extractUrls(s).filter(
+          (u) => (u.startsWith('turn:') || u.startsWith('turns:')) && u.includes('transport=tcp')
         );
-        if (urls.length) tcpOnly.push({ ...s, urls });
+        // Prefer plain TURN TCP first if available (less TLS double-encryption overhead)
+        const plainTurn = urls.filter((u) => u.startsWith('turn:'));
+        if (plainTurn.length) tcpOnly.push({ ...s, urls: plainTurn });
+        else if (urls.length) tcpOnly.push({ ...s, urls });
       }
       return {
         iceServers: tcpOnly.length ? tcpOnly : list,
@@ -118,7 +123,15 @@
         usedFallbackTcp: Boolean(arguments[2]),
       };
     }
-    return { iceServers: list, iceTransportPolicy: 'all', usedFallbackTcp: false };
+    // auto: prefer STUN + TURN UDP first (avoid opening unused TURNS TCP/TLS allocations per peer!)
+    const autoList = [];
+    for (const s of list) {
+      const urls = extractUrls(s).filter(
+        (u) => u.startsWith('stun:') || (u.startsWith('turn:') && u.includes('transport=udp'))
+      );
+      if (urls.length) autoList.push({ ...s, urls });
+    }
+    return { iceServers: autoList.length ? autoList : list, iceTransportPolicy: 'all', usedFallbackTcp: false };
   }
 
   class TurnMeshRoom {
@@ -201,8 +214,8 @@
             const devId = self.videoCaptureDefaults.deviceId;
             const stream = await navigator.mediaDevices.getUserMedia({
               video: devId
-                ? { deviceId: { exact: devId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-                : { width: { ideal: 1280 }, height: { ideal: 720 } },
+                ? { deviceId: { exact: devId }, width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 24, max: 24 } }
+                : { width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 24, max: 24 } },
             });
             const t = stream.getVideoTracks()[0];
             if (!t) throw new Error('Camera track unavailable.');
@@ -240,7 +253,7 @@
         }
         const stream = await navigator.mediaDevices.getDisplayMedia({
           video: true,
-          audio: Boolean(opts.audio),
+          audio: opts.audio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
         });
         const vt = stream.getVideoTracks()[0];
         if (!vt) throw new Error('No screen video track selected.');
@@ -272,6 +285,29 @@
       };
     }
 
+    _applySenderParams(sender, source) {
+      if (!sender || typeof sender.getParameters !== 'function' || !sender.track) return;
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+        const isRelay = this.transportMode === 'tcp' || this.transportMode === 'tls';
+        if (sender.track.kind === 'video') {
+          if (source === LK().Track.Source.ScreenShare) {
+            params.encodings[0].maxBitrate = isRelay ? 1_100_000 : 1_600_000;
+            params.encodings[0].maxFramerate = 15;
+            params.degradationPreference = 'maintain-resolution';
+          } else {
+            params.encodings[0].maxBitrate = isRelay ? 550_000 : 850_000;
+            params.encodings[0].maxFramerate = isRelay ? 20 : 24;
+            params.degradationPreference = 'maintain-framerate';
+          }
+        } else if (sender.track.kind === 'audio') {
+          params.encodings[0].maxBitrate = source === LK().Track.Source.ScreenShareAudio ? 96_000 : 48_000;
+        }
+        sender.setParameters(params).catch(() => {});
+      } catch {}
+    }
+
     async _publishLocalTrack(mediaTrack, source) {
       this.trackSourceById.set(mediaTrack.id, source);
       const wrap = makeTrackWrapper(mediaTrack, source, mediaTrack.id);
@@ -280,7 +316,8 @@
 
       const dummyStream = new MediaStream([mediaTrack]);
       for (const peer of this.peers.values()) {
-        peer.pc.addTrack(mediaTrack, dummyStream);
+        const sender = peer.pc.addTrack(mediaTrack, dummyStream);
+        this._applySenderParams(sender, source);
       }
       this._broadcastTrackMeta();
       this._emit(LK().RoomEvent.LocalTrackPublished, pub);
@@ -420,7 +457,8 @@
       // Add existing local tracks AFTER DataChannel setup
       for (const pub of this.localParticipant._pubs.values()) {
         if (pub.track?.mediaStreamTrack) {
-          pc.addTrack(pub.track.mediaStreamTrack, new MediaStream([pub.track.mediaStreamTrack]));
+          const sender = pc.addTrack(pub.track.mediaStreamTrack, new MediaStream([pub.track.mediaStreamTrack]));
+          this._applySenderParams(sender, pub.source);
         }
       }
 

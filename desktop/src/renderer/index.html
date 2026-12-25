@@ -139,10 +139,34 @@
             <button id="tab-guest" type="button" class="seg-tab">Guest / Invite</button>
           </div>
 
-          <!-- Step A: Server Pairing Verification -->
+          <!-- Step 0b: First-Run Admin Setup (shown automatically ONLY when server has 0 users) -->
+          <form id="setup-admin-form" class="join-form hidden">
+            <div class="setup-banner">First-time setup: enter your server verification code once to create the Administrator account directly from this client.</div>
+            <div class="field">
+              <label for="setup-pairing-code">Server verification code</label>
+              <input id="setup-pairing-code" class="input mono" type="text" placeholder="XXXXX-XXXXX" required autocomplete="off" />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="setup-username">Admin username</label>
+                <input id="setup-username" class="input mono" type="text" placeholder="admin" required autocomplete="username" />
+              </div>
+              <div class="field">
+                <label for="setup-display-name">Display name</label>
+                <input id="setup-display-name" class="input" type="text" maxlength="40" placeholder="Administrator" required />
+              </div>
+            </div>
+            <div class="field">
+              <label for="setup-password">Password (min. 8 chars)</label>
+              <input id="setup-password" class="input mono" type="password" minlength="8" placeholder="Strong password" required autocomplete="new-password" />
+            </div>
+            <button id="setup-admin-submit-btn" type="submit" class="btn btn-primary">Create Admin &amp; Sign In</button>
+          </form>
+
+          <!-- Step A: Legacy Pairing -->
           <form id="pair-form" class="join-form hidden">
             <div class="form-section-title">Verify Server</div>
-            <p class="muted-text">Enter the verification code provided by your server administrator to pair this desktop client.</p>
+            <p class="muted-text">Enter the verification code provided by your server administrator.</p>
             <div class="field">
               <label for="pair-code-input">Verification code</label>
               <input id="pair-code-input" class="input mono" type="text" placeholder="XXXXX-XXXXX" required autocomplete="off" />
@@ -150,7 +174,7 @@
             <button id="pair-submit-btn" type="submit" class="btn btn-primary">Verify Server</button>
           </form>
 
-          <!-- Step B: Registered Account Login -->
+          <!-- Step B: Registered Account Login (Username + Password only — no pairing code needed!) -->
           <form id="login-form" class="join-form hidden">
             <div class="form-section-title">Sign In</div>
             <div class="field">
@@ -171,7 +195,28 @@
                 <strong id="signed-in-name">User</strong>
                 <span id="signed-in-role" class="role-pill">user</span>
               </div>
-              <button id="sign-out-btn" type="button" class="link-btn danger-link">Sign out</button>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <button id="open-admin-btn" type="button" class="link-btn hidden">Users</button>
+                <button id="sign-out-btn" type="button" class="link-btn danger-link">Sign out</button>
+              </div>
+            </div>
+
+            <!-- Contacts (1:1 ringing calls with automatic E2EE!) & Group Webinar Rooms -->
+            <div id="signed-in-hub" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+              <div class="hub-section">
+                <div class="hub-head">
+                  <span>Contacts · Direct E2EE Call</span>
+                  <button id="hub-refresh-btn" type="button" class="link-btn">Refresh</button>
+                </div>
+                <div id="contacts-list" class="hub-list"><div class="chat-empty">No other users yet.</div></div>
+              </div>
+              <div class="hub-section">
+                <div class="hub-head">
+                  <span>Group Webinar Rooms</span>
+                  <button id="open-new-group-btn" type="button" class="link-btn">+ New Group</button>
+                </div>
+                <div id="groups-list" class="hub-list"><div class="chat-empty">No group rooms yet.</div></div>
+              </div>
             </div>
 
             <div class="field-row">
@@ -276,6 +321,9 @@
           </button>
           <button id="host-lock-btn" type="button" class="pill-btn hidden" title="Lock/unlock room (host)">
             <span id="host-lock-text">Open</span>
+          </button>
+          <button id="add-people-btn" type="button" class="pill-btn hidden" title="Ring a teammate into this call">
+            <span>+ Add</span>
           </button>
           <button id="room-copy-invite-btn" type="button" class="pill-btn" title="Copy or create invite link">
             <span>Invite</span>
@@ -424,21 +472,29 @@
   <div id="audio-container" class="hidden"></div>
 
   <!-- ==================== MODALS ==================== -->
-  <!-- Native Screen & Single-Window Picker Modal -->
+  <!-- Native Screen & Single-Window Picker Modal (balanced, tabbed, thin scrollbar) -->
   <div id="screen-picker-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal modal-wide">
       <div class="modal-header">
         <h3>Share Screen or Single Window</h3>
         <button data-close-modal="screen-picker-modal" type="button" class="wb-btn">×</button>
       </div>
-      <label class="check-row" id="picker-audio-row">
-        <input id="picker-share-audio" type="checkbox" checked />
-        <span id="picker-audio-label">Include desktop system audio (Windows loopback)</span>
-      </label>
-      <div id="picker-screens-label" class="picker-section-label">Entire Screens</div>
-      <div id="picker-screens-grid" class="source-grid"></div>
-      <div id="picker-windows-label" class="picker-section-label">Application Windows (Single Window Share)</div>
-      <div id="picker-windows-grid" class="source-grid"></div>
+      <div class="picker-toolbar">
+        <div class="seg-tabs" style="width:240px;">
+          <button id="picker-tab-screens" type="button" class="seg-tab active">Screens</button>
+          <button id="picker-tab-windows" type="button" class="seg-tab">Windows</button>
+        </div>
+        <label class="check-row" id="picker-audio-row" style="margin:0;">
+          <input id="picker-share-audio" type="checkbox" checked />
+          <span id="picker-audio-label">Include desktop audio</span>
+        </label>
+      </div>
+      <div class="picker-scroll">
+        <div id="picker-screens-label" class="picker-section-label hidden">Entire Screens</div>
+        <div id="picker-screens-grid" class="source-grid"></div>
+        <div id="picker-windows-label" class="picker-section-label hidden">Application Windows</div>
+        <div id="picker-windows-grid" class="source-grid hidden"></div>
+      </div>
     </div>
   </div>
 
@@ -489,7 +545,7 @@
         <input id="cp-new" class="input mono" type="password" minlength="8" placeholder="New password (min. 8 chars)" required />
         <button type="submit" class="btn btn-secondary btn-xs">Update Password</button>
       </form>
-      <div class="field-note" id="app-version-note">SezarMeet Desktop v2.3.0</div>
+      <div class="field-note" id="app-version-note">SezarMeet Desktop v3.0.0</div>
     </div>
   </div>
 
@@ -571,6 +627,95 @@
     </div>
   </div>
 
+  <div id="admin-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-admin">
+      <div class="modal-header">
+        <h3>Admin · Users &amp; Access</h3>
+        <button data-close-modal="admin-modal" type="button" class="wb-btn">×</button>
+      </div>
+      <form id="admin-create-user-form" class="join-form" style="gap:7px;">
+        <div class="field-row">
+          <input id="adm-username" class="input mono" type="text" placeholder="username (e.g. bob)" required />
+          <input id="adm-display-name" class="input" type="text" maxlength="40" placeholder="Display name" required />
+        </div>
+        <div class="field-row">
+          <input id="adm-password" class="input mono" type="password" minlength="8" placeholder="Password (min. 8 chars)" required />
+          <select id="adm-role" class="select">
+            <option value="user" selected>user</option>
+            <option value="host">host</option>
+            <option value="admin">admin</option>
+          </select>
+        </div>
+        <button type="submit" class="btn btn-primary btn-xs">Create User</button>
+      </form>
+      <div class="admin-scroll">
+        <table class="admin-table">
+          <thead><tr><th>User</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody id="admin-users-tbody"></tbody>
+        </table>
+      </div>
+      <div class="sub-box" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+        <span class="muted-text">Setup code: <code id="admin-pairing-code" class="mono">-----</code></span>
+        <button id="admin-rotate-code-btn" type="button" class="btn btn-secondary btn-xs">Rotate Setup Code</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="group-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>New Group Webinar Room</h3>
+        <button data-close-modal="group-modal" type="button" class="wb-btn">×</button>
+      </div>
+      <form id="group-create-form" class="join-form" style="gap:8px;">
+        <div class="field">
+          <label for="group-name-input">Group name</label>
+          <input id="group-name-input" class="input" type="text" maxlength="48" placeholder="e.g. Design Review" required />
+        </div>
+        <div class="field">
+          <label>Invite members (E2EE key auto-wrapped)</label>
+          <div id="group-members-list" class="member-checks"></div>
+        </div>
+        <button type="submit" class="btn btn-primary">Create Group Room</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="add-people-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Add Teammate to Call</h3>
+        <button data-close-modal="add-people-modal" type="button" class="wb-btn">×</button>
+      </div>
+      <p class="muted-text">Rings the teammate directly on the same engine and securely shares this room's E2EE key.</p>
+      <div id="add-people-list" class="hub-list" style="max-height:220px;"></div>
+    </div>
+  </div>
+
+  <div id="ring-overlay" class="ring-overlay hidden" role="dialog" aria-modal="true">
+    <div class="ring-card">
+      <div id="ring-avatar" class="ring-avatar">?</div>
+      <strong id="ring-caller" style="font-size:16px;">Incoming call</strong>
+      <span id="ring-sub" class="muted-text">Encrypted 1:1 call</span>
+      <div class="ring-actions">
+        <button id="ring-decline-btn" type="button" class="btn btn-danger grow">Decline</button>
+        <button id="ring-accept-audio-btn" type="button" class="btn btn-secondary grow">Audio</button>
+        <button id="ring-accept-video-btn" type="button" class="btn btn-primary grow">Video</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="calling-overlay" class="ring-overlay hidden" role="dialog" aria-modal="true">
+    <div class="ring-card">
+      <div id="calling-avatar" class="ring-avatar">?</div>
+      <strong id="calling-target" style="font-size:15px;">Calling…</strong>
+      <span id="calling-sub" class="muted-text">Ringing with automatic E2EE key exchange…</span>
+      <div class="ring-actions">
+        <button id="calling-cancel-btn" type="button" class="btn btn-danger grow">Cancel</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/vendor/livekit-client.umd.js"></script>
   <script src="/vendor/chess.umd.js"></script>
   <script src="/shared/js/e2ee.js"></script>
@@ -578,6 +723,7 @@
   <script src="/shared/js/turn-room.js"></script>
   <script src="/shared/js/whiteboard.js"></script>
   <script src="/shared/js/chess.js"></script>
+  <script src="/shared/js/hub.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

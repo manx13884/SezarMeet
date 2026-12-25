@@ -15,6 +15,7 @@ const files = [
   ['js/turn-room.js', 'js/turn-room.js'],
   ['js/whiteboard.js', 'js/whiteboard.js'],
   ['js/chess.js', 'js/chess.js'],
+  ['js/hub.js', 'js/hub.js'],
 ];
 
 for (const [srcRel, dstRel] of files) {

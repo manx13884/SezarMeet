@@ -61,46 +61,108 @@ export function computeJwkFingerprint(jwk) {
   return `${digest.slice(0, 4)}-${digest.slice(4, 8)}-${digest.slice(8, 12)}`;
 }
 
+function sanitizePublicJwk(pubKeyJwk) {
+  if (
+    !pubKeyJwk ||
+    typeof pubKeyJwk !== 'object' ||
+    pubKeyJwk.kty !== 'EC' ||
+    pubKeyJwk.crv !== 'P-256' ||
+    typeof pubKeyJwk.x !== 'string' ||
+    typeof pubKeyJwk.y !== 'string'
+  ) {
+    throw new Error('Invalid ECDH P-256 public key JWK.');
+  }
+  if ('d' in pubKeyJwk) {
+    throw new Error('Private key material must never be uploaded to the server.');
+  }
+  return { kty: 'EC', crv: 'P-256', x: pubKeyJwk.x, y: pubKeyJwk.y };
+}
+
+function sanitizeKeyEnvelope(env) {
+  if (!env || typeof env !== 'object') throw new Error('Invalid encrypted key envelope.');
+  if (typeof env.ciphertext !== 'string' || env.ciphertext.length < 16 || env.ciphertext.length > 4096) {
+    throw new Error('Invalid key envelope ciphertext.');
+  }
+  if (typeof env.iv !== 'string' || env.iv.length < 8 || env.iv.length > 64) {
+    throw new Error('Invalid key envelope IV.');
+  }
+  const senderPubJwk = sanitizePublicJwk(env.senderPubJwk);
+  return { ciphertext: env.ciphertext, iv: env.iv, senderPubJwk, ts: Date.now() };
+}
+
 function defaultState() {
   return {
-    version: 2,
+    version: 3,
     pairingCode: (process.env.SERVER_PAIRING_CODE || '').trim().toUpperCase() || randomPairingCode(),
     pairingVersion: 1,
     sessionSecret: crypto.randomBytes(32).toString('hex'),
     users: [],
     invites: [],
     messages: [],
+    rooms: [],
   };
 }
 
 export class StateStore {
   constructor(filePath = STATE_FILE) {
     this.filePath = filePath;
+    this._lastMtimeMs = 0;
+    this._lastSize = 0;
     this.state = this._load();
     this._bootstrapAdmin();
     this.pruneExpired();
+  }
+
+  _normalizeParsed(parsed) {
+    const base = defaultState();
+    return {
+      version: 3,
+      pairingCode:
+        (process.env.SERVER_PAIRING_CODE || '').trim().toUpperCase() ||
+        parsed.pairingCode ||
+        base.pairingCode,
+      pairingVersion: Number.isInteger(parsed.pairingVersion) ? parsed.pairingVersion : 1,
+      sessionSecret:
+        typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.length >= 32
+          ? parsed.sessionSecret
+          : base.sessionSecret,
+      users: Array.isArray(parsed.users) ? parsed.users : [],
+      invites: Array.isArray(parsed.invites) ? parsed.invites : [],
+      messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+      rooms: Array.isArray(parsed.rooms) ? parsed.rooms : [],
+    };
+  }
+
+  _updateStat() {
+    try {
+      const st = fs.statSync(this.filePath);
+      this._lastMtimeMs = st.mtimeMs;
+      this._lastSize = st.size;
+    } catch {
+      this._lastMtimeMs = 0;
+      this._lastSize = 0;
+    }
+  }
+
+  // Hot-reload state.json whenever an external CLI (admin.js) modifies it — ZERO restart needed!
+  _syncFromDisk() {
+    try {
+      const st = fs.statSync(this.filePath);
+      if (st.mtimeMs !== this._lastMtimeMs || st.size !== this._lastSize) {
+        const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+        this.state = this._normalizeParsed(parsed);
+        this._lastMtimeMs = st.mtimeMs;
+        this._lastSize = st.size;
+      }
+    } catch {}
   }
 
   _load() {
     try {
       if (fs.existsSync(this.filePath)) {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-        const base = defaultState();
-        return {
-          version: 2,
-          pairingCode:
-            (process.env.SERVER_PAIRING_CODE || '').trim().toUpperCase() ||
-            parsed.pairingCode ||
-            base.pairingCode,
-          pairingVersion: Number.isInteger(parsed.pairingVersion) ? parsed.pairingVersion : 1,
-          sessionSecret:
-            typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.length >= 32
-              ? parsed.sessionSecret
-              : base.sessionSecret,
-          users: Array.isArray(parsed.users) ? parsed.users : [],
-          invites: Array.isArray(parsed.invites) ? parsed.invites : [],
-          messages: Array.isArray(parsed.messages) ? parsed.messages : [],
-        };
+        this._updateStat();
+        return this._normalizeParsed(parsed);
       }
     } catch (err) {
       console.warn('StateStore: failed to load existing state, initializing fresh:', err?.message);
@@ -113,12 +175,13 @@ export class StateStore {
   _persist(data = this.state) {
     const dir = path.dirname(this.filePath);
     fs.mkdirSync(dir, { recursive: true });
-    const tmp = `${this.filePath}.tmp.${process.pid}`;
+    const tmp = `${this.filePath}.tmp.${process.pid}.${crypto.randomBytes(3).toString('hex')}`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.filePath);
     try {
       fs.chmodSync(this.filePath, 0o600);
     } catch {}
+    this._updateStat();
   }
 
   _bootstrapAdmin() {
@@ -136,26 +199,36 @@ export class StateStore {
   }
 
   getPairingCode() {
+    this._syncFromDisk();
     return this.state.pairingCode;
   }
 
   getPairingVersion() {
+    this._syncFromDisk();
     return this.state.pairingVersion;
   }
 
   getSessionSecret() {
+    this._syncFromDisk();
     return this.state.sessionSecret;
   }
 
   rotatePairingCode() {
+    this._syncFromDisk();
     this.state.pairingCode = randomPairingCode();
     this.state.pairingVersion += 1;
     this._persist();
     return this.state.pairingCode;
   }
 
+  hasUsers() {
+    this._syncFromDisk();
+    return this.state.users.length > 0;
+  }
+
   // ==================== USERS ====================
   listUsers() {
+    this._syncFromDisk();
     return this.state.users.map((u) => ({
       id: u.id,
       username: u.username,
@@ -168,22 +241,25 @@ export class StateStore {
   }
 
   findUserById(id) {
+    this._syncFromDisk();
     return this.state.users.find((u) => u.id === id) || null;
   }
 
   findUserByUsername(username) {
+    this._syncFromDisk();
     const norm = normalizeUsername(username);
     if (!norm) return null;
     return this.state.users.find((u) => u.username === norm) || null;
   }
 
   createUser({ username, password, displayName, role = 'user' }) {
+    this._syncFromDisk();
     const norm = normalizeUsername(username);
     if (!norm) throw new Error('Username must be 2-32 chars (a-z, 0-9, ., _, -).');
     if (typeof password !== 'string' || password.length < 8) {
       throw new Error('Password must be at least 8 characters.');
     }
-    if (this.findUserByUsername(norm)) {
+    if (this.state.users.find((u) => u.username === norm)) {
       throw new Error(`Username "${norm}" already exists.`);
     }
     const validRole = ['admin', 'host', 'user'].includes(role) ? role : 'user';
@@ -205,12 +281,15 @@ export class StateStore {
       username: user.username,
       displayName: user.displayName,
       role: user.role,
+      hasPubKey: false,
+      keyFingerprint: '',
       createdAt: user.createdAt,
     };
   }
 
   updateUserPassword(userId, newPassword) {
-    const user = this.findUserById(userId);
+    this._syncFromDisk();
+    const user = this.state.users.find((u) => u.id === userId);
     if (!user) throw new Error('User not found.');
     if (typeof newPassword !== 'string' || newPassword.length < 8) {
       throw new Error('New password must be at least 8 characters.');
@@ -221,49 +300,65 @@ export class StateStore {
     return user;
   }
 
+  updateUser(userId, { role, displayName }) {
+    this._syncFromDisk();
+    const user = this.state.users.find((u) => u.id === userId);
+    if (!user) throw new Error('User not found.');
+    if (role !== undefined) {
+      if (!['admin', 'host', 'user'].includes(role)) throw new Error('Invalid role.');
+      if (user.role !== role) {
+        user.role = role;
+        user.tokenVersion = (user.tokenVersion || 1) + 1;
+      }
+    }
+    if (displayName !== undefined) {
+      const clean = String(displayName).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40);
+      if (clean.length >= 2) user.displayName = clean;
+    }
+    this._persist();
+    return {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName,
+      role: user.role,
+      hasPubKey: Boolean(user.pubKeyJwk),
+      keyFingerprint: user.keyFingerprint || '',
+      createdAt: user.createdAt,
+    };
+  }
+
   incrementTokenVersion(userId) {
-    const user = this.findUserById(userId);
+    this._syncFromDisk();
+    const user = this.state.users.find((u) => u.id === userId);
     if (!user) return;
     user.tokenVersion = (user.tokenVersion || 1) + 1;
     this._persist();
   }
 
   setUserRole(userId, role) {
-    const user = this.findUserById(userId);
-    if (!user) throw new Error('User not found.');
-    if (!['admin', 'host', 'user'].includes(role)) throw new Error('Invalid role.');
-    user.role = role;
-    user.tokenVersion = (user.tokenVersion || 1) + 1;
-    this._persist();
-    return user;
+    return this.updateUser(userId, { role });
   }
 
   deleteUser(userId) {
+    this._syncFromDisk();
     const idx = this.state.users.findIndex((u) => u.id === userId);
     if (idx === -1) return false;
     this.state.users.splice(idx, 1);
     this.state.messages = this.state.messages.filter((m) => m.from !== userId && m.to !== userId);
+    for (const r of this.state.rooms) {
+      r.members = r.members.filter((id) => id !== userId);
+      if (r.keyEnvelopes) delete r.keyEnvelopes[userId];
+    }
+    this.state.rooms = this.state.rooms.filter((r) => r.members.length > 0);
     this._persist();
     return true;
   }
 
   setUserPubKey(userId, pubKeyJwk) {
-    const user = this.findUserById(userId);
+    this._syncFromDisk();
+    const user = this.state.users.find((u) => u.id === userId);
     if (!user) throw new Error('User not found.');
-    if (
-      !pubKeyJwk ||
-      pubKeyJwk.kty !== 'EC' ||
-      pubKeyJwk.crv !== 'P-256' ||
-      typeof pubKeyJwk.x !== 'string' ||
-      typeof pubKeyJwk.y !== 'string'
-    ) {
-      throw new Error('Invalid ECDH P-256 public key JWK.');
-    }
-    // Store ONLY public fields (never accept private 'd' parameter!)
-    if ('d' in pubKeyJwk) {
-      throw new Error('Private key material must never be uploaded to the server.');
-    }
-    const clean = { kty: 'EC', crv: 'P-256', x: pubKeyJwk.x, y: pubKeyJwk.y };
+    const clean = sanitizePublicJwk(pubKeyJwk);
     user.pubKeyJwk = clean;
     user.keyFingerprint = computeJwkFingerprint(clean);
     this._persist();
@@ -271,6 +366,7 @@ export class StateStore {
   }
 
   listMessengerPeers(excludeUserId) {
+    this._syncFromDisk();
     return this.state.users
       .filter((u) => u.id !== excludeUserId)
       .map((u) => ({
@@ -283,8 +379,103 @@ export class StateStore {
       }));
   }
 
+  // ==================== PERSISTENT GROUP / DIRECT ROOMS (ZERO-KNOWLEDGE KEY ENVELOPES) ====================
+  createRoom({ id, name, kind = 'group', engine = 'livekit', createdBy, members = [], keyEnvelopes = {} }) {
+    this._syncFromDisk();
+    const roomId = typeof id === 'string' && /^[a-z0-9_-]{2,48}$/.test(id)
+      ? id
+      : `grp-${crypto.randomBytes(4).toString('hex')}`;
+    const existing = this.state.rooms.find((r) => r.id === roomId);
+    if (existing) throw new Error('Room ID already exists.');
+
+    const cleanName = String(name || roomId).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 48) || roomId;
+    const validEngine = engine === 'turn' ? 'turn' : 'livekit';
+    const validKind = kind === 'direct' ? 'direct' : 'group';
+    const memberSet = new Set([createdBy, ...(Array.isArray(members) ? members : [])].filter((uid) =>
+      this.state.users.some((u) => u.id === uid)
+    ));
+    const cleanEnvelopes = {};
+    if (keyEnvelopes && typeof keyEnvelopes === 'object') {
+      for (const [uid, env] of Object.entries(keyEnvelopes)) {
+        if (memberSet.has(uid)) {
+          cleanEnvelopes[uid] = sanitizeKeyEnvelope(env);
+        }
+      }
+    }
+    const room = {
+      id: roomId,
+      name: cleanName,
+      kind: validKind,
+      engine: validEngine,
+      createdBy,
+      members: Array.from(memberSet),
+      keyEnvelopes: cleanEnvelopes,
+      createdAt: Date.now(),
+    };
+    this.state.rooms.push(room);
+    this._persist();
+    return room;
+  }
+
+  getRoom(roomId) {
+    this._syncFromDisk();
+    return this.state.rooms.find((r) => r.id === roomId) || null;
+  }
+
+  listRoomsForUser(userId) {
+    this._syncFromDisk();
+    return this.state.rooms
+      .filter((r) => r.members.includes(userId))
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        kind: r.kind,
+        engine: r.engine,
+        createdBy: r.createdBy,
+        members: r.members.map((mid) => {
+          const u = this.state.users.find((x) => x.id === mid);
+          return u ? { id: u.id, username: u.username, displayName: u.displayName } : { id: mid, username: mid, displayName: mid };
+        }),
+        keyEnvelope: r.keyEnvelopes?.[userId] || null,
+        createdAt: r.createdAt,
+      }));
+  }
+
+  addRoomMember(roomId, userId, keyEnvelope = null) {
+    this._syncFromDisk();
+    const room = this.state.rooms.find((r) => r.id === roomId);
+    if (!room) throw new Error('Room not found.');
+    if (!this.state.users.some((u) => u.id === userId)) throw new Error('User not found.');
+    if (!room.members.includes(userId)) room.members.push(userId);
+    if (!room.keyEnvelopes) room.keyEnvelopes = {};
+    if (keyEnvelope) room.keyEnvelopes[userId] = sanitizeKeyEnvelope(keyEnvelope);
+    this._persist();
+    return room;
+  }
+
+  setRoomKeyEnvelope(roomId, userId, keyEnvelope) {
+    this._syncFromDisk();
+    const room = this.state.rooms.find((r) => r.id === roomId);
+    if (!room) throw new Error('Room not found.');
+    if (!room.members.includes(userId)) throw new Error('User is not a member of this room.');
+    if (!room.keyEnvelopes) room.keyEnvelopes = {};
+    room.keyEnvelopes[userId] = sanitizeKeyEnvelope(keyEnvelope);
+    this._persist();
+    return room;
+  }
+
+  deleteRoom(roomId) {
+    this._syncFromDisk();
+    const idx = this.state.rooms.findIndex((r) => r.id === roomId);
+    if (idx === -1) return false;
+    this.state.rooms.splice(idx, 1);
+    this._persist();
+    return true;
+  }
+
   // ==================== INVITES ====================
   createInvite({ room, role = 'guest', ttlHours = 24, maxUses = 4, createdBy = 'admin' }) {
+    this._syncFromDisk();
     const id = `inv_${crypto.randomBytes(6).toString('hex')}`;
     const secret = crypto.randomBytes(18).toString('base64url');
     const tokenHash = crypto.createHash('sha256').update(secret).digest('hex');
@@ -316,6 +507,7 @@ export class StateStore {
   }
 
   listInvites() {
+    this._syncFromDisk();
     this.pruneExpired();
     return this.state.invites.map((i) => ({
       id: i.id,
@@ -330,6 +522,7 @@ export class StateStore {
   }
 
   verifyInvite(rawToken, consume = false) {
+    this._syncFromDisk();
     if (typeof rawToken !== 'string' || !rawToken.includes('.')) return null;
     const [id, secret] = rawToken.split('.');
     if (!id || !secret) return null;
@@ -347,6 +540,7 @@ export class StateStore {
   }
 
   revokeInvite(id) {
+    this._syncFromDisk();
     const rec = this.state.invites.find((i) => i.id === id);
     if (!rec) return false;
     rec.revoked = true;
@@ -356,7 +550,8 @@ export class StateStore {
 
   // ==================== E2EE COMPANION MESSAGES (CIPHERTEXT ONLY) ====================
   saveEncryptedMessage({ from, to, ciphertext, iv, senderPubJwk }) {
-    if (!this.findUserById(from) || !this.findUserById(to)) {
+    this._syncFromDisk();
+    if (!this.state.users.some((u) => u.id === from) || !this.state.users.some((u) => u.id === to)) {
       throw new Error('Sender or recipient not found.');
     }
     if (typeof ciphertext !== 'string' || ciphertext.length < 16 || ciphertext.length > 16384) {
@@ -365,26 +560,18 @@ export class StateStore {
     if (typeof iv !== 'string' || iv.length < 8 || iv.length > 64) {
       throw new Error('Invalid IV.');
     }
-    if (
-      !senderPubJwk ||
-      senderPubJwk.kty !== 'EC' ||
-      senderPubJwk.crv !== 'P-256' ||
-      'd' in senderPubJwk
-    ) {
-      throw new Error('Invalid sender public key JWK.');
-    }
+    const cleanPub = sanitizePublicJwk(senderPubJwk);
     const msg = {
       id: `msg_${crypto.randomBytes(6).toString('hex')}`,
       from,
       to,
       ciphertext,
       iv,
-      senderPubJwk: { kty: 'EC', crv: 'P-256', x: senderPubJwk.x, y: senderPubJwk.y },
+      senderPubJwk: cleanPub,
       ts: Date.now(),
     };
     this.state.messages.push(msg);
 
-    // Cap history per conversation pair
     const pairKey = [from, to].sort().join(':');
     const pairMsgs = this.state.messages.filter((m) => [m.from, m.to].sort().join(':') === pairKey);
     if (pairMsgs.length > MAX_MESSAGES_PER_PAIR) {
@@ -396,6 +583,7 @@ export class StateStore {
   }
 
   getEncryptedMessages(userA, userB, sinceTs = 0) {
+    this._syncFromDisk();
     const cutoff = Math.max(Number(sinceTs) || 0, Date.now() - MESSAGE_TTL_MS);
     return this.state.messages
       .filter(
@@ -407,6 +595,7 @@ export class StateStore {
   }
 
   pruneExpired() {
+    this._syncFromDisk();
     const now = Date.now();
     const beforeInv = this.state.invites.length;
     this.state.invites = this.state.invites.filter((i) => !i.revoked && i.expiresAt > now - 86_400_000);

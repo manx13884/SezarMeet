@@ -1,9 +1,9 @@
 <div align="center" dir="rtl">
 
-# ‏🔒 SezarMeet — سامانه وبینار رمزنگاری‌شده سرتاسری (‏v2.3)‏
+# ‏🔒 SezarMeet — سامانه وبینار رمزنگاری‌شده سرتاسری (‏v3.0)‏
 
 **یک پلتفرم وبینار فوق‌سبک، کم‌تاخیر و واقعی با رمزنگاری سرتاسری (‏Zero-Knowledge E2EE)‏ برای وب، ویندوز و لینوکس**  
-پشتیبانی همزمان از **LiveKit SFU** و **سرور مستقل `coturn` داخل Docker (با TLS و DTLS)‏** — طراحی‌شده برای اجرای روان روی سرور **۲ هسته CPU و ۴ گیگابایت RAM** در کنار **Matrix Synapse، coturn اصلی، Element LiveKit و Nginx** بدون هیچ تداخلی.
+پشتیبانی همزمان از **LiveKit SFU** و **سرور مستقل `coturn` داخل Docker (با TLS)‏** — طراحی‌شده برای اجرای روان روی سرور **۲ هسته CPU و ۴ گیگابایت RAM** در کنار **Matrix Synapse، coturn اصلی، Element LiveKit و Nginx** بدون هیچ تداخلی.
 
 <p>
   <a href="README.md"><strong>🇬🇧 English</strong></a> •
@@ -13,7 +13,7 @@
 
 <p>
   <a href="https://github.com/manx13884/SezarMeet/releases/latest">
-    <img src="https://img.shields.io/badge/دانلود-نسخه_v2.3.0-14b8a6?style=for-the-badge&logo=github" alt="Download v2.3.0" />
+    <img src="https://img.shields.io/badge/دانلود-نسخه_v3.0.0-14b8a6?style=for-the-badge&logo=github" alt="Download v3.0.0" />
   </a>
   <img src="https://img.shields.io/badge/E2EE-AES--256--GCM-0d9488?style=for-the-badge" alt="AES-256-GCM" />
   <img src="https://img.shields.io/badge/ظرفیت-حداکثر_۴_نفر-334155?style=for-the-badge" alt="Max 4 Users" />
@@ -32,11 +32,11 @@
 2. [🏗️ معماری و نحوه عبور ترافیک](#️-معماری-و-نحوه-عبور-ترافیک)
 3. [🛡️ امنیت و رمزنگاری سرتاسری (‏E2EE)‏](#️-امنیت-و-رمزنگاری-سرتاسری-e2ee)
 4. [🔌 نقشه پورت‌های کاملاً ایزوله (بدون تداخل)](#-نقشه-پورت‌های-کاملاً-ایزوله-بدون-تداخل)
-5. [⚙️ امکانات کلیدی نسخه ۲.۳](#️-امکانات-کلیدی-نسخه-۲۳)
+5. [⚙️ امکانات کلیدی نسخه ۳.۰](#️-امکانات-کلیدی-نسخه-۳۰)
 6. [🚀 راه‌اندازی از صفر تا صد](#-راه‌اندازی-از-صفر-تا-صد)
 7. [🔄 خاموش / روشن کردن مستقل هر موتور و نسخه وب](#-خاموش--روشن-کردن-مستقل-هر-موتور-و-نسخه-وب)
-8. [🌐 فرق حالت‌های اتصال (‏Auto / UDP / TCP / TLS / DTLS)‏](#-فرق-حالت‌های-اتصال-auto--udp--tcp--tls--dtls)
-9. [👤 مدیریت کاربران، کد تأیید سرور و لینک دعوت](#-مدیریت-کاربران-کد-تأیید-سرور-و-لینک-دعوت)
+8. [🌐 فرق حالت‌های اتصال (‏Auto / UDP / TCP / TURNS TLS)‏](#-فرق-حالت‌های-اتصال-auto--udp--tcp--turns-tls)
+9. [👤 ویزارد راه‌اندازی ادمین، مدیریت کاربران و لینک دعوت](#-ویزارد-راه‌اندازی-ادمین-مدیریت-کاربران-و-لینک-دعوت)
 10. [💻 دانلود اپلیکیشن دسکتاپ (ویندوز و لینوکس)](#-دانلود-اپلیکیشن-دسکتاپ-ویندوز-و-لینوکس)
 11. [🧪 تست خودکار رمزنگاری E2EE](#-تست-خودکار-رمزنگاری-e2ee)
 12. [🧰 آپدیت، بکاپ و عیب‌یابی سریع](#-آپدیت-بکاپ-و-عیب‌یابی-سریع)
@@ -48,9 +48,9 @@
 
 ‏**SezarMeet** یک محیط وبینار اختصاصی، سریع و بدون امکانات اضافی برای تیم‌های کوچک (**حداکثر ۴ نفر همزمان**)‏ است. کل سامانه فقط از **۳ کانتینر سبک Docker** تشکیل می‌شود که دو موتور تماس آن را می‌توانید مستقل خاموش یا روشن کنید تا RAM و پورت‌های سرور آزاد بمانند:
 
-- **🧠 `webinar-lk-web`** — سرور API و مدیریت کاربران (‏Node.js 22)‏، رابط وب اختیاری و سیگنالینگ WebSocket برای موتور TURN Mesh (سقف رم: `192m`‏).
+- **🧠 `webinar-lk-web`** — سرور API و ذخیره‌ساز کاربران با **Hot-Reload** خودکار (‏Node.js 22)‏، پنل گرافیکی ادمین، سیگنالینگ WebSocket حضور آنلاین و زنگ خوردن تماس (`/events`)، سیگنالینگ TURN Mesh (`/turn-rtc`) و رابط وب اختیاری (سقف رم: `192m`‏).
 - **⚡ `webinar-lk-sfu`** — موتور **LiveKit SFU** برای تماس فوق‌سریع و کم‌تاخیر با رمزنگاری فریم‌به‌فریم `AES-256-GCM` (سقف رم: `512m`‏).
-- **🔁 `webinar-turn`** — کانتینر مستقل `coturn/coturn:4.6.3` روی پورت‌های غیرپیش‌فرض با پشتیبانی **TLS + DTLS** (سقف رم: `256m`‏) — هم به‌عنوان موتور تماس دوم (‏**TURN/TURNS Mesh** برای ۱ به ۱ تا ۴ نفر) و هم به‌عنوان Relay کمکی برای LiveKit.
+- **🔁 `webinar-turn`** — کانتینر مستقل `coturn/coturn:4.6.3` روی پورت‌های غیرپیش‌فرض با پشتیبانی **TLS** (سقف رم: `384m`‏، `1.25` هسته) — هم به‌عنوان موتور تماس دوم (**TURN/TURNS Mesh** برای ۱ به ۱ تا ۴ نفر) و هم به‌عنوان Relay کمکی.
 
 ---
 
@@ -64,24 +64,26 @@
 
 ```mermaid
 flowchart LR
-    C["💻 کلاینت وب / ویندوز / لینوکس\n(کلید E2EE خودکار ۲۵۶ بیتی)"]
+    C["💻 Web / Windows / Linux Client\n(Auto ECDH Key Wrapping + AES-256-GCM)"]
 
-    subgraph VPS["🖥️ سرور اشتراکی (2 vCPU / 4 GB RAM)"]
-        N["🌐 Nginx (پورت 443)\nفایل vhost مستقل"]
+    subgraph VPS["🖥️ Shared VPS (2 vCPU / 4 GB RAM)"]
+        N["🌐 Nginx (Port 443)\nIsolated vhost"]
         W["🧠 webinar-lk-web\n127.0.0.1:18440"]
         LK["⚡ webinar-lk-sfu\n127.0.0.1:18880"]
-        T["🔁 webinar-turn (coturn)\n18900 / 18901 TLS+DTLS"]
-        EX["🟣 سرویس‌های قبلی شما\nSynapse • coturn اصلی • Element\n(کاملاً دست‌نخورده)"]
+        T["🔁 webinar-turn (coturn)\n18900 / 18901 TLS"]
+        EX["🟣 Existing Services\nSynapse • Host coturn • Element\n(100% untouched)"]
     end
 
-    C -- "HTTPS / API و رابط وب" --> N
-    C -- "WSS /rtc (سیگنالینگ LiveKit)" --> N
-    C -- "WSS /turn-rtc (سیگنالینگ TURN Mesh)" --> N
+    C -- "HTTPS / API & Web UI" --> N
+    C -- "WSS /events (Presence & Ringing)" --> N
+    C -- "WSS /rtc (LiveKit Signaling)" --> N
+    C -- "WSS /turn-rtc (TURN Mesh Signaling)" --> N
     N -- "/" --> W
+    N -- "/events" --> W
     N -- "/turn-rtc" --> W
-    N -- "/rtc (/twirp خصوصی می‌ماند)" --> LK
-    C <-- "UDP 18882 / TCP 18881\n(مدیای LiveKit)" --> LK
-    C <-- "TURN 18900 / TURNS 18901\nRelay 18910–18940/udp" --> T
+    N -- "/rtc (/twirp stays private)" --> LK
+    C <-- "UDP 18882 / TCP 18881\n(LiveKit Media)" --> LK
+    C <-- "TURN 18900 / TURNS 18901\nRelay 18910–18999/udp" --> T
 ```
 
 </div>
@@ -95,9 +97,10 @@ flowchart LR
 | لایه | موتور LiveKit SFU | موتور TURN / TURNS Mesh |
 | :--- | :--- | :--- |
 | **صدا، تصویر و اشتراک صفحه** | رمزنگاری فریم‌به‌فریم `AES-256-GCM` در Worker مرورگر/دسکتاپ | ‏**DTLS-SRTP** همتا‌به‌همتا (‏`coturn` فقط بسته‌های رمزنگاری‌شده را رله می‌کند) |
-| **چت اتاق، وایت‌برد، دست‌بالا و واکنش** | رمزنگاری `AES-256-GCM` داخل DataChannel | رمزنگاری **PBKDF2-SHA256 (‏100k)‏ + AES-256-GCM** داخل DataChannel |
-| **پیام‌رسان سبک (کاربران ثبت‌شده)** | ‏**ECDH P-256 + HKDF-SHA256 + AES-256-GCM** (کلید غیرقابل استخراج) | **ECDH P-256 + HKDF-SHA256 + AES-256-GCM** |
-| **آگاهی سرور از کلید اتاق** | **صفر مطلق** (‏`#k=` هرگز به سرور نمی‌رود و ارسال کلید خطای `400` می‌گیرد) | **صفر مطلق** (‏`#k=` هرگز به سرور نمی‌رود و ارسال کلید خطای `400` می‌گیرد) |
+| **چت اتاق، وایت‌برد، شطرنج، دست‌بالا و واکنش** | رمزنگاری `AES-256-GCM` داخل DataChannel | رمزنگاری **PBKDF2-SHA256 (‏100k)‏ + AES-256-GCM** داخل DataChannel |
+| **تبادل خودکار کلید اتاق (تماس ۱‌به‌۱ و گروهی)** | ‏**ECDH P-256 + HKDF-SHA256 + AES-256-GCM** (کلید غیرقابل استخراج) | ‏**ECDH P-256 + HKDF-SHA256 + AES-256-GCM** |
+| **پیام‌رسان سبک (کاربران ثبت‌شده)** | ‏**ECDH P-256 + HKDF-SHA256 + AES-256-GCM** | ‏**ECDH P-256 + HKDF-SHA256 + AES-256-GCM** |
+| **آگاهی سرور از کلید اتاق** | **صفر مطلق** (فقط `#k=` یا پاکت رمزنگاری‌شده؛ کلید ساده با `400` رد می‌شود) | **صفر مطلق** (فقط `#k=` یا پاکت رمزنگاری‌شده؛ کلید ساده با `400` رد می‌شود) |
 | **تأیید اصالت (ضد MITM)‏** | نمایش **Safety Code** (‏SHA-256)‏ داخل اتاق | نمایش **Safety Code** (‏SHA-256)‏ داخل اتاق |
 
 **سخت‌سازی‌های اضافه:**
@@ -111,31 +114,28 @@ flowchart LR
 
 | سرویس | پورت / بازه | پروتکل | وضعیت دسترسی |
 | :--- | :--- | :--- | :--- |
-| رابط وب، API و `/turn-rtc` (‏`webinar-lk-web`‏) | `127.0.0.1:18440` | TCP | فقط لوکال (پشت Nginx `443`‏) |
+| رابط وب، API‏، `/events` و `/turn-rtc` (‏`webinar-lk-web`‏) | `127.0.0.1:18440` | TCP | فقط لوکال (پشت Nginx `443`‏) |
 | سیگنالینگ LiveKit (‏`webinar-lk-sfu`‏) | `127.0.0.1:18880` | TCP | فقط لوکال (فقط مسیر `/rtc` پشت Nginx؛ `/twirp` بسته است) |
 | مدیای LiveKit (‏fallback)‏ | `18881` | TCP | فایروال (فقط در صورت روشن بودن LiveKit)‏ |
 | مدیای اصلی LiveKit (‏**UDP Mux**)‏ | `18882` | UDP | فایروال (فقط در صورت روشن بودن LiveKit)‏ |
 | ‏`coturn` داکری STUN/TURN (‏`webinar-turn`‏) | `18900` | UDP + TCP | فایروال (فقط در صورت روشن بودن TURN)‏ |
-| ‏`coturn` داکری **TURNS (‏TLS + DTLS)‏** | `18901` | TCP + UDP | فایروال (فقط با گواهی SSL در `coturn/certs/`‏) |
-| بازه Relay در `coturn` داکری | `18910–18940` | UDP | فایروال (فقط ۳۱ پورت) |
+| ‏`coturn` داکری **TURNS (‏TLS)‏** | `18901` | TCP (+ UDP) | فایروال (فقط با گواهی SSL در `coturn/certs/`‏) |
+| بازه Relay در `coturn` داکری | `18910–18999` | UDP | فایروال (۹۰ پورت کاملاً ایزوله) |
 
 ✅ **هیچ تداخلی با سرویس‌های قبلی شما ندارد:** Nginx (‏`80/443`‏)، Matrix Synapse (‏`8008/8448/8090/9000`‏)، `coturn` اصلی (‏`3478/5349/49152–65535`‏)، Element LiveKit (‏`7880–7882/50000–60000`‏) و پورت‌های موقت لینوکس (‏`32768–60999`‏).
 
 ---
 
-## ⚙️ امکانات کلیدی نسخه ۲.۳
+## ⚙️ امکانات کلیدی نسخه ۳.۰
 
-- 🔁 **پشتیبانی دو موتوره:** انتخاب بین **LiveKit SFU** و **TURN / TURNS Mesh** در لابی؛ اگر سرور یکی را خاموش کند، کلاینت خودکار گزینه‌اش را غیرفعال می‌کند.
-- 🌐 **روشن / خاموش کردن نسخه وب:** با `WEB_CLIENT_ENABLED=false` رابط مرورگر بسته می‌شود (‏`403`‏) و فقط کلاینت‌های نصبی ویندوز/لینوکس کار می‌کنند.
-- 🔐 **احراز هویت دوحالته (‏`AUTH_MODE=both|registered|guest`‏):**
-  - **کاربران ثبت‌شده:** آدرس سرور ← **کد تأیید سرور (‏Pairing Code)‏** ← نام کاربری/رمز عبور تعریف‌شده توسط ادمین ← امکان تغییر رمز عبور (باطل‌کردن نشست‌های قبلی).
-  - **مهمان:** ورود صرفاً با لینک دعوت زمان‌دار و دارای سقف استفاده (‏`?room=...&invite=...#k=...`‏) یا رمز عبور اتاق.
-- 🖥️ **اشتراک صفحه، تک‌پنجره و صدای مستقل دسکتاپ:**
-  - انتخاب تصویر بندانگشتی یک پنجره یا کل صفحه در دسکتاپ.
-  - دکمه اختصاصی **`Audio`** برای ارسال **صدای دسکتاپ بدون ویدیو** (پشتیبانی بومی loopback در ویندوز) یا همزمان با صفحه + اسلایدر کنترل ولوم.
-- 💬 **پیام‌رسان سبک E2EE:** ویژه کاربران ثبت‌شده (سرور فقط متن رمزنگاری‌شده ذخیره می‌کند).
-- ♟️ **میز شطرنج دونفره رمزنگاری‌شده (‏E2EE)‏:** پیاده‌سازی‌شده روی کتابخانه استاندارد `chess.js` بدون هیچ CDN خارجی؛ مهره‌های برداری Staunton‏، ۳ تم صفحه (`Slate`‏، `Wood`‏، `Emerald`)‏، حرکت با کلیک و Drag-and-Drop‏، نمایش خانه‌های مجاز و کیش، ارتقای پیاده، ساعت شطرنج (`∞`‏، `3+2`‏، `5+0`‏، `10+0`)‏، مهره‌های زده‌شده و برتری متریال، تاریخچه حرکات SAN‏، پیشنهاد مساوی/تسلیم/بازی مجدد با جابه‌جایی رنگ، افکت صوتی سبک و تماشای زنده برای ۲ عضو دیگر — همگی روی کانال داده رمزنگاری‌شده (‏LiveKit و TURN Mesh)‏.
-- 🔑 **تولید خودکار کلید ۲۵۶ بیتی** + **ابزارهای کاربردی وبینار:** دست‌بالا، واکنش سریع، پین گوینده، لیست اعضا، **Mute All**‏، قفل اتاق، Push-to-Talk (نگه‌داشتن `Space` هنگام میوت)، تایمر جلسه و وایت‌برد برداری سبک.
+- 🚀 **ویزارد راه‌اندازی اولیه ادمین (گرافیکی):** در اولین اتصال به سرور تازه، کد تأیید سرور را یک‌بار داخل کلاینت وارد کرده و حساب ادمین را بدون نیاز به CLI می‌سازید.
+- 👤 **ورود ساده کاربران و پنل گرافیکی ادمین:** کاربران عادی فقط با **نام کاربری و رمز عبور** وارد می‌شوند (بدون نیاز به کد تأیید!). ادمین از دکمه **`Users`** کاربران را می‌سازد، رمزشان را ریست یا حذف می‌کند.
+- 🔄 **اعمال آنی تغییرات بدون ری‌استارت:** فایل `state.json` به‌صورت خودکار **Hot-Reload** می‌شود؛ حتی اگر با CLI کاربر بسازید، دیگر نیازی به ری‌استارت کانتینر نیست!
+- 📞 **تماس یک‌به‌یک با زنگ خوردن + تبدیل به گروهی:** نمایش وضعیت آنلاین از طریق `/events`‏، زنگ خوردن داخل برنامه و اعلان سیستم‌عامل در دسکتاپ، دکمه **`+ Add`** داخل تماس برای اضافه‌کردن همکاران، و اتاق‌های گروهی ثابت وبینار.
+- 🔐 **تبادل کاملاً خودکار کلید E2EE:** کلید اتاق با **ECDH P-256 + HKDF-SHA256 + AES-256-GCM** در پس‌زمینه بین اعضا ردوبدل می‌شود؛ دیگر هیچ نیازی به ساخت و کپی‌کردن دستی رمز بین دو کاربر نیست!
+- 🔁 **پشتیبانی دو موتوره + حل خودکار تداخل:** اگر کاربر اول روی LiveKit و کاربر دوم روی TURN باشد، کلاینت به‌صورت خودکار به موتور اتاق فعال سوئیچ می‌کند (‏HTTP `409 engineConflict`‏).
+- ⚡ **بهینه‌سازی تأخیر و رفع باگ‌های انتقال:** حذف simulcast سه‌لایه برای وبینارهای ۴ نفره (حذف مصرف اضافه آپلود و فریز اولیه)، فیلتر کامل دوطرفه کاندیدهای UDP در حالت **`tcp`** (جلوگیری از دورزدن `prflx`)، و نصف‌کردن allocationهای `coturn` (‏`≤12` به جای `24` در تماس ۴ نفره).
+- ♟️ **رفع باگ‌های دسکتاپ:** اصلاح کامل تم‌های **Wood** و **Emerald** شطرنج روی دسکتاپ، پنجره متعادل و تب‌بندی‌شده اشتراک صفحه (`Screens` / `Windows`) با اسکرول‌بار باریک و تصاویر JPEG سریع، حفظ صدای میکروفون هنگام اشتراک صدای دسکتاپ، کش رم فایل‌های استاتیک و حذف افکت‌های سنگین blur/drop-shadow.
 
 ---
 
@@ -218,8 +218,7 @@ sudo ufw allow 18882/udp comment "webinar-livekit-udp"
 sudo ufw allow 18900/tcp comment "webinar-turn-tcp"
 sudo ufw allow 18900/udp comment "webinar-turn-udp"
 sudo ufw allow 18901/tcp comment "webinar-turns-tls"
-sudo ufw allow 18901/udp comment "webinar-turns-dtls"
-sudo ufw allow 18910:18940/udp comment "webinar-turn-relay"
+sudo ufw allow 18910:18999/udp comment "webinar-turn-relay"
 ```
 
 </div>
@@ -248,6 +247,8 @@ sudo certbot --nginx -d webinar.example.com
 <div dir="rtl">
 
 *(اگر فایل سرت دستی دارید، در بلوک `listen 443 ssl;` مسیر `ssl_certificate` و `ssl_certificate_key` را قرار دهید.)*
+
+> **در حال ارتقا از نسخه ۲.x هستید؟** حتماً بلاک جدید `location /events` را از فایل `nginx/livekit-webinar.conf.tpl` به `/etc/nginx/sites-available/livekit-webinar.conf` اضافه و Nginx را reload کنید تا وضعیت آنلاین و زنگ خوردن تماس یک‌به‌یک فعال شوند.
 
 ### گام ۶ — اجرای استک با Docker Compose
 
@@ -299,16 +300,25 @@ sudo ss -tulnp | grep -E ':(18440|18880|18881|18882|18900|18901)\b'
 
 | حالت | پروتکل و پورت | کاربرد | توضیح |
 | :--- | :--- | :--- | :--- |
-| ‏**`auto`** *(پیش‌فرض)* | ‏**UDP مستقیم (‏`18882`‏)** و fallback خودکار | شبکه‌های عادی | سریع‌ترین حالت و کمترین تأخیر |
-| **`tcp`** | ‏**ICE/TCP (‏`18881`‏)** یا **TURN TCP (‏`18900`‏)** | وقتی UDP بسته است | پایدارتر، با تأخیر کمی بیشتر |
-| **`tls`** | ‏**TLS / DTLS** (‏`18901` یا `443` خارجی) | فایروال‌های سخت‌گیر | بسته‌ها رمزنگاری می‌شوند (روی TCP/443 شبیه HTTPS دیده می‌شود) |
+| ‏**`auto`** *(پیش‌فرض)* | ‏**UDP مستقیم (‏`18882`‏)** بدون تزریق relay و با یک استریم سبک | شبکه‌های عادی | سریع‌ترین حالت و کمترین تأخیر |
+| **`tcp`** | ‏**ICE/TCP دوطرفه سخت‌گیرانه (‏`18881`‏)** (مسدودسازی کاندیدهای UDP محلی و راه‌دور) | وقتی UDP بسته است | پایدارتر و بدون دورزدن `prflx` |
+| **`tls`** | ‏**TLS روی TCP** (‏`18901` یا `443` خارجی) | فایروال‌های سخت‌گیر | بسته‌ها رمزنگاری می‌شوند (روی TCP/443 شبیه HTTPS دیده می‌شود) |
 
 - مقدار پیش‌فرض سرور در `.env` با `DEFAULT_TRANSPORT_MODE` و `FORCE_TRANSPORT_MODE` تعیین می‌شود.
-- کاربر هر زمان می‌تواند از بخش **Settings ‏← Connection / Transport mode** حالت دلخواه را دستی تغییر دهد.
+- کاربر هر زمان می‌تواند از بخش **Settings ‏← Connection / Transport mode** حالت دلخواه را دستی تغییر دهد (مگر اینکه سرور با `FORCE_TRANSPORT_MODE=true` آن را اجباری کرده باشد).
+
+> **نکته صادقانه درباره DTLS در برابر TCP/TLS:** مرورگرهای Chromium و Electron آدرس `turns:...?transport=udp` (‏DTLS‏) را نادیده گرفته و به‌صورت خاموش روی `turns:...?transport=tcp` (**TCP/TLS**) وصل می‌شوند. نسخه ۳.۰ آدرس‌های تکراری `?transport=udp` را حذف کرد تا allocationهای `coturn` نصف شوند (‏`≤12` به جای `24`‏) و وضعیت اتصال را صادقانه نمایش دهد.
 
 ---
 
-## 👤 مدیریت کاربران، کد تأیید سرور و لینک دعوت
+## 👤 ویزارد راه‌اندازی ادمین، مدیریت کاربران و لینک دعوت
+
+**روش پیشنهادی (نسخه ۳.۰ — بدون نیاز به CLI):**
+1. کلاینت وب یا دسکتاپ را به سرور تازه (`0` کاربر) متصل کنید.
+2. کد تأیید سرور را یک‌بار وارد کرده و **اولین حساب ادمین** را گرافیکی بسازید.
+3. از دکمه **`Users`** داخل لابی، کاربران جدید بسازید، رمزشان را ریست یا حذف کنید. کاربران عادی فقط با **نام کاربری و رمز عبور** وارد می‌شوند!
+
+**روش اختیاری با CLI** *(بدون نیاز به ری‌استارت کانتینر — `state.json` به‌صورت خودکار Hot-Reload می‌شود)*:
 
 </div>
 
@@ -316,19 +326,21 @@ sudo ss -tulnp | grep -E ':(18440|18880|18881|18882|18900|18901)\b'
 
 ```bash
 # Commands
-# نمایش یا تغییر کد تأیید سرور (Pairing Code)
+# نمایش یا تغییر کد تأیید سرور (Pairing/Setup Code)
 docker exec -it webinar-lk-web node scripts/admin.js show-pairing-code
 docker exec -it webinar-lk-web node scripts/admin.js rotate-pairing-code
 
 # ساخت، مشاهده، ریست رمز و حذف کاربر
-docker exec -it webinar-lk-web node scripts/admin.js add-user alice 'StrongPass123!' "Alice" admin
-docker exec -it webinar-lk-web node scripts/admin.js add-user bob 'StrongPass456!' "Bob" user
+# Syntax: add-user <username> <password> [admin|host|user] [displayName]
+docker exec -it webinar-lk-web node scripts/admin.js add-user alice 'StrongPass123!' admin "Alice"
+docker exec -it webinar-lk-web node scripts/admin.js add-user bob 'StrongPass456!' user "Bob"
 docker exec -it webinar-lk-web node scripts/admin.js list-users
 docker exec -it webinar-lk-web node scripts/admin.js reset-password bob 'NewPass789!'
 docker exec -it webinar-lk-web node scripts/admin.js delete-user bob
 
 # ساخت، مشاهده و لغو لینک دعوت مهمان (مثلاً ۲۴ ساعت اعتبار و ۴ بار استفاده)
-docker exec -it webinar-lk-web node scripts/admin.js create-invite team-room guest 24 4
+# Syntax: create-invite <room> [ttlHours=24] [maxUses=4] [guest|host]
+docker exec -it webinar-lk-web node scripts/admin.js create-invite team-room 24 4 guest
 docker exec -it webinar-lk-web node scripts/admin.js list-invites
 docker exec -it webinar-lk-web node scripts/admin.js revoke-invite <INVITE_ID>
 ```
@@ -345,10 +357,10 @@ docker exec -it webinar-lk-web node scripts/admin.js revoke-invite <INVITE_ID>
 
 | سیستم‌عامل | فایل | توضیح |
 | :--- | :--- | :--- |
-| 🪟 **ویندوز (نصاب)** | `SezarMeet-2.3.0-x64-Setup.exe` | نصاب کامل با شورتکات دسکتاپ و منوی استارت |
-| 🪟 **ویندوز (پرتابل)** | `SezarMeet-2.3.0-x64-Portable.exe` | تک‌فایل بدون نیاز به نصب |
-| 🐧 **لینوکس (‏AppImage)‏** | `SezarMeet-2.3.0-x86_64.AppImage` | اجرای مستقیم با `chmod +x` |
-| 🐧 **لینوکس (‏Debian/Ubuntu)‏** | `SezarMeet-2.3.0-amd64.deb` | نصب با `sudo apt install ./SezarMeet-2.3.0-amd64.deb` |
+| 🪟 **ویندوز (نصاب)** | `SezarMeet-3.0.0-x64-Setup.exe` | نصاب کامل با شورتکات دسکتاپ و منوی استارت |
+| 🪟 **ویندوز (پرتابل)** | `SezarMeet-3.0.0-x64-Portable.exe` | تک‌فایل بدون نیاز به نصب |
+| 🐧 **لینوکس (‏AppImage)‏** | `SezarMeet-3.0.0-x86_64.AppImage` | اجرای مستقیم با `chmod +x` |
+| 🐧 **لینوکس (‏Debian/Ubuntu)‏** | `SezarMeet-3.0.0-amd64.deb` | نصب با `sudo apt install ./SezarMeet-3.0.0-amd64.deb` |
 | 🔍 **چک‌سام** | `SHA256SUMS.txt` | بررسی سلامت فایل‌ها |
 
 **میانبرهای سریع دسکتاپ:** `Ctrl+Shift+M` (میوت میکروفون) ‏· `Ctrl+Shift+V` (قطع/وصل دوربین) · نگه‌داشتن `Space` (‏Push-to-Talk هنگام میوت).
@@ -405,8 +417,9 @@ chmod 600 ~/webinar-backup-*.tar.gz
 | مشکل | علت احتمالی | راه‌حل |
 | :--- | :--- | :--- |
 | **`502 Bad Gateway`** | کانتینر بالا نیامده یا پورت اشتباه است | بررسی با `docker compose ps` و `docker compose logs` |
+| **تماس ورودی زنگ نمی‌خورد / نقطه آنلاین نیست** | بلاک `/events` در Nginx اضافه نشده | افزودن `location /events` از `nginx/livekit-webinar.conf.tpl` و reload کردن Nginx |
 | ‏**`TCP Direct` به‌جای `UDP Direct`** | پورت `18882/udp` بسته است | بازکردن `18882/udp` در `ufw` و فایروال پنل VPS |
-| ‏**`coturn` بدون TLS/DTLS بالا می‌آید** | فایل گواهی در `coturn/certs/` نیست | کپی `fullchain.pem` و `privkey.pem` با `chmod 644` و ری‌استارت |
+| ‏**`coturn` بدون TLS بالا می‌آید** | فایل گواهی در `coturn/certs/` نیست | کپی `fullchain.pem` و `privkey.pem` با `chmod 644` و ری‌استارت |
 | **`403 Web client is disabled`** | ‏`WEB_CLIENT_ENABLED=false` است | با کلاینت دسکتاپ وصل شوید یا مقدار را `true` کنید |
 | **هشدار عدم تطابق کلید E2EE** | کلید `#k=` متفاوت بوده | دقیقاً با همان لینک دعوت وارد شوید و Safety Code را مقایسه کنید |
 
@@ -429,7 +442,7 @@ sudo ufw delete allow 18900/tcp
 sudo ufw delete allow 18900/udp
 sudo ufw delete allow 18901/tcp
 sudo ufw delete allow 18901/udp
-sudo ufw delete allow 18910:18940/udp
+sudo ufw delete allow 18910:18999/udp
 ```
 
 </div>

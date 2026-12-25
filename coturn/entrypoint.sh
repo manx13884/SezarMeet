@@ -7,7 +7,7 @@ TURN_REALM="${TURN_REALM:-${APP_DOMAIN:-webinar.local}}"
 TURN_PORT="${TURN_PORT:-18900}"
 TURN_TLS_PORT="${TURN_TLS_PORT:-18901}"
 TURN_MIN_PORT="${TURN_MIN_PORT:-18910}"
-TURN_MAX_PORT="${TURN_MAX_PORT:-18940}"
+TURN_MAX_PORT="${TURN_MAX_PORT:-18999}"
 TURN_SECRET="${TURN_SECRET:-}"
 TURN_EXTERNAL_IP="${TURN_EXTERNAL_IP:-}"
 TURN_CERT_FILE="${TURN_CERT_FILE:-/certs/fullchain.pem}"
@@ -32,9 +32,9 @@ fingerprint
 use-auth-secret
 static-auth-secret=${TURN_SECRET}
 stale-nonce=600
-total-quota=100
-user-quota=12
-max-bps=3000000
+total-quota=200
+user-quota=32
+max-bps=8000000
 no-cli
 no-multicast-peers
 log-file=stdout

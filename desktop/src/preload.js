@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   listScreenSources: () => ipcRenderer.invoke('screen:list-sources'),
   selectScreenSource: (selection) => ipcRenderer.invoke('screen:select-source', selection),
   clearScreenSource: () => ipcRenderer.invoke('screen:clear-source'),
+  showNotification: (title, body) => ipcRenderer.invoke('notify:show', { title, body }),
 
   onToggleMic: (cb) => ipcRenderer.on('shortcut:toggle-mic', () => cb()),
   onToggleCam: (cb) => ipcRenderer.on('shortcut:toggle-cam', () => cb()),

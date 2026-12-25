@@ -343,6 +343,43 @@ server {
         proxy_connect_timeout 10s;
         proxy_buffering off;
         proxy_request_buffering off;
+        tcp_nodelay on;
+    }
+
+    # سیگنالینگ WebSocket موتور دوم TURN/TURNS Mesh
+    location /turn-rtc {
+        proxy_pass http://127.0.0.1:18440;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $webinar_lk_connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_connect_timeout 10s;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        tcp_nodelay on;
+    }
+
+    # حضور آنلاین کاربران و زنگ خوردن تماس‌های یک‌به‌یک و گروهی (v3.0)
+    location /events {
+        proxy_pass http://127.0.0.1:18440;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $webinar_lk_connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_connect_timeout 10s;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        tcp_nodelay on;
     }
 
     # رابط وب و API صدور توکن
@@ -575,37 +612,39 @@ TURN_TLS_SECRET=
 > [!TIP]
 > وقتی `WEB_CLIENT_ENABLED=false` باشد، بازکردن دامنه در مرورگر پیام `403 — Web client is disabled` می‌دهد، اما تمامی مسیرهای `/api/*` و `/rtc` برای **کلاینت‌های نصبی Windows و Linux** کاملاً فعال باقی می‌مانند.
 
-**مدیریت کاربران، کد تأیید سرور و لینک‌های دعوت با CLI:**
+**مدیریت کاربران، کد تأیید سرور و لینک‌های دعوت با CLI (اختیاری — تغییرات بدون نیاز به ری‌استارت Hot-Reload می‌شوند):**
 
 ```bash
 # Commands
-# نمایش یا چرخاندن کد تأیید سرور (Pairing Code)
+# نمایش یا چرخاندن کد تأیید سرور (Pairing/Setup Code)
 docker exec -it webinar-lk-web node scripts/admin.js show-pairing-code
 docker exec -it webinar-lk-web node scripts/admin.js rotate-pairing-code
 
 # افزودن کاربر / مشاهده لیست / ریست رمز عبور
-docker exec -it webinar-lk-web node scripts/admin.js add-user ali 'StrongPass123!' "Ali" user
+# Syntax: add-user <username> <password> [admin|host|user] [displayName]
+docker exec -it webinar-lk-web node scripts/admin.js add-user ali 'StrongPass123!' user "Ali"
 docker exec -it webinar-lk-web node scripts/admin.js list-users
 docker exec -it webinar-lk-web node scripts/admin.js reset-password ali 'NewPass456!'
 
 # ساخت لینک دعوت مهمان زمان‌دار (مثلاً 24 ساعت، حداکثر 4 بار استفاده)
-docker exec -it webinar-lk-web node scripts/admin.js create-invite team-room guest 24 4
+# Syntax: create-invite <room> [ttlHours=24] [maxUses=4] [guest|host]
+docker exec -it webinar-lk-web node scripts/admin.js create-invite team-room 24 4 guest
 docker exec -it webinar-lk-web node scripts/admin.js list-invites
 ```
 
 ---
 
-### ۵. موتور دوم تماس: سرور `coturn` مستقل داخل Docker (نسخه ۲.۲ — با TLS و DTLS)‏
+### ۵. موتور دوم تماس: سرور `coturn` مستقل داخل Docker (نسخه ۳.۰ — با TLS)‏
 
 برای مواقعی که **LiveKit** به‌دلیل محدودیت شبکه یا هر دلیل دیگری عملکرد مناسبی ندارد، یک سرور **coturn کاملاً مستقل داخل Docker** (‏`webinar-turn`‏) با پورت‌های غیردیفالت و بدون هیچ تداخلی با `coturn` اصلی سرور (متصل به Matrix/Element)‏ اضافه شده است:
 
 | سرویس / پورت | مقدار پیش‌فرض | توضیح |
 | :--- | :--- | :--- |
 | ‏STUN / TURN (‏UDP و TCP)‏ | `18900` | پورت غیرپیش‌فرض (تداخلی با `3478` ندارد) |
-| ‏**TURNS (‏TLS/TCP و DTLS/UDP)‏** | `18901` | رمزنگاری‌شده با گواهی SSL (تداخلی با `5349` ندارد) |
-| بازه پورت Relay | `18910–18940/udp` | فقط ۳۱ پورت (خارج از بازه `49152–65535` و `50000–60000`‏) |
+| ‏**TURNS (‏TLS/TCP)‏** | `18901` | رمزنگاری‌شده با گواهی SSL (تداخلی با `5349` ندارد؛ Chromium از TCP/TLS استفاده می‌کند) |
+| بازه پورت Relay | `18910–18999/udp` | ۹۰ پورت کاملاً ایزوله (خارج از بازه `49152–65535` و `50000–60000`‏) |
 
-**راه‌اندازی TLS/DTLS برای `coturn` داکری:**
+**راه‌اندازی TLS برای `coturn` داکری:**
 ```bash
 sudo cp /etc/letsencrypt/live/webinar.example.com/fullchain.pem /opt/livekit-webinar/coturn/certs/fullchain.pem
 sudo cp /etc/letsencrypt/live/webinar.example.com/privkey.pem /opt/livekit-webinar/coturn/certs/privkey.pem
@@ -615,8 +654,7 @@ sudo chmod 644 /opt/livekit-webinar/coturn/certs/fullchain.pem /opt/livekit-webi
 sudo ufw allow 18900/tcp comment "webinar-turn-tcp"
 sudo ufw allow 18900/udp comment "webinar-turn-udp"
 sudo ufw allow 18901/tcp comment "webinar-turns-tls"
-sudo ufw allow 18901/udp comment "webinar-turns-dtls"
-sudo ufw allow 18910:18940/udp comment "webinar-turn-relay"
+sudo ufw allow 18910:18999/udp comment "webinar-turn-relay"
 ```
 
 **خاموش / روشن کردن مستقل هر موتور (صرفه‌جویی در RAM و پورت):**
@@ -647,7 +685,7 @@ docker compose up -d --build --remove-orphans
 ```
 
 > [!NOTE]
-> در Nginx باید یک بلاک `location /turn-rtc` هم (مطابق `nginx/livekit-webinar.conf.tpl`‏) به `http://127.0.0.1:18440` فوروارد شود تا سیگنالینگ WebSocket موتور TURN/TURNS Mesh روی همان پورت `443` عبور کند. کلاینت‌های وب و دسکتاپ به‌صورت خودکار با سرور هماهنگ می‌شوند و اگر یکی از دو موتور خاموش باشد، دکمه‌اش را غیرفعال می‌کنند.
+> در Nginx باید بلاک‌های `location /turn-rtc` و `location /events` (مطابق `nginx/livekit-webinar.conf.tpl`‏) به `http://127.0.0.1:18440` فوروارد شوند تا سیگنالینگ TURN/TURNS Mesh و حضور آنلاین/زنگ خوردن تماس‌های یک‌به‌یک روی همان پورت `443` عبور کنند. کلاینت‌های وب و دسکتاپ به‌صورت خودکار با سرور هماهنگ می‌شوند و اگر یکی از دو موتور خاموش باشد، دکمه‌اش را غیرفعال می‌کنند.
 
 ---
 

@@ -241,6 +241,27 @@
     return new TextDecoder().decode(plainBuf);
   }
 
+  async function wrapRoomKey(senderPrivateKey, senderPublicJwk, recipientPubJwk, rawRoomKey) {
+    const enc = await encryptDirectMessage(senderPrivateKey, recipientPubJwk, rawRoomKey);
+    return {
+      ciphertext: enc.ciphertext,
+      iv: enc.iv,
+      senderPubJwk: { kty: senderPublicJwk.kty, crv: senderPublicJwk.crv, x: senderPublicJwk.x, y: senderPublicJwk.y },
+    };
+  }
+
+  async function unwrapRoomKey(recipientPrivateKey, keyEnvelope) {
+    if (!keyEnvelope || !keyEnvelope.senderPubJwk || !keyEnvelope.ciphertext || !keyEnvelope.iv) {
+      throw new Error('Missing encrypted room key envelope.');
+    }
+    return decryptDirectMessage(
+      recipientPrivateKey,
+      keyEnvelope.senderPubJwk,
+      keyEnvelope.ciphertext,
+      keyEnvelope.iv
+    );
+  }
+
   global.WebinarE2EE = {
     MIN_KEY_LENGTH,
     checkSupport,
@@ -253,5 +274,7 @@
     getOrCreateIdentityKeyPair,
     encryptDirectMessage,
     decryptDirectMessage,
+    wrapRoomKey,
+    unwrapRoomKey,
   };
 })(window);

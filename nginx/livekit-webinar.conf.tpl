@@ -64,6 +64,24 @@ server {
         tcp_nodelay on;
     }
 
+    # Authenticated user presence, 1:1 call ringing & group invite events
+    location /events {
+        proxy_pass http://127.0.0.1:__APP_PORT__;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $webinar_lk_connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_connect_timeout 10s;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        tcp_nodelay on;
+    }
+
     # Webinar web UI and token API
     location / {
         proxy_pass http://127.0.0.1:__APP_PORT__;

@@ -184,7 +184,7 @@
     const hint = $('engine-status-hint');
     if (hint) {
       hint.textContent = state.callEngine === 'turn'
-        ? (state.config.engines?.turn?.tlsEnabled ? `Mesh · TLS/DTLS :${state.config.engines.turn.tlsPort}` : `Mesh · :${state.config.engines?.turn?.port || 18900}`)
+        ? (state.config.engines?.turn?.tlsEnabled ? `Mesh · TLS :${state.config.engines.turn.tlsPort}` : `Mesh · :${state.config.engines?.turn?.port || 18900}`)
         : 'SFU · E2EE';
     }
   }
@@ -196,7 +196,7 @@
     $('setting-transport').value = state.transportOverride || '';
     const note = [];
     if (state.config.transport.forceMode) {
-      note.push(`Server default: ${state.config.transport.defaultMode.toUpperCase()} (enforced unless overridden).`);
+      note.push(`Server policy enforces ${state.config.transport.defaultMode.toUpperCase()}.`);
     }
     if (!state.config.transport.turnTlsConfigured) {
       note.push('TURN/TLS is not configured on this server; TCP/TLS falls back to ICE/TCP.');
@@ -371,13 +371,18 @@
       const me = await apiReq('/api/auth/me', { authorization: `Bearer ${state.sessionToken}` });
       if (me.ok && me.data?.user) {
         state.user = me.data.user;
+        if (me.data.eventsWsUrl) state.config.eventsWsUrl = me.data.eventsWsUrl;
         await initCompanionCrypto();
+        initHub();
+        state.hub?.connectEvents();
+        state.hub?.refresh();
       } else {
         state.sessionToken = '';
         state.user = null;
         await API.setPrefs({ sessionToken: '' });
       }
     }
+    initHub();
 
     if (state.config.authMode === 'registered') state.activeTab = 'account';
     else if (state.config.authMode === 'guest') state.activeTab = 'guest';
@@ -390,6 +395,46 @@
     updateTransportChip();
     if (showToast) toast(`Connected to ${brand}.`, 'ok');
     return true;
+  }
+
+  function initHub() {
+    if (state.hub || !window.SezarHub) return;
+    state.hub = new window.SezarHub({
+      api: (path, init = {}) => apiReq(path, init),
+      getSessionToken: () => state.sessionToken,
+      getUser: () => state.user,
+      getKeyPair: () => state.dmKeyPair,
+      getDefaultEngine: () => state.callEngine,
+      getEventsWsUrl: () => {
+        if (state.config.eventsWsUrl) return state.config.eventsWsUrl;
+        if (!state.serverUrl) return '';
+        const u = new URL(state.serverUrl);
+        u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+        u.pathname = '/events';
+        return u.toString();
+      },
+      getActiveRoom: () => ({
+        inRoom: Boolean(state.room),
+        room: state.roomName,
+        engine: state.activeEngine,
+        e2eeKey: state.e2eeKey,
+      }),
+      onJoinRoom: async ({ room, engine, e2eeKey, video }) => {
+        if (state.room) return toast('Leave the current call first to switch rooms.', 'err');
+        $('join-room').value = room;
+        $('join-e2ee-key').value = e2eeKey;
+        state.callEngine = engine === 'turn' && state.config.engines?.turn?.enabled ? 'turn' : 'livekit';
+        state.previewCamOn = Boolean(video);
+        state.activeTab = 'account';
+        syncEngineUI();
+        await joinRoom({ overrideRoom: room, overrideEngine: state.callEngine, overrideKey: e2eeKey, overrideVideo: video });
+      },
+      onToast: (m, t) => toast(m, t),
+      onNotify: (title, body) => API.showNotification?.(title, body),
+      onDmEvent: () => { if (state.dmActivePeer) loadDmMessages(); },
+      openModal: (id) => openModal(id),
+      closeModal: (id) => closeModal(id),
+    });
   }
 
   async function verifyLoadedInvite(token) {
@@ -409,10 +454,13 @@
   function updateAuthUI() {
     $('server-connect-form').classList.toggle('hidden', state.serverConnected);
     $('connected-server-bar').classList.toggle('hidden', !state.serverConnected);
+    $('setup-admin-form')?.classList.add('hidden');
     $('pair-form').classList.add('hidden');
     $('login-form').classList.add('hidden');
     $('join-form').classList.add('hidden');
     $('signed-in-bar').classList.add('hidden');
+    $('signed-in-hub')?.classList.add('hidden');
+    $('open-admin-btn')?.classList.add('hidden');
     $('guest-access-fields').classList.add('hidden');
     $('lobby-dm-btn').classList.toggle('hidden', !state.user || !state.serverConnected);
     $('change-pw-form').classList.toggle('hidden', !state.user || !state.serverConnected);
@@ -423,20 +471,27 @@
     }
 
     const mode = state.config.authMode;
-    $('auth-tabs').classList.toggle('hidden', mode !== 'both');
+    const needsSetup = Boolean(state.config.needsAdminSetup && mode !== 'guest' && !state.user);
+    const showTabs = mode === 'both' && (!needsSetup || state.config.hasLegacyPasswords);
+    $('auth-tabs').classList.toggle('hidden', !showTabs);
     $('tab-account').classList.toggle('active', state.activeTab === 'account');
     $('tab-guest').classList.toggle('active', state.activeTab === 'guest');
+
+    if (needsSetup && (state.activeTab === 'account' || !state.config.hasLegacyPasswords)) {
+      $('setup-admin-form')?.classList.remove('hidden');
+      return;
+    }
 
     if (state.activeTab === 'account' && mode !== 'guest') {
       if (state.user) {
         $('join-form').classList.remove('hidden');
         $('signed-in-bar').classList.remove('hidden');
+        $('signed-in-hub')?.classList.remove('hidden');
+        $('open-admin-btn')?.classList.toggle('hidden', state.user.role !== 'admin');
         $('signed-in-name').textContent = `${state.user.displayName} (@${state.user.username})`;
         $('signed-in-role').textContent = state.user.role;
         $('join-name-field').classList.add('hidden');
         $('join-name').required = false;
-      } else if (state.config.requiresPairing && !state.deviceToken) {
-        $('pair-form').classList.remove('hidden');
       } else {
         $('login-form').classList.remove('hidden');
       }
@@ -564,6 +619,32 @@
       updateAuthUI();
     });
 
+    $('setup-admin-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showLobbyError('');
+      const pairingCode = $('setup-pairing-code').value.trim();
+      const username = $('setup-username').value.trim();
+      const displayName = $('setup-display-name').value.trim();
+      const password = $('setup-password').value;
+      const res = await apiReq('/api/auth/setup-admin', {
+        method: 'POST',
+        body: { pairingCode, username, displayName, password },
+      });
+      if (!res.ok) return showLobbyError(res.data?.error || 'Admin setup failed.');
+      state.config.needsAdminSetup = false;
+      state.sessionToken = res.data.sessionToken;
+      state.deviceToken = res.data.deviceToken || '';
+      state.user = res.data.user;
+      await API.setPrefs({ sessionToken: state.sessionToken, deviceToken: state.deviceToken });
+      $('setup-password').value = '';
+      await initCompanionCrypto();
+      initHub();
+      state.hub?.connectEvents();
+      state.hub?.refresh();
+      toast(`Admin account @${state.user.username} created! Click "Users" to add teammates.`, 'ok');
+      updateAuthUI();
+    });
+
     $('pair-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       showLobbyError('');
@@ -584,22 +665,18 @@
       const password = $('login-password').value;
       const res = await apiReq('/api/auth/login', {
         method: 'POST',
-        deviceToken: state.deviceToken,
         body: { username, password },
       });
-      if (!res.ok) {
-        if (res.data?.needsPairing) {
-          state.deviceToken = '';
-          await API.setPrefs({ deviceToken: '' });
-          updateAuthUI();
-        }
-        return showLobbyError(res.data?.error || 'Sign-in failed.');
-      }
+      if (!res.ok) return showLobbyError(res.data?.error || 'Sign-in failed.');
       state.sessionToken = res.data.sessionToken;
       state.user = res.data.user;
+      if (res.data.eventsWsUrl) state.config.eventsWsUrl = res.data.eventsWsUrl;
       await API.setPrefs({ sessionToken: state.sessionToken });
       $('login-password').value = '';
       await initCompanionCrypto();
+      initHub();
+      state.hub?.connectEvents();
+      state.hub?.refresh();
       toast(`Signed in as ${state.user.displayName}.`, 'ok');
       updateAuthUI();
     });
@@ -610,6 +687,7 @@
       }
       state.sessionToken = ''; state.user = null;
       state.dmKeyPair = null; state.dmActivePeer = null; state.dmPeers = [];
+      state.hub?.disconnectEvents();
       stopDmPoll();
       await API.setPrefs({ sessionToken: '' });
       updateAuthUI();
@@ -681,7 +759,7 @@
   }
 
   /* ==================== JOIN ROOM ==================== */
-  async function joinRoom() {
+  async function joinRoom(opts = {}) {
     showLobbyError('');
     if (!state.serverConnected) return showLobbyError('Connect to a server first.');
     const support = E2EE.checkSupport();
@@ -689,13 +767,14 @@
 
     const isAccount = Boolean(state.user && state.activeTab === 'account');
     const name = isAccount ? state.user.displayName : $('join-name').value.trim();
-    const room = $('join-room').value.trim().toLowerCase();
+    const room = (opts.overrideRoom || $('join-room').value).trim().toLowerCase();
     const password = $('join-password').value;
-    let e2eeKey = $('join-e2ee-key').value.trim();
+    let e2eeKey = (opts.overrideKey || $('join-e2ee-key').value).trim();
     if (!e2eeKey || e2eeKey.length < E2EE.MIN_KEY_LENGTH) {
       e2eeKey = E2EE.generatePassphrase();
       $('join-e2ee-key').value = e2eeKey;
     }
+    if (opts.overrideVideo === false) state.previewCamOn = false;
     if (!isAccount && name.length < 2) return showLobbyError('Display name must be at least 2 characters.');
 
     const btn = $('join-submit-btn');
@@ -708,11 +787,21 @@
       else if (state.inviteToken) body.inviteToken = state.inviteToken;
       else body.password = password;
 
-      const isTurn = state.callEngine === 'turn' && Boolean(state.config.engines?.turn?.enabled);
-      const endpoint = isTurn ? '/api/turn/session' : '/api/token';
+      let chosenEngine = opts.overrideEngine || state.callEngine;
+      let isTurn = chosenEngine === 'turn' && Boolean(state.config.engines?.turn?.enabled);
+      let endpoint = isTurn ? '/api/turn/session' : '/api/token';
 
       // Zero-knowledge IPC bridge strictly forbids e2eeKey fields!
-      const res = await apiReq(endpoint, { method: 'POST', authorization, body });
+      let res = await apiReq(endpoint, { method: 'POST', authorization, body });
+      if (res.status === 409 && res.data?.engineConflict && res.data?.activeEngine) {
+        chosenEngine = res.data.activeEngine;
+        state.callEngine = chosenEngine;
+        syncEngineUI();
+        isTurn = chosenEngine === 'turn';
+        endpoint = isTurn ? '/api/turn/session' : '/api/token';
+        toast(`Room is active on ${isTurn ? 'TURN/TURNS' : 'LiveKit SFU'} — switching automatically.`, 'ok');
+        res = await apiReq(endpoint, { method: 'POST', authorization, body: { ...body, forceEngine: true } });
+      }
       if (!res.ok) throw new Error(res.data?.error || 'Authentication failed.');
       const data = res.data;
 
@@ -815,6 +904,7 @@
     const isHost = state.role === 'host' && state.hostToken;
     $('host-lock-btn').classList.toggle('hidden', !isHost);
     $('mute-all-btn').classList.toggle('hidden', !isHost);
+    $('add-people-btn')?.classList.toggle('hidden', !state.user);
     if (isHost) updateLockUI();
 
     state.sessionStartedAt = Date.now();
@@ -1027,17 +1117,35 @@
     const screens = sources.filter((s) => s.kind === 'screen');
     const windows = sources.filter((s) => s.kind === 'window');
 
-    const renderGroup = (container, labelEl, list) => {
+    const setTab = (tab) => {
+      const showScreens = tab === 'screens';
+      $('picker-tab-screens')?.classList.toggle('active', showScreens);
+      $('picker-tab-windows')?.classList.toggle('active', !showScreens);
+      $('picker-screens-grid').classList.toggle('hidden', !showScreens);
+      $('picker-windows-grid').classList.toggle('hidden', showScreens);
+    };
+
+    const renderGroup = (container, list, emptyText) => {
       container.innerHTML = '';
-      labelEl.classList.toggle('hidden', list.length === 0);
+      if (!list.length) {
+        const e = document.createElement('div');
+        e.className = 'chat-empty';
+        e.style.gridColumn = '1 / -1';
+        e.textContent = emptyText;
+        container.appendChild(e);
+        return;
+      }
       for (const s of list) {
         const card = document.createElement('button');
         card.type = 'button';
         card.className = 'source-card';
-        const thumb = document.createElement('img');
-        thumb.className = 'source-thumb';
-        thumb.src = s.thumbnail;
-        thumb.alt = s.name;
+        if (s.thumbnail) {
+          const thumb = document.createElement('img');
+          thumb.className = 'source-thumb';
+          thumb.src = s.thumbnail;
+          thumb.alt = s.name;
+          card.appendChild(thumb);
+        }
         const meta = document.createElement('div');
         meta.className = 'source-meta';
         if (s.appIcon) {
@@ -1050,14 +1158,17 @@
         name.className = 'source-name';
         name.textContent = s.name;
         meta.appendChild(name);
-        card.append(thumb, meta);
+        card.appendChild(meta);
         card.addEventListener('click', () => startSelectedScreenShare(s.id));
         container.appendChild(card);
       }
     };
 
-    renderGroup($('picker-screens-grid'), $('picker-screens-label'), screens);
-    renderGroup($('picker-windows-grid'), $('picker-windows-label'), windows);
+    renderGroup($('picker-screens-grid'), screens, 'No displays found.');
+    renderGroup($('picker-windows-grid'), windows, 'No open application windows found.');
+    if ($('picker-tab-screens')) $('picker-tab-screens').onclick = () => setTab('screens');
+    if ($('picker-tab-windows')) $('picker-tab-windows').onclick = () => setTab('windows');
+    setTab('screens');
     openModal('screen-picker-modal');
   }
 
@@ -1068,9 +1179,12 @@
     try {
       await API.selectScreenSource({ id: sourceId, audio: includeAudio, audioOnly: false });
       await state.room.localParticipant.setScreenShareEnabled(true, {
-        audio: includeAudio,
+        audio: includeAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
         contentHint: 'detail',
       });
+      if (state.micOn) {
+        try { await state.room.localParticipant.setMicrophoneEnabled(true); } catch {}
+      }
       state.screenOn = true;
       if (state.wbOpen || state.chessOpen) { state.wbOpen = false; state.chessOpen = false; updateStageMode(); }
       syncDockUI();
@@ -1102,7 +1216,10 @@
 
     try {
       await API.selectScreenSource({ id: 'primary-screen', audio: true, audioOnly: true });
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
       // Discard video track immediately so ONLY standalone desktop audio is transmitted!
       stream.getVideoTracks().forEach((vt) => vt.stop());
       const audioTrack = stream.getAudioTracks()[0];
@@ -1116,8 +1233,12 @@
         name: 'desktop-audio',
         source: LK.Track.Source.ScreenShareAudio,
         dtx: false,
-        red: true,
+        red: false,
       });
+      // Re-assert microphone enabled state so publishing loopback audio never mutes/ducks mic
+      if (state.micOn) {
+        try { await state.room.localParticipant.setMicrophoneEnabled(true); } catch {}
+      }
       state.audioShareTrack = audioTrack;
       state.audioShareOn = true;
       syncDockUI();

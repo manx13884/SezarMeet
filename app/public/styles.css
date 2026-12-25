@@ -439,3 +439,47 @@ body:has(#room-screen:not(.hidden)) .toast-stack { bottom: 60px; }
   .chess-side { width: 100%; max-width: 460px; flex-shrink: 0; }
   .chess-board { height: auto; width: 100%; max-width: 380px; }
 }
+
+/* ==================== v3.0 PERFORMANCE, SCROLLBARS & CALLING HUB ==================== */
+* { scrollbar-width: thin; scrollbar-color: #2b3545 transparent; }
+*::-webkit-scrollbar { width: 6px; height: 6px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: #2b3545; border-radius: 999px; }
+*::-webkit-scrollbar-thumb:hover { background: #3f4d63; }
+
+.tile-name, .wb-toolbar, .modal-backdrop { backdrop-filter: none !important; }
+.chess-piece-svg { filter: none; }
+.chess-sq:hover { filter: none; box-shadow: inset 0 0 0 999px rgba(255,255,255,0.06); }
+
+.hub-section { border: 1px solid var(--border); background: var(--bg-base); border-radius: var(--radius-md); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.hub-head { display: flex; align-items: center; justify-content: space-between; font-size: 10.5px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.hub-list { display: flex; flex-direction: column; gap: 4px; max-height: 155px; overflow-y: auto; }
+.hub-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 6px; background: var(--bg-panel); border: 1px solid var(--border-subtle); font-size: 11.5px; }
+.hub-row-info { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.hub-row-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hub-row-sub { font-size: 10px; color: var(--text-dim); font-family: var(--mono); }
+.hub-row-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.presence-dot { width: 7px; height: 7px; border-radius: 999px; background: #475569; flex-shrink: 0; }
+.presence-dot.online { background: #14b8a6; box-shadow: 0 0 6px rgba(20,184,166,0.7); }
+
+/* Incoming Call Ring Overlay */
+.ring-overlay { position: fixed; inset: 0; background: rgba(6,10,16,0.86); z-index: 90; display: grid; place-items: center; padding: 16px; }
+.ring-card { width: min(340px, 92vw); background: var(--bg-panel); border: 1px solid rgba(20,184,166,0.45); border-radius: 14px; padding: 20px; display: flex; flex-direction: column; align-items: center; gap: 10px; box-shadow: 0 20px 50px rgba(0,0,0,0.6); text-align: center; }
+.ring-avatar { width: 54px; height: 54px; border-radius: 999px; background: var(--accent-soft); color: #5eead4; border: 2px solid var(--accent); display: grid; place-items: center; font-size: 20px; font-weight: 700; animation: ringPulse 1.4s ease-in-out infinite; }
+@keyframes ringPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+.ring-actions { display: flex; gap: 8px; width: 100%; margin-top: 4px; }
+
+/* Admin Table */
+.admin-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.admin-table th { text-align: left; font-size: 10px; text-transform: uppercase; color: var(--text-muted); padding: 5px 6px; border-bottom: 1px solid var(--border); }
+.admin-table td { padding: 6px; border-bottom: 1px solid var(--border-subtle); vertical-align: middle; }
+.admin-scroll { max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-base); }
+.role-pill { display: inline-flex; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; background: var(--bg-elevated); color: var(--text-muted); border: 1px solid var(--border); }
+.role-pill.admin { background: rgba(20,184,166,0.16); color: #5eead4; border-color: rgba(20,184,166,0.38); }
+.role-pill.host { background: rgba(245,158,11,0.14); color: #fcd34d; border-color: rgba(245,158,11,0.35); }
+.member-checks { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px; background: var(--bg-base); }
+.member-check-row { display: flex; align-items: center; gap: 7px; font-size: 11.5px; cursor: pointer; padding: 3px 4px; border-radius: 4px; }
+.member-check-row:hover { background: var(--bg-hover); }
+.setup-banner { padding: 8px 10px; border-radius: var(--radius-sm); background: rgba(20,184,166,0.12); border: 1px solid rgba(20,184,166,0.35); font-size: 11.5px; color: #99f6e4; line-height: 1.45; }
+.btn-xs-icon { height: 24px; padding: 0 7px; font-size: 11px; border-radius: 5px; display: inline-flex; align-items: center; gap: 3px; }
+.modal-admin { max-width: 680px; }

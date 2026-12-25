@@ -37,7 +37,7 @@ services:
       TURN_PORT: "${TURN_PORT:-18900}"
       TURN_TLS_PORT: "${TURN_TLS_PORT:-18901}"
       TURN_MIN_PORT: "${TURN_MIN_PORT:-18910}"
-      TURN_MAX_PORT: "${TURN_MAX_PORT:-18940}"
+      TURN_MAX_PORT: "${TURN_MAX_PORT:-18999}"
       TURN_SECRET: "${TURN_SECRET:-}"
       TURN_EXTERNAL_IP: "${TURN_EXTERNAL_IP:-${LIVEKIT_NODE_IP:-}}"
       TURN_TLS_ENABLED: "${TURN_TLS_ENABLED:-true}"
@@ -47,8 +47,8 @@ services:
     volumes:
       - ./coturn/entrypoint.sh:/usr/local/bin/webinar-turn-entrypoint.sh:ro
       - ./coturn/certs:/certs:ro
-    mem_limit: 256m
-    cpus: 0.75
+    mem_limit: 384m
+    cpus: 1.25
     security_opt:
       - no-new-privileges:true
     logging:
