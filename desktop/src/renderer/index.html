@@ -239,24 +239,29 @@
               </div>
             </div>
 
-            <details class="adv-details">
-              <summary>E2EE Key</summary>
-              <div class="field" style="margin-top:6px;">
-                <label for="join-e2ee-key">
-                  <span>Room key</span>
-                  <button id="gen-key-btn" type="button" class="link-btn">Rotate</button>
-                </label>
-                <div class="input-group">
-                  <input id="join-e2ee-key" class="input mono" type="password" autocomplete="off" />
-                  <button id="toggle-key-vis-btn" type="button" class="icon-btn" title="Show/hide key">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
-                  </button>
+            <div class="sz-disclosure adv-details">
+              <button type="button" class="sz-disclosure-head" aria-expanded="false" aria-controls="adv-e2ee-body">
+                <span>E2EE Key</span>
+                <svg class="sz-disclosure-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+              </button>
+              <div id="adv-e2ee-body" class="sz-disclosure-body hidden">
+                <div class="field" style="margin-top:6px;">
+                  <label for="join-e2ee-key">
+                    <span>Room key</span>
+                    <button id="gen-key-btn" type="button" class="link-btn">Rotate</button>
+                  </label>
+                  <div class="input-group">
+                    <input id="join-e2ee-key" class="input mono" type="password" autocomplete="off" />
+                    <button id="toggle-key-vis-btn" type="button" class="icon-btn" title="Show/hide key">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                    </button>
+                  </div>
                 </div>
               </div>
-            </details>
+            </div>
 
             <div class="zk-note">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -843,6 +848,7 @@
 
   <script src="/vendor/livekit-client.umd.js"></script>
   <script src="/vendor/chess.umd.js"></script>
+  <script src="/shared/js/ui-controls.js"></script>
   <script src="/shared/js/features.js"></script>
   <script src="/shared/js/e2ee.js"></script>
   <script src="/shared/js/transport.js"></script>

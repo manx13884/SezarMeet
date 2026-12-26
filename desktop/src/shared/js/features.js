@@ -458,6 +458,33 @@
         list.scrollTop = list.scrollHeight;
         jumpBtn.classList.add('hidden');
       });
+
+      // Custom right-click context menu on chat messages
+      global.SezarUI?.registerContextMenu?.((target) => {
+        const msgEl = target.closest?.('#chat-messages .chat-msg');
+        if (!msgEl) return null;
+        const msg = this.messages.find((x) => x.id === msgEl.dataset.msgId);
+        if (!msg || msg.deleted) return null;
+        const items = [
+          {
+            type: 'react-row',
+            emojis: CHAT_QUICK_REACTIONS.slice(0, 5),
+            onPick: (em) => this.toggleReaction(msg.id, em),
+          },
+          { type: 'sep' },
+          { label: 'Reply', icon: 'reply', onClick: () => this.startReply(msg) },
+          {
+            label: 'Copy message', icon: 'copy', shortcut: 'Ctrl+C',
+            onClick: async () => { await this.onCopy(msg.text); this.onToast('Copied message.', 'ok'); },
+          },
+        ];
+        if (msg.self) {
+          items.push({ type: 'sep' });
+          items.push({ label: 'Edit', icon: 'edit', onClick: () => this.startEdit(msg) });
+          items.push({ label: 'Delete', icon: 'trash', danger: true, onClick: () => this.deleteOwn(msg.id) });
+        }
+        return items;
+      }, 30);
     }
 
     _emitTyping(active) {

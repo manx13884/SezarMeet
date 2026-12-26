@@ -1233,9 +1233,12 @@
     if (state.role === 'host' && state.hostToken && !isLocal) {
       const kb = document.createElement('button'); kb.type = 'button'; kb.className = 'mini-badge muted'; kb.textContent = '×';
       kb.addEventListener('click', async () => {
-        const ok = window.SezarConfirm
-          ? await window.SezarConfirm({ title: 'Remove Participant', message: `Remove ${p.name || 'participant'} from this room?`, okText: 'Remove', danger: true })
-          : confirm(`Remove ${p.name || 'participant'}?`);
+        const ok = await window.SezarConfirm({
+          title: 'Remove Participant',
+          message: `Remove ${p.name || 'participant'} from this room?`,
+          okText: 'Remove',
+          danger: true,
+        });
         if (ok) hostAction('/api/host/kick', { identity: p.identity });
       });
       actions.appendChild(kb);
@@ -1778,6 +1781,113 @@
         try { await state.room.localParticipant.setMicrophoneEnabled(false); } catch {}
       }
     });
+
+    registerAppContextMenus();
+  }
+
+  function registerAppContextMenus() {
+    if (!window.SezarUI?.registerContextMenu || window.__szCtxRegistered) return;
+    window.__szCtxRegistered = true;
+
+    // Video participant tile context menu
+    window.SezarUI.registerContextMenu((target) => {
+      const tile = target.closest?.('.video-tile');
+      if (!tile || !state.room) return null;
+      const id = tile.dataset.identity;
+      const isLocal = id === state.room.localParticipant.identity;
+      const p = isLocal ? state.room.localParticipant : state.room.remoteParticipants.get(id);
+      if (!p) return null;
+      const pinned = state.pinnedIdentity === id;
+      const items = [
+        { type: 'header', label: `${p.name || 'Participant'}${isLocal ? ' (You)' : ''}` },
+        {
+          label: pinned ? 'Unpin speaker' : 'Pin speaker',
+          icon: 'pin',
+          onClick: () => { state.pinnedIdentity = pinned ? '' : id; renderAllParticipants(); },
+        },
+      ];
+      if (state.role === 'host' && state.hostToken && !isLocal) {
+        const micPub = p.getTrackPublication?.(LK.Track.Source.Microphone);
+        items.push({ type: 'sep' });
+        if (micPub && !micPub.isMuted) {
+          items.push({
+            label: 'Mute microphone',
+            icon: 'micOff',
+            onClick: () => hostAction('/api/host/mute', { identity: id, trackSid: micPub.trackSid, muted: true }),
+          });
+        }
+        items.push({
+          label: 'Remove from room',
+          icon: 'trash',
+          danger: true,
+          onClick: async () => {
+            const ok = await window.SezarConfirm({
+              title: 'Remove Participant',
+              message: `Remove ${p.name || 'participant'} from this room?`,
+              okText: 'Remove',
+              danger: true,
+            });
+            if (ok) hostAction('/api/host/kick', { identity: id });
+          },
+        });
+      }
+      return items;
+    }, 25);
+
+    // Whiteboard context menu
+    window.SezarUI.registerContextMenu((target) => {
+      if (!target.closest?.('#whiteboard-panel') || !state.whiteboard) return null;
+      if (target.closest?.('input, textarea, select')) return null;
+      const wb = state.whiteboard;
+      return [
+        { type: 'header', label: 'Whiteboard' },
+        { label: 'Undo', icon: 'undo', shortcut: 'Ctrl+Z', onClick: () => wb.undo() },
+        { label: 'Redo', icon: 'redo', shortcut: 'Ctrl+Y', onClick: () => wb.redo() },
+        { type: 'sep' },
+        { label: 'Cycle grid (Dots / Lines / Off)', icon: 'grid', onClick: () => wb.cycleGrid() },
+        { label: 'Toggle board theme', icon: 'sun', onClick: () => wb.toggleTheme(true) },
+        { label: 'Reset zoom (100%)', icon: 'zoom', onClick: () => wb.resetView() },
+        { label: 'Fit to content', icon: 'zoom', onClick: () => wb.fitToContent() },
+        { label: 'Bring everyone here', icon: 'target', onClick: () => wb.bringEveryoneHere() },
+        { type: 'sep' },
+        { label: 'Export PNG', icon: 'copy', onClick: () => wb.exportPng() },
+        { label: 'Clear page', icon: 'trash', danger: true, onClick: () => wb.clearWithConfirm() },
+      ];
+    }, 25);
+
+    // Chess table context menu
+    window.SezarUI.registerContextMenu((target) => {
+      if (!target.closest?.('#chess-panel') || !state.chess) return null;
+      const panel = $('chess-panel');
+      return [
+        { type: 'header', label: 'Chess Table' },
+        { label: 'Flip board', icon: 'flip', onClick: () => panel?.querySelector('[data-act="flip"]')?.click() },
+        { label: 'Toggle sounds', icon: 'sound', onClick: () => panel?.querySelector('[data-act="sound"]')?.click() },
+        { type: 'sep' },
+        { label: 'New game', icon: 'undo', onClick: () => panel?.querySelector('[data-act="new"]')?.click() },
+      ];
+    }, 25);
+
+    // Analog Wall Clock context menu (all 6 styles)
+    window.SezarUI.registerContextMenu((target) => {
+      if (!target.closest?.('#analog-clock-root') || !state.clock) return null;
+      const models = window.ANALOG_CLOCK_MODELS || [];
+      const cur = state.clock.getState();
+      const items = [{ type: 'header', label: 'Analog Wall Clock' }];
+      for (const m of models) {
+        items.push({
+          label: m.label,
+          checked: cur.style === m.id,
+          onClick: () => state.clock.setStyle(m.id),
+        });
+      }
+      items.push({ type: 'sep' });
+      items.push({ label: 'Larger (+24px)', icon: 'plus', onClick: () => state.clock.setSize(cur.size + 24) });
+      items.push({ label: 'Smaller (−24px)', icon: 'minus', onClick: () => state.clock.setSize(cur.size - 24) });
+      items.push({ type: 'sep' });
+      items.push({ label: 'Hide clock', icon: 'eyeOff', onClick: () => state.clock.setVisible(false) });
+      return items;
+    }, 35);
   }
 
   /* ==================== COMPANION E2EE MESSENGER ==================== */

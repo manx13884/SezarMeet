@@ -655,7 +655,14 @@
         resetBtn.className = 'link-btn';
         resetBtn.textContent = 'Reset PW';
         resetBtn.addEventListener('click', async () => {
-          const np = prompt(`New password for @${u.username} (min. 8 chars):`);
+          const np = await global.SezarPrompt({
+            title: 'Reset Password',
+            message: `Set a new password for @${u.username} (min. 8 characters).`,
+            placeholder: 'New password',
+            inputType: 'password',
+            minLength: 8,
+            okText: 'Reset Password',
+          });
           if (!np || np.length < 8) return;
           const r = await this.opts.api(`/api/admin/users/${encodeURIComponent(u.id)}/reset-password`, {
             method: 'POST',
@@ -672,9 +679,12 @@
           delBtn.className = 'link-btn danger-link';
           delBtn.textContent = 'Delete';
           delBtn.addEventListener('click', async () => {
-            const ok = global.SezarConfirm
-              ? await global.SezarConfirm({ title: 'Delete User', message: `Delete account @${u.username}?`, okText: 'Delete', danger: true })
-              : global.confirm(`Delete user @${u.username}?`);
+            const ok = await global.SezarConfirm({
+              title: 'Delete User',
+              message: `Delete account @${u.username}?`,
+              okText: 'Delete',
+              danger: true,
+            });
             if (!ok) return;
             const r = await this.opts.api(`/api/admin/users/${encodeURIComponent(u.id)}`, {
               method: 'DELETE',

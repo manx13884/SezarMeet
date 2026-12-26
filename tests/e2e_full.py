@@ -729,6 +729,20 @@ def wait_hid(page: Page, selector: str, timeout: int = 15000) -> None:
     page.locator(selector).wait_for(state="hidden", timeout=timeout)
 
 
+def select_custom(page: Page, selector: str, value: str) -> None:
+    """Click a SezarSelect custom dropdown trigger matching a hidden <select>, then pick option value."""
+    loc = page.locator(selector)
+    has_custom = loc.evaluate("el => el.dataset.szSelect === '1'")
+    if not has_custom:
+        page.select_option(selector, value)
+        return
+    trigger = loc.locator("xpath=following-sibling::button[contains(@class,'sz-select-trigger')]")
+    trigger.click()
+    opt = page.locator(f".sz-select-menu .sz-select-opt[data-value='{value}']")
+    opt.wait_for(state="visible", timeout=5000)
+    opt.click()
+
+
 def wait_until(predicate: Callable[[], bool], timeout: float = 15.0, desc: str = "condition") -> None:
     end = time.time() + timeout
     while time.time() < end:
@@ -1119,7 +1133,7 @@ def suite_auth_admin_cli(r: SuiteRunner, cluster: TestCluster) -> None:
                     alice.fill("#adm-username", u)
                     alice.fill("#adm-display-name", dn)
                     alice.fill("#adm-password", pw)
-                    alice.select_option("#adm-role", role)
+                    select_custom(alice, "#adm-role", role)
                     alice.click("#admin-create-user-form button[type=submit]")
                     wait_until(lambda u=u: alice.locator("#admin-users-tbody tr", has_text=f"@{u}").is_visible(), 8.0, f"@{u} created")
 
@@ -1679,7 +1693,7 @@ def suite_chess(r: SuiteRunner, cluster: TestCluster) -> None:
 
                 # Test all 3 themes & ensure light/dark squares are NOT black
                 for theme in ("wood", "emerald", "slate"):
-                    alice.select_option("#chess-panel [data-el='theme-select']", theme)
+                    select_custom(alice, "#chess-panel [data-el='theme-select']", theme)
                     assert alice.locator("#chess-panel .chess-wrap").get_attribute("data-theme") == theme
                     colors = alice.evaluate(
                         """() => {
@@ -1693,7 +1707,7 @@ def suite_chess(r: SuiteRunner, cluster: TestCluster) -> None:
                         save_shot(r.cfg, alice, f"e2e_chess_{theme}.png")
 
                 # Time control + Flip + Sound toggle
-                alice.select_option("#chess-panel [data-el='clock-select']", "3+2")
+                select_custom(alice, "#chess-panel [data-el='clock-select']", "3+2")
                 alice.click("#chess-panel [data-act='flip']")
                 alice.click("#chess-panel [data-act='flip']")
                 alice.click("#chess-panel [data-act='sound']")

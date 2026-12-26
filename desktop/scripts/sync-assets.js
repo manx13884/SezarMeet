@@ -11,6 +11,7 @@ const files = [
   ['vendor/livekit-client.e2ee.worker.js', 'vendor/livekit-client.e2ee.worker.js'],
   ['vendor/chess.umd.js', 'vendor/chess.umd.js'],
   ['js/theme.js', 'js/theme.js'],
+  ['js/ui-controls.js', 'js/ui-controls.js'],
   ['js/features.js', 'js/features.js'],
   ['js/e2ee.js', 'js/e2ee.js'],
   ['js/transport.js', 'js/transport.js'],

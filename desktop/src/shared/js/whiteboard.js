@@ -888,11 +888,22 @@
       const customRow = document.createElement('div');
       customRow.className = 'wb-pop-row';
       const lbl = document.createElement('span'); lbl.textContent = 'Custom';
-      this.customColorInput = document.createElement('input');
-      this.customColorInput.type = 'color';
-      this.customColorInput.className = 'wb-color-picker';
-      this.customColorInput.addEventListener('input', (e) => this.setColor(e.target.value));
-      customRow.append(lbl, this.customColorInput);
+      this.customColorValue = '#181c24';
+      this.customColorBtn = document.createElement('button');
+      this.customColorBtn.type = 'button';
+      this.customColorBtn.className = 'wb-color-picker wb-color-btn-custom';
+      this.customColorBtn.setAttribute('aria-label', 'Pick custom color');
+      this.customColorBtn.style.background = this.customColorValue;
+      this.customColorBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const cur = this.customColorValue || '#181c24';
+        global.SezarUI?.openColorPicker?.(this.customColorBtn, cur, (hex) => {
+          this.customColorValue = hex;
+          this.customColorBtn.style.background = hex;
+          this.setColor(hex);
+        });
+      });
+      customRow.append(lbl, this.customColorBtn);
 
       const szRow = document.createElement('div');
       szRow.className = 'wb-pop-row';
@@ -1048,7 +1059,7 @@
 
       const curCol = this.pens[this.activePen].color;
       this.colorButtons?.forEach((b, c) => b.classList.toggle('active', c.toLowerCase() === curCol.toLowerCase()));
-      if (this.customColorInput) this.customColorInput.value = curCol;
+      if (this.customColorBtn) { this.customColorValue = curCol; this.customColorBtn.style.background = curCol; }
       this.sizeButtons?.forEach((b, idx) => b.classList.toggle('active', idx === this.pens[this.activePen].sizeIdx));
       if (this.penPreviewBar) {
         const w = SIZE_PRESETS[this.pens[this.activePen].sizeIdx];
@@ -2661,17 +2672,13 @@
       this._confirmOpen = true;
       let ok = false;
       try {
-        if (typeof global.SezarConfirm === 'function') {
-          ok = await global.SezarConfirm({
-            title: 'Clear Whiteboard',
-            message: 'Clear this page for all participants?',
-            okText: 'Clear Page',
-            cancelText: 'Cancel',
-            danger: true,
-          });
-        } else {
-          ok = global.confirm('Clear this page for all participants?');
-        }
+        ok = await global.SezarConfirm({
+          title: 'Clear Whiteboard',
+          message: 'Clear this page for all participants?',
+          okText: 'Clear Page',
+          cancelText: 'Cancel',
+          danger: true,
+        });
       } finally {
         this._confirmOpen = false;
       }
