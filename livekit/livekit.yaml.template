@@ -10,6 +10,7 @@ __LIVEKIT_IP_CONFIG__
 
 room:
   auto_create: true
+  # Default 10 peers; clients disable simulcast and adapt bitrates for 2 vCPU / 4 GB RAM servers
   max_participants: __MAX_PARTICIPANTS__
   empty_timeout: 300
 

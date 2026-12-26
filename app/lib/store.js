@@ -106,17 +106,47 @@ function defaultState() {
 export class StateStore {
   constructor(filePath = STATE_FILE) {
     this.filePath = filePath;
+    this.avatarsDir = path.join(path.dirname(filePath), 'avatars');
+    this._lastIno = 0;
     this._lastMtimeMs = 0;
     this._lastSize = 0;
     this.state = this._load();
+    try { fs.mkdirSync(this.avatarsDir, { recursive: true, mode: 0o700 }); } catch {}
     this._bootstrapAdmin();
     this.pruneExpired();
   }
 
+  _normalizeRoom(r) {
+    if (!r || typeof r !== 'object') return null;
+    const rawKind = r.kind === 'group' ? 'webinar' : r.kind;
+    const kind = ['group_call', 'webinar', 'direct'].includes(rawKind) ? rawKind : 'webinar';
+    const visibility = kind === 'webinar'
+      ? (r.visibility === 'members' ? 'members' : 'open')
+      : 'members';
+    const engine = r.engine === 'turn' ? 'turn' : 'livekit';
+    const transportMode = ['auto', 'tcp', 'tls'].includes(r.transportMode) ? r.transportMode : 'auto';
+    const maxP = Number.isInteger(r.maxParticipants)
+      ? Math.max(2, Math.min(20, r.maxParticipants))
+      : 10;
+    return {
+      ...r,
+      kind,
+      visibility,
+      description: typeof r.description === 'string' ? r.description.slice(0, 200) : '',
+      engine,
+      transportMode,
+      maxParticipants: maxP,
+      members: Array.isArray(r.members) ? r.members : [],
+      keyEnvelopes: r.keyEnvelopes && typeof r.keyEnvelopes === 'object' ? r.keyEnvelopes : {},
+      updatedAt: Number(r.updatedAt || r.createdAt || Date.now()),
+    };
+  }
+
   _normalizeParsed(parsed) {
     const base = defaultState();
+    const rawRooms = Array.isArray(parsed.rooms) ? parsed.rooms : [];
     return {
-      version: 3,
+      version: 4,
       pairingCode:
         (process.env.SERVER_PAIRING_CODE || '').trim().toUpperCase() ||
         parsed.pairingCode ||
@@ -129,16 +159,18 @@ export class StateStore {
       users: Array.isArray(parsed.users) ? parsed.users : [],
       invites: Array.isArray(parsed.invites) ? parsed.invites : [],
       messages: Array.isArray(parsed.messages) ? parsed.messages : [],
-      rooms: Array.isArray(parsed.rooms) ? parsed.rooms : [],
+      rooms: rawRooms.map((r) => this._normalizeRoom(r)).filter(Boolean),
     };
   }
 
   _updateStat() {
     try {
       const st = fs.statSync(this.filePath);
+      this._lastIno = st.ino || 0;
       this._lastMtimeMs = st.mtimeMs;
       this._lastSize = st.size;
     } catch {
+      this._lastIno = 0;
       this._lastMtimeMs = 0;
       this._lastSize = 0;
     }
@@ -148,9 +180,10 @@ export class StateStore {
   _syncFromDisk() {
     try {
       const st = fs.statSync(this.filePath);
-      if (st.mtimeMs !== this._lastMtimeMs || st.size !== this._lastSize) {
+      if ((st.ino || 0) !== this._lastIno || st.mtimeMs !== this._lastMtimeMs || st.size !== this._lastSize) {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
         this.state = this._normalizeParsed(parsed);
+        this._lastIno = st.ino || 0;
         this._lastMtimeMs = st.mtimeMs;
         this._lastSize = st.size;
       }
@@ -227,17 +260,22 @@ export class StateStore {
   }
 
   // ==================== USERS ====================
-  listUsers() {
-    this._syncFromDisk();
-    return this.state.users.map((u) => ({
+  _formatUserSummary(u) {
+    return {
       id: u.id,
       username: u.username,
       displayName: u.displayName,
       role: u.role,
       hasPubKey: Boolean(u.pubKeyJwk),
       keyFingerprint: u.keyFingerprint || '',
+      avatarUpdatedAt: u.avatar?.updatedAt || 0,
       createdAt: u.createdAt,
-    }));
+    };
+  }
+
+  listUsers() {
+    this._syncFromDisk();
+    return this.state.users.map((u) => this._formatUserSummary(u));
   }
 
   findUserById(id) {
@@ -272,19 +310,12 @@ export class StateStore {
       tokenVersion: 1,
       pubKeyJwk: null,
       keyFingerprint: '',
+      avatar: null,
       createdAt: Date.now(),
     };
     this.state.users.push(user);
     this._persist();
-    return {
-      id: user.id,
-      username: user.username,
-      displayName: user.displayName,
-      role: user.role,
-      hasPubKey: false,
-      keyFingerprint: '',
-      createdAt: user.createdAt,
-    };
+    return this._formatUserSummary(user);
   }
 
   updateUserPassword(userId, newPassword) {
@@ -316,15 +347,48 @@ export class StateStore {
       if (clean.length >= 2) user.displayName = clean;
     }
     this._persist();
-    return {
-      id: user.id,
-      username: user.username,
-      displayName: user.displayName,
-      role: user.role,
-      hasPubKey: Boolean(user.pubKeyJwk),
-      keyFingerprint: user.keyFingerprint || '',
-      createdAt: user.createdAt,
-    };
+    return this._formatUserSummary(user);
+  }
+
+  _removeAvatarFile(user) {
+    if (!user?.avatar?.ext) return;
+    const ext = user.avatar.ext;
+    if (!['jpg', 'png', 'webp', 'gif'].includes(ext)) return;
+    try {
+      const fp = path.join(this.avatarsDir, `${user.id}.${ext}`);
+      if (fs.existsSync(fp)) fs.unlinkSync(fp);
+    } catch {}
+  }
+
+  setUserAvatar(userId, ext, mime) {
+    this._syncFromDisk();
+    const user = this.state.users.find((u) => u.id === userId);
+    if (!user) throw new Error('User not found.');
+    if (!['jpg', 'png', 'webp', 'gif'].includes(ext)) throw new Error('Unsupported avatar format.');
+    if (user.avatar?.ext && user.avatar.ext !== ext) this._removeAvatarFile(user);
+    const updatedAt = Date.now();
+    user.avatar = { ext, mime, updatedAt };
+    this._persist();
+    return { avatarUpdatedAt: updatedAt, ext, mime };
+  }
+
+  clearUserAvatar(userId) {
+    this._syncFromDisk();
+    const user = this.state.users.find((u) => u.id === userId);
+    if (!user) throw new Error('User not found.');
+    this._removeAvatarFile(user);
+    user.avatar = null;
+    this._persist();
+    return true;
+  }
+
+  getAvatarInfo(userId) {
+    this._syncFromDisk();
+    const user = this.state.users.find((u) => u.id === userId);
+    if (!user?.avatar?.ext || !['jpg', 'png', 'webp', 'gif'].includes(user.avatar.ext)) return null;
+    const filePath = path.join(this.avatarsDir, `${user.id}.${user.avatar.ext}`);
+    if (!fs.existsSync(filePath)) return null;
+    return { filePath, mime: user.avatar.mime, updatedAt: user.avatar.updatedAt || 0 };
   }
 
   incrementTokenVersion(userId) {
@@ -343,7 +407,8 @@ export class StateStore {
     this._syncFromDisk();
     const idx = this.state.users.findIndex((u) => u.id === userId);
     if (idx === -1) return false;
-    this.state.users.splice(idx, 1);
+    const [removed] = this.state.users.splice(idx, 1);
+    this._removeAvatarFile(removed);
     this.state.messages = this.state.messages.filter((m) => m.from !== userId && m.to !== userId);
     for (const r of this.state.rooms) {
       r.members = r.members.filter((id) => id !== userId);
@@ -376,43 +441,68 @@ export class StateStore {
         role: u.role,
         pubKeyJwk: u.pubKeyJwk || null,
         keyFingerprint: u.keyFingerprint || '',
+        avatarUpdatedAt: u.avatar?.updatedAt || 0,
       }));
   }
 
-  // ==================== PERSISTENT GROUP / DIRECT ROOMS (ZERO-KNOWLEDGE KEY ENVELOPES) ====================
-  createRoom({ id, name, kind = 'group', engine = 'livekit', transportMode = 'auto', createdBy, members = [], keyEnvelopes = {} }) {
+  // ==================== PERSISTENT GROUP CALL PROFILES & WEBINAR ROOMS (ZERO-KNOWLEDGE) ====================
+  createRoom({
+    id,
+    name,
+    description = '',
+    kind = 'webinar',
+    visibility = 'open',
+    engine = 'livekit',
+    transportMode = 'auto',
+    maxParticipants = 10,
+    createdBy,
+    members = [],
+    keyEnvelopes = {},
+  }) {
     this._syncFromDisk();
+    const validKind = kind === 'group_call' ? 'group_call' : (kind === 'direct' ? 'direct' : 'webinar');
+    const prefix = validKind === 'group_call' ? 'gc' : 'web';
     const roomId = typeof id === 'string' && /^[a-z0-9_-]{2,48}$/.test(id)
       ? id
-      : `grp-${crypto.randomBytes(4).toString('hex')}`;
+      : `${prefix}-${crypto.randomBytes(4).toString('hex')}`;
     const existing = this.state.rooms.find((r) => r.id === roomId);
     if (existing) throw new Error('Room ID already exists.');
 
     const cleanName = String(name || roomId).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 48) || roomId;
+    const cleanDesc = String(description || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200);
+    if (engine === 'p2p') throw new Error('P2P engine is restricted to 1:1 direct calls.');
     const validEngine = engine === 'turn' ? 'turn' : 'livekit';
     const validTransport = ['auto', 'tcp', 'tls'].includes(transportMode) ? transportMode : 'auto';
-    const validKind = kind === 'direct' ? 'direct' : 'group';
+    const validVisibility = validKind === 'webinar' ? (visibility === 'members' ? 'members' : 'open') : 'members';
+    const clampedMax = Math.max(2, Math.min(20, Number.parseInt(String(maxParticipants || 10), 10) || 10));
+
     const memberSet = new Set([createdBy, ...(Array.isArray(members) ? members : [])].filter((uid) =>
       this.state.users.some((u) => u.id === uid)
     ));
     const cleanEnvelopes = {};
     if (keyEnvelopes && typeof keyEnvelopes === 'object') {
       for (const [uid, env] of Object.entries(keyEnvelopes)) {
-        if (memberSet.has(uid)) {
+        const allowUser = memberSet.has(uid) || (validKind === 'webinar' && validVisibility === 'open' && this.state.users.some((u) => u.id === uid));
+        if (allowUser) {
           cleanEnvelopes[uid] = sanitizeKeyEnvelope(env);
         }
       }
     }
+    const now = Date.now();
     const room = {
       id: roomId,
       name: cleanName,
+      description: cleanDesc,
       kind: validKind,
+      visibility: validVisibility,
       engine: validEngine,
       transportMode: validTransport,
+      maxParticipants: clampedMax,
       createdBy,
       members: Array.from(memberSet),
       keyEnvelopes: cleanEnvelopes,
-      createdAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
     };
     this.state.rooms.push(room);
     this._persist();
@@ -424,23 +514,70 @@ export class StateStore {
     return this.state.rooms.find((r) => r.id === roomId) || null;
   }
 
+  updateRoom(roomId, patch = {}) {
+    this._syncFromDisk();
+    const room = this.state.rooms.find((r) => r.id === roomId);
+    if (!room) throw new Error('Room not found.');
+    if (patch.name !== undefined) {
+      const cleanName = String(patch.name).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 48);
+      if (cleanName.length >= 2) room.name = cleanName;
+      else throw new Error('Name must be at least 2 characters.');
+    }
+    if (patch.description !== undefined) {
+      room.description = String(patch.description).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200);
+    }
+    if (patch.engine !== undefined) {
+      if (patch.engine === 'p2p') throw new Error('P2P engine is restricted to 1:1 direct calls.');
+      if (patch.engine === 'turn' || patch.engine === 'livekit') room.engine = patch.engine;
+    }
+    if (patch.transportMode !== undefined && ['auto', 'tcp', 'tls'].includes(patch.transportMode)) {
+      room.transportMode = patch.transportMode;
+    }
+    if (room.kind === 'webinar' && (patch.visibility === 'open' || patch.visibility === 'members')) {
+      room.visibility = patch.visibility;
+    }
+    if (patch.maxParticipants !== undefined) {
+      const mp = Number.parseInt(String(patch.maxParticipants), 10);
+      if (Number.isFinite(mp)) room.maxParticipants = Math.max(2, Math.min(20, mp));
+    }
+    room.updatedAt = Date.now();
+    this._persist();
+    return room;
+  }
+
   listRoomsForUser(userId) {
     this._syncFromDisk();
     return this.state.rooms
-      .filter((r) => r.members.includes(userId))
+      .filter((r) => {
+        if (r.kind === 'webinar' && r.visibility === 'open') return true;
+        return r.createdBy === userId || r.members.includes(userId);
+      })
       .map((r) => ({
         id: r.id,
         name: r.name,
+        description: r.description || '',
         kind: r.kind,
+        visibility: r.visibility || (r.kind === 'webinar' ? 'open' : 'members'),
         engine: r.engine,
         transportMode: ['auto', 'tcp', 'tls'].includes(r.transportMode) ? r.transportMode : 'auto',
+        maxParticipants: r.maxParticipants || 10,
         createdBy: r.createdBy,
         members: r.members.map((mid) => {
           const u = this.state.users.find((x) => x.id === mid);
-          return u ? { id: u.id, username: u.username, displayName: u.displayName } : { id: mid, username: mid, displayName: mid };
+          return u
+            ? {
+                id: u.id,
+                username: u.username,
+                displayName: u.displayName,
+                avatarUpdatedAt: u.avatar?.updatedAt || 0,
+                hasPubKey: Boolean(u.pubKeyJwk),
+              }
+            : { id: mid, username: mid, displayName: mid, avatarUpdatedAt: 0, hasPubKey: false };
         }),
+        hasKeyEnvelope: Boolean(r.keyEnvelopes?.[userId]),
         keyEnvelope: r.keyEnvelopes?.[userId] || null,
         createdAt: r.createdAt,
+        updatedAt: r.updatedAt || r.createdAt,
       }));
   }
 
@@ -452,7 +589,23 @@ export class StateStore {
     if (!room.members.includes(userId)) room.members.push(userId);
     if (!room.keyEnvelopes) room.keyEnvelopes = {};
     if (keyEnvelope) room.keyEnvelopes[userId] = sanitizeKeyEnvelope(keyEnvelope);
+    room.updatedAt = Date.now();
     this._persist();
+    return room;
+  }
+
+  removeRoomMember(roomId, userId) {
+    this._syncFromDisk();
+    const room = this.state.rooms.find((r) => r.id === roomId);
+    if (!room) throw new Error('Room not found.');
+    if (userId === room.createdBy) throw new Error('Creator cannot be removed from the room.');
+    const before = room.members.length;
+    room.members = room.members.filter((id) => id !== userId);
+    if (room.keyEnvelopes) delete room.keyEnvelopes[userId];
+    if (room.members.length !== before) {
+      room.updatedAt = Date.now();
+      this._persist();
+    }
     return room;
   }
 
@@ -460,7 +613,11 @@ export class StateStore {
     this._syncFromDisk();
     const room = this.state.rooms.find((r) => r.id === roomId);
     if (!room) throw new Error('Room not found.');
-    if (!room.members.includes(userId)) throw new Error('User is not a member of this room.');
+    const isAllowed =
+      room.createdBy === userId ||
+      room.members.includes(userId) ||
+      (room.kind === 'webinar' && room.visibility === 'open' && this.state.users.some((u) => u.id === userId));
+    if (!isAllowed) throw new Error('User is not authorized for this room.');
     if (!room.keyEnvelopes) room.keyEnvelopes = {};
     room.keyEnvelopes[userId] = sanitizeKeyEnvelope(keyEnvelope);
     this._persist();

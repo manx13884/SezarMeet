@@ -80,13 +80,14 @@
     };
   }
 
-  function makeParticipant({ identity, name, role, isLocal }) {
+  function makeParticipant({ identity, name, role, uid = '', isLocal }) {
     const pubs = new Map(); // source -> { track, trackSid, source, isMuted, kind }
     return {
       identity,
       name,
       role,
-      metadata: JSON.stringify({ role }),
+      uid: uid || '',
+      metadata: JSON.stringify({ role, uid: uid || '' }),
       isLocal: Boolean(isLocal),
       _pubs: pubs,
       getTrackPublication(source) {
@@ -138,19 +139,23 @@
   }
 
   class TurnMeshRoom {
-    constructor({ roomName, identity, name, role, passphrase, iceServers, transportMode, audioCaptureDefaults, videoCaptureDefaults }) {
+    constructor({ roomName, identity, name, role, uid = '', engineMode = 'turn', passphrase, iceServers, transportMode, audioCaptureDefaults, videoCaptureDefaults }) {
       this.roomName = roomName;
+      this.engineMode = engineMode === 'p2p' ? 'p2p' : 'turn';
       this.passphrase = passphrase;
       this.transportMode = transportMode || 'auto';
       this.audioCaptureDefaults = audioCaptureDefaults || {};
       this.videoCaptureDefaults = videoCaptureDefaults || {};
-      this.rtcConfig = filterIceServers(iceServers, this.transportMode);
+      // P2P 1:1 mode uses strictly internal STUN + host candidates (no relay server!)
+      this.rtcConfig = this.engineMode === 'p2p'
+        ? { iceServers: Array.isArray(iceServers) ? iceServers : [], iceTransportPolicy: 'all', usedFallbackTcp: false }
+        : filterIceServers(iceServers, this.transportMode);
       this.state = 'disconnected';
       this.listeners = new Map();
       this.ws = null;
       this.aesKey = null;
 
-      this.localParticipant = makeParticipant({ identity, name, role, isLocal: true });
+      this.localParticipant = makeParticipant({ identity, name, role, uid, isLocal: true });
       this.remoteParticipants = new Map(); // id -> participant
       this.peers = new Map(); // id -> { pc, dc, trackMeta: Map<trackId, source>, stream, makingOffer }
 
@@ -418,14 +423,19 @@
             this.state = 'connected';
             if (!settled) { settled = true; resolve(); }
             for (const p of msg.peers || []) {
-              this._ensurePeer(p.id, p.name, p.role, true);
+              this._ensurePeer(p.id, p.name, p.role, true, p.uid || '');
             }
           } else if (msg.t === 'peer-joined' && msg.peer) {
-            this._ensurePeer(msg.peer.id, msg.peer.name, msg.peer.role, false);
+            this._ensurePeer(msg.peer.id, msg.peer.name, msg.peer.role, false, msg.peer.uid || '');
           } else if (msg.t === 'peer-left' && msg.id) {
             this._removePeer(msg.id);
           } else if (msg.t === 'signal' && msg.from && msg.data) {
             await this._handleSignal(msg.from, msg.data);
+          } else if (msg.t === 'room:escalate') {
+            this._emit('escalate', msg);
+          } else if (msg.t === 'room:closed') {
+            await this.disconnect();
+            this._emit(LK().RoomEvent.Disconnected, msg.reason || 'closed');
           } else if (msg.t === 'host-mute') {
             if (msg.muted) this.localParticipant.setMicrophoneEnabled(false).catch(() => {});
           } else if (msg.t === 'kicked') {
@@ -456,9 +466,9 @@
       }
     }
 
-    _ensurePeer(peerId, name, role, isInitiator) {
+    _ensurePeer(peerId, name, role, isInitiator, uid = '') {
       if (this.peers.has(peerId)) return this.peers.get(peerId);
-      const participant = makeParticipant({ identity: peerId, name, role, isLocal: false });
+      const participant = makeParticipant({ identity: peerId, name, role, uid, isLocal: false });
       this.remoteParticipants.set(peerId, participant);
 
       const pc = new RTCPeerConnection({
@@ -487,10 +497,28 @@
         isSettingRemoteAnswerPending: false,
         signalQueue: Promise.resolve(),
         iceRestartTimer: null,
+        iceWatchdogTimer: null,
+        reportedIceError: false,
         wireDC: null,
         attachLocalToBaseSenders: null,
       };
       this.peers.set(peerId, peer);
+
+      // 15s ICE watchdog detects blocked UDP / TURN/TLS / strict P2P NAT instead of failing silently
+      const emitNetErr = (errMsg) => {
+        if (peer.reportedIceError || this.state !== 'connected') return;
+        peer.reportedIceError = true;
+        const msg = global.WebinarTransport?.classifyNetworkError
+          ? global.WebinarTransport.classifyNetworkError(errMsg, this.engineMode, this.transportMode)
+          : errMsg;
+        this._emit('networkError', { peerId, message: msg, engine: this.engineMode, transportMode: this.transportMode });
+      };
+      peer.iceWatchdogTimer = setTimeout(() => {
+        if (this.peers.get(peerId) !== peer) return;
+        if (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+          emitNetErr('ICE connection timed out');
+        }
+      }, 15_000);
 
       peer.wireDC = (dc) => {
         if (peer.dc) return;
@@ -540,6 +568,7 @@
 
       pc.addEventListener('iceconnectionstatechange', () => {
         if (pc.iceConnectionState === 'failed') {
+          emitNetErr('ICE connection failed');
           clearTimeout(peer.iceRestartTimer);
           peer.iceRestartTimer = setTimeout(() => {
             if (this.peers.get(peerId) === peer && pc.signalingState !== 'closed') {
@@ -548,6 +577,8 @@
           }, 300);
         } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
           clearTimeout(peer.iceRestartTimer);
+          clearTimeout(peer.iceWatchdogTimer);
+          peer.reportedIceError = false;
         }
       });
 
@@ -766,6 +797,7 @@
       const peer = this.peers.get(peerId);
       if (!peer) return;
       clearTimeout(peer.iceRestartTimer);
+      clearTimeout(peer.iceWatchdogTimer);
       this.peers.delete(peerId);
       this.remoteParticipants.delete(peerId);
       try { peer.dc?.close(); } catch {}
@@ -830,7 +862,7 @@
         else if (proto === 'DTLS') transportLabel = 'TURNS DTLS';
         else transportLabel = `TURN ${proto || 'RELAY'}`;
       } else if (proto) {
-        transportLabel = `Direct ${proto}`;
+        transportLabel = this.engineMode === 'p2p' ? `P2P ${proto}` : `Direct ${proto}`;
       }
       return { rttMs, transportLabel, tx, rx, pr, pl };
     }

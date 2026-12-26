@@ -130,7 +130,7 @@ export function attachTurnSignaling(server, { path = '/turn-rtc', verifyTicket, 
       return;
     }
 
-    const { r: room, i: id, n: name, role } = claims;
+    const { r: room, i: id, n: name, role, uid = '', mp } = claims;
     const isHost = role === 'host';
     if (lockedRooms.has(room) && !isHost) {
       socket.write('HTTP/1.1 423 Locked\r\nConnection: close\r\n\r\n');
@@ -138,8 +138,9 @@ export function attachTurnSignaling(server, { path = '/turn-rtc', verifyTicket, 
       return;
     }
 
+    const effectiveCap = Number.isInteger(mp) && mp >= 2 ? Math.min(mp, maxParticipants) : maxParticipants;
     const currentMap = getRoomMap(room);
-    if (currentMap.size >= maxParticipants && !currentMap.has(id) && !isHost) {
+    if (currentMap.size >= effectiveCap && !currentMap.has(id) && !isHost) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -172,18 +173,20 @@ export function attachTurnSignaling(server, { path = '/turn-rtc', verifyTicket, 
       id: p.id,
       name: p.name,
       role: p.role,
+      uid: p.uid || '',
     }));
 
-    currentMap.set(id, { id, name, role, socket });
+    currentMap.set(id, { id, name, role, uid: uid || '', socket });
 
     sendJson(socket, {
       t: 'welcome',
       id,
       room,
       role,
+      uid: uid || '',
       peers: existingPeers,
     });
-    broadcastToRoom(room, { t: 'peer-joined', peer: { id, name, role } }, id);
+    broadcastToRoom(room, { t: 'peer-joined', peer: { id, name, role, uid: uid || '' } }, id);
 
     let buffer = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
     let alive = true;
@@ -289,8 +292,28 @@ export function attachTurnSignaling(server, { path = '/turn-rtc', verifyTicket, 
     socket.on('error', cleanup);
   });
 
+  function getParticipantIds(room) {
+    const m = rooms.get(room);
+    return m ? Array.from(m.keys()) : [];
+  }
+
+  function closeRoom(room, reason = 'escalated') {
+    const m = rooms.get(room);
+    if (!m) return 0;
+    let count = 0;
+    for (const peer of Array.from(m.values())) {
+      sendJson(peer.socket, { t: 'room:closed', reason });
+      sendClose(peer.socket, 4002);
+      count += 1;
+    }
+    rooms.delete(room);
+    return count;
+  }
+
   return {
     countParticipants,
+    getParticipantIds,
+    closeRoom,
     kickParticipant,
     muteParticipant,
     muteAll,

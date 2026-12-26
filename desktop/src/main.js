@@ -45,9 +45,11 @@ const ALLOWED_EXACT_API_PATHS = new Set([
   '/api/messages/inbox',
   '/api/rooms',
   '/api/calls/ring',
+  '/api/calls/ring-group',
   '/api/calls/answer',
   '/api/calls/decline',
   '/api/calls/cancel',
+  '/api/profile/avatar',
   '/api/admin/users',
   '/api/admin/pairing/rotate',
 ]);
@@ -55,7 +57,12 @@ const ALLOWED_EXACT_API_PATHS = new Set([
 const ALLOWED_PATTERN_API_PATHS = [
   /^\/api\/invites\/[a-zA-Z0-9_-]{1,80}$/,
   /^\/api\/rooms\/[a-zA-Z0-9_-]{1,80}$/,
+  /^\/api\/rooms\/[a-zA-Z0-9_-]{1,80}\/update$/,
   /^\/api\/rooms\/[a-zA-Z0-9_-]{1,80}\/members$/,
+  /^\/api\/rooms\/[a-zA-Z0-9_-]{1,80}\/members\/[a-zA-Z0-9_-]{1,80}$/,
+  /^\/api\/rooms\/[a-zA-Z0-9_-]{1,80}\/request-key$/,
+  /^\/api\/rooms\/[a-zA-Z0-9_-]{1,80}\/share-key$/,
+  /^\/api\/users\/[a-zA-Z0-9_-]{1,80}\/avatar$/,
   /^\/api\/admin\/users\/[a-zA-Z0-9_-]{1,80}$/,
   /^\/api\/admin\/users\/[a-zA-Z0-9_-]{1,80}\/update$/,
   /^\/api\/admin\/users\/[a-zA-Z0-9_-]{1,80}\/reset-password$/,
@@ -606,6 +613,59 @@ function registerIpcHandlers() {
         ? 'Server request timed out.'
         : (err?.message || 'Unable to reach server.');
       return { ok: false, status: 0, data: { error: msg } };
+    }
+  });
+
+  ipcMain.handle('api:upload-avatar', async (_ev, payload) => {
+    try {
+      const origin = normalizeServerOrigin(payload?.serverUrl);
+      const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+      const mime = allowedTypes.includes(payload?.mime) ? payload.mime : 'application/octet-stream';
+      const bytes = payload?.bytes instanceof Uint8Array
+        ? payload.bytes
+        : (payload?.bytes instanceof ArrayBuffer ? new Uint8Array(payload.bytes) : null);
+      if (!bytes || bytes.byteLength === 0) {
+        return { ok: false, status: 400, data: { error: 'Avatar image payload is empty.' } };
+      }
+      if (bytes.byteLength > 4 * 1024 * 1024) {
+        return { ok: false, status: 413, data: { error: 'Avatar must be 4 MB or smaller.' } };
+      }
+      const headers = { 'Content-Type': mime, Accept: 'application/json' };
+      if (typeof payload?.authorization === 'string' && payload.authorization.startsWith('Bearer ')) {
+        headers.Authorization = payload.authorization.replace(/[\r\n]/g, '').slice(0, 600);
+      }
+      const targetUrl = new URL('/api/profile/avatar', origin);
+      const res = await fetch(targetUrl.toString(), {
+        method: 'POST',
+        headers,
+        body: Buffer.from(bytes),
+        redirect: 'error',
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, status: res.status, data };
+    } catch (err) {
+      return { ok: false, status: 0, data: { error: err?.message || 'Avatar upload failed.' } };
+    }
+  });
+
+  ipcMain.handle('api:fetch-avatar', async (_ev, payload) => {
+    try {
+      const origin = normalizeServerOrigin(payload?.serverUrl);
+      const uid = String(payload?.userId || '');
+      if (!/^usr_[a-f0-9]{12}$/.test(uid)) return { ok: false, status: 404 };
+      const v = Number(payload?.updatedAt || 0) || 0;
+      const headers = {};
+      if (typeof payload?.authorization === 'string' && payload.authorization.startsWith('Bearer ')) {
+        headers.Authorization = payload.authorization.replace(/[\r\n]/g, '').slice(0, 600);
+      }
+      const targetUrl = new URL(`/api/users/${encodeURIComponent(uid)}/avatar?v=${v}`, origin);
+      const res = await fetch(targetUrl.toString(), { method: 'GET', headers, redirect: 'error' });
+      if (!res.ok) return { ok: false, status: res.status };
+      const mime = res.headers.get('content-type') || 'image/png';
+      const arr = new Uint8Array(await res.arrayBuffer());
+      return { ok: true, status: 200, mime, bytes: arr };
+    } catch {
+      return { ok: false, status: 0 };
     }
   });
 }

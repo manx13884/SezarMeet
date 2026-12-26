@@ -201,27 +201,66 @@
     return { connectOptions: opts, usedFallbackTcp: false };
   }
 
-  function tunePublishDefaults(mode, baseDefaults) {
-    if (mode === 'tcp' || mode === 'tls') {
-      // Single lean stream minimizes TCP/TLS head-of-line queue buildup
-      return {
-        ...baseDefaults,
-        simulcast: false,
-        videoEncoding: { maxBitrate: 750_000, maxFramerate: 20 },
-        screenShareEncoding: { maxBitrate: 1_200_000, maxFramerate: 15 },
-        dtx: true,
-        red: false,
-      };
+  function getBitrateTier(mode, peerCount = 2) {
+    const count = Math.max(1, Number(peerCount) || 2);
+    const isRelay = mode === 'tcp' || mode === 'tls';
+    if (count >= 8) {
+      return isRelay
+        ? { maxBitrate: 260_000, maxFramerate: 12, screenBitrate: 900_000, screenFps: 10 }
+        : { maxBitrate: 350_000, maxFramerate: 15, screenBitrate: 1_200_000, screenFps: 12 };
     }
-    // Max 4-user team webinar: disable 3-layer simulcast to prevent 12x wasted upload & startup freeze
+    if (count >= 5) {
+      return isRelay
+        ? { maxBitrate: 400_000, maxFramerate: 16, screenBitrate: 1_100_000, screenFps: 12 }
+        : { maxBitrate: 550_000, maxFramerate: 20, screenBitrate: 1_500_000, screenFps: 15 };
+    }
+    return isRelay
+      ? { maxBitrate: 650_000, maxFramerate: 20, screenBitrate: 1_200_000, screenFps: 15 }
+      : { maxBitrate: 900_000, maxFramerate: 24, screenBitrate: 1_800_000, screenFps: 15 };
+  }
+
+  function tunePublishDefaults(mode, baseDefaults, peerCount = 2) {
+    const tier = getBitrateTier(mode, peerCount);
+    const isRelay = mode === 'tcp' || mode === 'tls';
+    // Disable 3-layer simulcast so clients upload once and 2 vCPU / 4 GB RAM servers stay light up to 10 peers
     return {
       ...baseDefaults,
       simulcast: false,
-      videoEncoding: { maxBitrate: 1_100_000, maxFramerate: 24 },
-      screenShareEncoding: { maxBitrate: 1_800_000, maxFramerate: 15 },
+      videoEncoding: { maxBitrate: tier.maxBitrate, maxFramerate: tier.maxFramerate },
+      screenShareEncoding: { maxBitrate: tier.screenBitrate, maxFramerate: tier.screenFps },
       dtx: true,
-      red: true,
+      red: !isRelay,
     };
+  }
+
+  function classifyNetworkError(err, engine = 'livekit', transportMode = 'auto') {
+    const raw = String(err?.message || err || '').toLowerCase();
+    const modeLabel = String(transportMode || 'auto').toUpperCase();
+    if (raw.includes('blocked') && raw.includes('turn')) {
+      return `Network blocked TURN relay (${modeLabel}). Check your firewall or switch protocol.`;
+    }
+    if (engine === 'p2p') {
+      return 'Direct P2P failed (strict NAT or firewall). Ask the host to switch to LiveKit or TURN.';
+    }
+    if (engine === 'turn' && transportMode === 'tls') {
+      return 'Could not reach TURN/TLS relay (port 18901/TLS blocked). Ask the host to switch to Auto/TCP or check firewall.';
+    }
+    if (engine === 'turn' && transportMode === 'tcp') {
+      return 'Could not connect via TURN/TCP. Check firewall or ask the host to switch to LiveKit.';
+    }
+    if (engine === 'turn') {
+      return 'TURN relay connection failed on your network. Try switching to TCP/TLS or ask the host to use LiveKit.';
+    }
+    if (transportMode === 'tls') {
+      return 'Network blocked the room TLS relay mode. Check firewall or ask the host to switch to Auto.';
+    }
+    if (transportMode === 'tcp') {
+      return 'ICE/TCP connection failed on your network. Check firewall or ask the host to switch to Auto.';
+    }
+    if (raw.includes('websocket') || raw.includes('signaling') || raw.includes('closed before')) {
+      return 'Could not reach room signaling server. Check your internet connection or VPN/firewall.';
+    }
+    return `Could not sync with room protocol (${engine.toUpperCase()} · ${modeLabel}). Check your network or firewall.`;
   }
 
   global.WebinarTransport = {
@@ -229,6 +268,8 @@
     resolveEffectiveMode,
     buildConnectOptions,
     tunePublishDefaults,
+    getBitrateTier,
+    classifyNetworkError,
     clearCandidateFilter,
   };
 })(window);

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +16,7 @@ import { attachEventsHub } from './lib/ws-events.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, 'public');
 
-const VERSION = '3.6.0';
+const VERSION = '4.0.0';
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number.parseInt(process.env.PORT || '18440', 10);
 const SERVER_NAME = (process.env.SERVER_NAME || 'SezarMeet').trim().slice(0, 60);
@@ -38,6 +39,13 @@ const TURN_TLS_ENABLED = (process.env.TURN_TLS_ENABLED || 'true').toLowerCase() 
 const TURN_SECRET = process.env.TURN_SECRET || '';
 const TURN_TTL_SECONDS = Math.max(300, Math.min(86400, Number.parseInt(process.env.TURN_TTL_SECONDS || '43200', 10)));
 const TURN_ENABLED = TURN_FLAG && Boolean(TURN_HOST && TURN_SECRET);
+
+// Optional 1:1 Direct P2P mode (default OFF; internal STUN only — zero third-party STUN leaks)
+const P2P_DIRECT_ENABLED = (process.env.P2P_DIRECT_ENABLED || 'false').toLowerCase() === 'true';
+const P2P_STUN_URLS = (process.env.P2P_STUN_URLS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter((s) => s.startsWith('stun:') || s.startsWith('stuns:'));
 
 // Optional legacy external TURN/TLS relay override for LiveKit tls mode
 const TURN_TLS_HOST = (process.env.TURN_TLS_HOST || '').trim();
@@ -77,7 +85,9 @@ const rawTransport = (process.env.DEFAULT_TRANSPORT_MODE || 'auto').toLowerCase(
 const DEFAULT_TRANSPORT_MODE = ['auto', 'tcp', 'tls'].includes(rawTransport) ? rawTransport : 'auto';
 const FORCE_TRANSPORT_MODE = (process.env.FORCE_TRANSPORT_MODE || 'false').toLowerCase() === 'true';
 
-const MAX_PARTICIPANTS = Math.max(2, Math.min(16, Number.parseInt(process.env.MAX_PARTICIPANTS || '4', 10)));
+const MAX_PARTICIPANTS = Math.max(2, Math.min(20, Number.parseInt(process.env.MAX_PARTICIPANTS || '10', 10)));
+// TURN Mesh is strictly < 4 participants (max 3 peers) and escalates to LiveKit SFU on 4th peer
+const TURN_MESH_CAP = Math.min(3, MAX_PARTICIPANTS);
 const DEFAULT_ROOM = sanitizeRoom(process.env.DEFAULT_ROOM || 'team-room') || 'team-room';
 const ALLOW_CUSTOM_ROOMS = (process.env.ALLOW_CUSTOM_ROOMS || 'true').toLowerCase() === 'true';
 
@@ -213,13 +223,15 @@ function verifyHostToken(token) {
   return data;
 }
 
-function signTurnTicket({ room, identity, name, role }) {
+function signTurnTicket({ room, identity, name, role, uid = '', maxParticipants = TURN_MESH_CAP }) {
   return hmacSign(TURN_TICKET_SECRET, {
     k: 'turn',
     r: room,
     i: identity,
     n: name,
     role,
+    uid: uid || '',
+    mp: maxParticipants,
     exp: Date.now() + 120_000, // 2-minute single-purpose WebSocket handshake ticket
   });
 }
@@ -329,6 +341,45 @@ function buildMeshIceServers(identity) {
   return servers;
 }
 
+// Strictly internal STUN only (zero third-party STUN leakage) for optional 1:1 P2P calls
+function buildP2pIceServers() {
+  if (P2P_STUN_URLS.length > 0) {
+    return [{ urls: P2P_STUN_URLS }];
+  }
+  if (TURN_ENABLED && TURN_HOST) {
+    return [{ urls: [`stun:${TURN_HOST}:${TURN_PORT}`] }];
+  }
+  return [];
+}
+
+function detectImageFormat(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+    buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+  ) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+  // GIF: GIF87a / GIF89a
+  const gifSig = buf.subarray(0, 6).toString('ascii');
+  if (gifSig === 'GIF87a' || gifSig === 'GIF89a') {
+    return { ext: 'gif', mime: 'image/gif' };
+  }
+  return null;
+}
+
 function resolvePublicLiveKitUrl(req) {
   if (LIVEKIT_PUBLIC_URL) return LIVEKIT_PUBLIC_URL;
   const proto = req.headers['x-forwarded-proto'] === 'https' ? 'wss' : 'ws';
@@ -356,6 +407,11 @@ function sanitizeTransportMode(value, fallback = '') {
   return fallback;
 }
 
+function sanitizeEngine(value, fallback = DEFAULT_CALL_ENGINE) {
+  if (value === 'livekit' || value === 'turn' || value === 'p2p') return value;
+  return fallback;
+}
+
 function getRoomActiveSettings(room) {
   const entry = activeRoomSettings.get(room);
   if (entry && Date.now() - entry.updatedAt < 4 * 60 * 60 * 1000) {
@@ -364,7 +420,7 @@ function getRoomActiveSettings(room) {
   const stored = store.getRoom(room);
   if (stored?.engine) {
     return {
-      engine: stored.engine,
+      engine: sanitizeEngine(stored.engine, DEFAULT_CALL_ENGINE),
       transportMode: sanitizeTransportMode(stored.transportMode, DEFAULT_TRANSPORT_MODE),
     };
   }
@@ -378,7 +434,7 @@ function getRoomActiveEngine(room) {
 function markRoomSettings(room, engine, transportMode) {
   const prev = activeRoomSettings.get(room);
   activeRoomSettings.set(room, {
-    engine: engine === 'turn' ? 'turn' : 'livekit',
+    engine: sanitizeEngine(engine, 'livekit'),
     transportMode: sanitizeTransportMode(transportMode, prev?.transportMode || DEFAULT_TRANSPORT_MODE),
     updatedAt: Date.now(),
   });
@@ -456,6 +512,20 @@ function authorizeJoinBody(req, body, res) {
       error: 'Room name may only contain lowercase letters, digits, hyphens, and underscores (2-48 chars).',
     });
     return null;
+  }
+
+  // Enforce membership RBAC on persistent members-only rooms for registered users
+  if (userId && !pendingInviteToken) {
+    const storedRoom = store.getRoom(room);
+    if (
+      storedRoom &&
+      storedRoom.visibility === 'members' &&
+      storedRoom.createdBy !== userId &&
+      !storedRoom.members.includes(userId)
+    ) {
+      res.status(403).json({ error: 'This room is restricted to invited members only.' });
+      return null;
+    }
   }
 
   const isHost = role === 'host';
@@ -547,6 +617,7 @@ app.get('/api/health', (_req, res) => {
     engines: {
       livekit: LIVEKIT_ENABLED,
       turn: TURN_ENABLED,
+      p2p: P2P_DIRECT_ENABLED,
     },
   });
 });
@@ -578,7 +649,12 @@ app.get('/api/config', (req, res) => {
         tlsEnabled: TURN_ENABLED && TURN_TLS_ENABLED,
         port: TURN_PORT,
         tlsPort: TURN_TLS_PORT,
-        maxMeshParticipants: Math.min(4, MAX_PARTICIPANTS),
+        maxMeshParticipants: TURN_MESH_CAP,
+      },
+      p2p: {
+        enabled: P2P_DIRECT_ENABLED,
+        maxParticipants: 2,
+        stunConfigured: buildP2pIceServers().length > 0,
       },
     },
     transport: {
@@ -670,6 +746,7 @@ app.post('/api/auth/login', (req, res) => {
       displayName: user.displayName,
       role: user.role,
       keyFingerprint: user.keyFingerprint || '',
+      avatarUpdatedAt: user.avatar?.updatedAt || 0,
     },
   });
 });
@@ -684,6 +761,7 @@ app.get('/api/auth/me', requireUser, (req, res) => {
       displayName: u.displayName,
       role: u.role,
       keyFingerprint: u.keyFingerprint || '',
+      avatarUpdatedAt: u.avatar?.updatedAt || 0,
     },
   });
 });
@@ -704,6 +782,68 @@ app.post('/api/auth/change-password', requireUser, (req, res) => {
 app.post('/api/auth/logout', requireUser, (req, res) => {
   store.incrementTokenVersion(req.user.id);
   res.json({ ok: true });
+});
+
+// ==================== USER PROFILE AVATARS (MAX 4 MB, MAGIC-BYTE VALIDATED) ====================
+const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
+app.post(
+  '/api/profile/avatar',
+  requireUser,
+  express.raw({
+    type: ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/octet-stream'],
+    limit: MAX_AVATAR_BYTES,
+  }),
+  (req, res) => {
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.length === 0) {
+      return res.status(400).json({ error: 'Avatar image payload is empty.' });
+    }
+    if (buf.length > MAX_AVATAR_BYTES) {
+      return res.status(413).json({ error: 'Avatar image must be 4 MB or smaller.' });
+    }
+    const fmt = detectImageFormat(buf);
+    if (!fmt) {
+      return res.status(415).json({ error: 'Unsupported image format. Use JPEG, PNG, WebP, or GIF.' });
+    }
+    fs.mkdirSync(store.avatarsDir, { recursive: true, mode: 0o700 });
+    const destPath = path.join(store.avatarsDir, `${req.user.id}.${fmt.ext}`);
+    const tmpPath = `${destPath}.tmp.${process.pid}.${crypto.randomBytes(3).toString('hex')}`;
+    try {
+      fs.writeFileSync(tmpPath, buf, { mode: 0o600 });
+      fs.renameSync(tmpPath, destPath);
+    } catch {
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+      return res.status(500).json({ error: 'Failed to store avatar image.' });
+    }
+    const meta = store.setUserAvatar(req.user.id, fmt.ext, fmt.mime);
+    eventsHub?.broadcastAll({ t: 'peers:changed' });
+    return res.json({ ok: true, avatarUpdatedAt: meta.avatarUpdatedAt });
+  }
+);
+
+app.delete('/api/profile/avatar', requireUser, (req, res) => {
+  try {
+    store.clearUserAvatar(req.user.id);
+    eventsHub?.broadcastAll({ t: 'peers:changed' });
+    return res.json({ ok: true, avatarUpdatedAt: 0 });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/users/:id/avatar', requireUser, (req, res) => {
+  const uid = String(req.params.id || '');
+  if (!/^usr_[a-f0-9]{12}$/.test(uid)) {
+    return res.status(404).json({ error: 'Avatar not found.' });
+  }
+  const info = store.getAvatarInfo(uid);
+  if (!info) return res.status(404).json({ error: 'Avatar not found.' });
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'");
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.type(info.mime);
+  return res.sendFile(info.filePath);
 });
 
 // ==================== ADMIN USER MANAGEMENT (GRAPHICAL + API) ====================
@@ -743,8 +883,12 @@ app.post('/api/admin/users/:id/update', requireAdmin, (req, res) => {
 
 app.post('/api/admin/users/:id/reset-password', requireAdmin, (req, res) => {
   try {
-    store.updateUserPassword(req.params.id, String(req.body?.newPassword || ''));
-    res.json({ ok: true });
+    const updated = store.updateUserPassword(req.params.id, String(req.body?.newPassword || ''));
+    const payload = { ok: true };
+    if (updated.id === req.user.id) {
+      payload.sessionToken = signUserSession(updated);
+    }
+    res.json(payload);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -815,14 +959,21 @@ app.post('/api/token', async (req, res) => {
   if (!auth) return;
   const { role, isHost, displayName, room, userId, pendingInviteToken } = auth;
 
-  // Prevent engine mismatch conflicts: if room is already active on TURN, tell client to switch cleanly
+  // Prevent engine mismatch conflicts: if room is already active on TURN/P2P (and not mid-escalation to LiveKit), switch cleanly
   const existingSettings = getRoomActiveSettings(room);
   const existingTurnCount = turnSignal.countParticipants(room);
-  if (TURN_ENABLED && body.forceEngine !== true && existingTurnCount > 0) {
+  const isEscalatingToLiveKit = existingSettings?.engine === 'livekit';
+  if (
+    (TURN_ENABLED || P2P_DIRECT_ENABLED) &&
+    body.forceEngine !== true &&
+    existingTurnCount > 0 &&
+    !isEscalatingToLiveKit
+  ) {
+    const conflictEngine = existingSettings?.engine === 'p2p' ? 'p2p' : 'turn';
     return res.status(409).json({
-      error: 'This room is active on TURN/TURNS. Switching automatically…',
+      error: `This room is active on ${conflictEngine === 'p2p' ? 'Direct P2P' : 'TURN/TURNS'}. Switching automatically…`,
       engineConflict: true,
-      activeEngine: 'turn',
+      activeEngine: conflictEngine,
       activeTransportMode: existingSettings?.transportMode || DEFAULT_TRANSPORT_MODE,
     });
   }
@@ -898,12 +1049,12 @@ app.post('/api/token', async (req, res) => {
   });
 });
 
-// ==================== REALTIME PRESENCE & CALL EVENTS WS + TURN/TURNS SIGNALING ====================
+// ==================== REALTIME PRESENCE & CALL EVENTS WS + TURN/TURNS/P2P SIGNALING ====================
 const server = http.createServer(app);
 const turnSignal = attachTurnSignaling(server, {
   path: '/turn-rtc',
   verifyTicket: verifyTurnTicket,
-  maxParticipants: Math.min(4, MAX_PARTICIPANTS),
+  maxParticipants: TURN_MESH_CAP,
   lockedRooms,
 });
 const eventsHub = attachEventsHub(server, {
@@ -911,10 +1062,24 @@ const eventsHub = attachEventsHub(server, {
   verifyUserSession,
 });
 
+function escalateMeshRoom(room, fromEngine, transportMode, reason = 'capacity') {
+  const targetEngine = LIVEKIT_ENABLED
+    ? 'livekit'
+    : (fromEngine === 'p2p' && TURN_ENABLED ? 'turn' : null);
+  if (!targetEngine) return null;
+  markRoomSettings(room, targetEngine, transportMode);
+  turnSignal.broadcastToRoom(room, {
+    t: 'room:escalate',
+    room,
+    fromEngine,
+    targetEngine,
+    transportMode,
+    reason,
+  });
+  return targetEngine;
+}
+
 app.post('/api/turn/session', async (req, res) => {
-  if (!TURN_ENABLED) {
-    return res.status(403).json({ error: 'TURN/TURNS engine is disabled on this server. Switch to LiveKit.' });
-  }
   const ip = getClientIp(req);
   if (!checkRateLimit(ip, 'turn-session', 25, 60_000)) {
     return res.status(429).json({ error: 'Too many attempts. Please wait a minute.' });
@@ -922,13 +1087,22 @@ app.post('/api/turn/session', async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   if (rejectForbiddenKeys(body, res)) return;
 
+  const requestedEngine = body.engine === 'p2p' ? 'p2p' : 'turn';
+  if (requestedEngine === 'p2p' && !P2P_DIRECT_ENABLED) {
+    return res.status(403).json({ error: 'Direct 1:1 P2P mode is disabled on this server.' });
+  }
+  if (requestedEngine === 'turn' && !TURN_ENABLED) {
+    return res.status(403).json({ error: 'TURN/TURNS engine is disabled on this server. Switch to LiveKit.' });
+  }
+
   const auth = authorizeJoinBody(req, body, res);
   if (!auth) return;
-  const { role, isHost, displayName, room, pendingInviteToken } = auth;
+  const { role, isHost, displayName, room, userId, pendingInviteToken } = auth;
 
   // Prevent engine mismatch conflicts: if room is already active on LiveKit, auto-direct client there
   const existingSettings = getRoomActiveSettings(room);
-  if (LIVEKIT_ENABLED && roomService && body.forceEngine !== true && turnSignal.countParticipants(room) === 0) {
+  const currentCount = turnSignal.countParticipants(room);
+  if (LIVEKIT_ENABLED && roomService && body.forceEngine !== true && currentCount === 0) {
     try {
       const lkParts = await roomService.listParticipants(room);
       if (Array.isArray(lkParts) && lkParts.length > 0) {
@@ -942,33 +1116,70 @@ app.post('/api/turn/session', async (req, res) => {
     } catch {}
   }
 
-  const meshCap = Math.min(4, MAX_PARTICIPANTS);
-  const currentCount = turnSignal.countParticipants(room);
-  if (currentCount >= meshCap && !isHost) {
-    return res.status(403).json({ error: `TURN mesh capacity (${meshCap}) is full.` });
+  const effectiveEngine = currentCount > 0 && existingSettings?.engine === 'p2p'
+    ? 'p2p'
+    : (currentCount > 0 && existingSettings?.engine === 'turn' ? 'turn' : requestedEngine);
+
+  // If room already escalated to LiveKit, redirect joining peer immediately
+  if (currentCount > 0 && existingSettings?.engine === 'livekit' && LIVEKIT_ENABLED) {
+    return res.status(409).json({
+      error: 'Call scaled to LiveKit SFU for 4+ participants. Switching automatically…',
+      escalateTo: 'livekit',
+      activeEngine: 'livekit',
+      activeTransportMode: existingSettings.transportMode || DEFAULT_TRANSPORT_MODE,
+    });
   }
-  if (currentCount >= meshCap + 1 && isHost) {
-    return res.status(403).json({ error: 'Room capacity is full.' });
+
+  const reqTransportMode = sanitizeTransportMode(body.transportMode, '');
+  const resolvedTransport = currentCount > 0 && existingSettings?.transportMode
+    ? existingSettings.transportMode
+    : (reqTransportMode || existingSettings?.transportMode || DEFAULT_TRANSPORT_MODE);
+
+  // Strictly enforce P2P cap = 2 and TURN Mesh cap < 4 (max 3), auto-escalating cleanly!
+  const engineCap = effectiveEngine === 'p2p' ? 2 : TURN_MESH_CAP;
+  if (currentCount >= engineCap) {
+    const reason = effectiveEngine === 'p2p'
+      ? 'P2P direct call expanded beyond 2 participants.'
+      : 'TURN Mesh is limited to 3 participants (< 4).';
+    const targetEngine = escalateMeshRoom(room, effectiveEngine, resolvedTransport, reason);
+    if (targetEngine) {
+      return res.status(409).json({
+        error: `Scaling call to ${targetEngine === 'livekit' ? 'LiveKit SFU' : 'TURN Mesh'}…`,
+        escalateTo: targetEngine,
+        activeEngine: targetEngine,
+        activeTransportMode: resolvedTransport,
+        reason,
+      });
+    }
+    return res.status(409).json({
+      error: effectiveEngine === 'p2p'
+        ? 'Direct P2P is limited to 2 participants. Enable LiveKit SFU or TURN on the server.'
+        : 'TURN Mesh is limited to 3 participants. Enable LiveKit SFU on the server for 4–10 participant calls.',
+    });
   }
 
   if (pendingInviteToken && !store.verifyInvite(pendingInviteToken, true)) {
     return res.status(401).json({ error: 'Invite link is invalid, expired, or has reached its usage limit.' });
   }
 
-  const reqTransportMode = sanitizeTransportMode(body.transportMode, '');
   if (currentCount === 0 || !existingSettings) {
-    markRoomSettings(room, 'turn', reqTransportMode || existingSettings?.transportMode || DEFAULT_TRANSPORT_MODE);
-  } else if (existingSettings.engine !== 'turn') {
-    markRoomSettings(room, 'turn', existingSettings.transportMode || reqTransportMode || DEFAULT_TRANSPORT_MODE);
+    markRoomSettings(room, effectiveEngine, resolvedTransport);
   }
-  const canonicalSettings = getRoomActiveSettings(room) || { engine: 'turn', transportMode: DEFAULT_TRANSPORT_MODE };
+  const canonicalSettings = getRoomActiveSettings(room) || { engine: effectiveEngine, transportMode: DEFAULT_TRANSPORT_MODE };
 
   const identity = `${isHost ? 'h' : 'u'}-${crypto.randomBytes(5).toString('hex')}`;
-  const ticket = signTurnTicket({ room, identity, name: displayName, role });
-  const hostToken = isHost ? signHostToken(room, identity, 'turn') : null;
+  const ticket = signTurnTicket({
+    room,
+    identity,
+    name: displayName,
+    role,
+    uid: userId || '',
+    maxParticipants: engineCap,
+  });
+  const hostToken = isHost ? signHostToken(room, identity, effectiveEngine) : null;
 
   return res.json({
-    engine: 'turn',
+    engine: effectiveEngine,
     wsUrl: resolveTurnWsUrl(req),
     ticket,
     room,
@@ -976,9 +1187,9 @@ app.post('/api/turn/session', async (req, res) => {
     name: displayName,
     role,
     locked: lockedRooms.has(room),
-    maxParticipants: meshCap,
+    maxParticipants: engineCap,
     hostToken,
-    iceServers: buildMeshIceServers(identity),
+    iceServers: effectiveEngine === 'p2p' ? buildP2pIceServers() : buildMeshIceServers(identity),
     roomSettings: canonicalSettings,
     roomHasActivePeers: currentCount > 0,
     transport: {
@@ -989,7 +1200,7 @@ app.post('/api/turn/session', async (req, res) => {
   });
 });
 
-// ==================== ZERO-KNOWLEDGE GROUP ROOMS & 1:1 CALL RINGING ====================
+// ==================== ZERO-KNOWLEDGE GROUP CALL PROFILES, WEBINAR ROOMS & RINGING ====================
 app.get('/api/rooms', requireUser, async (req, res) => {
   const rooms = store.listRoomsForUser(req.user.id);
   const list = await Promise.all(
@@ -1004,7 +1215,9 @@ app.get('/api/rooms', requireUser, async (req, res) => {
         } catch {}
       }
       const onlineCount = turnCount + lkCount;
-      const liveEngine = turnCount > 0 ? 'turn' : (lkCount > 0 ? 'livekit' : (active?.engine || r.engine));
+      const liveEngine = turnCount > 0
+        ? (active?.engine === 'p2p' ? 'p2p' : 'turn')
+        : (lkCount > 0 ? 'livekit' : (active?.engine || r.engine));
       return {
         ...r,
         activeEngine: liveEngine,
@@ -1020,48 +1233,116 @@ app.post('/api/rooms', requireUser, (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   if (rejectForbiddenKeys(body, res)) return;
   try {
+    if (body.engine === 'p2p') {
+      return res.status(400).json({ error: 'P2P engine is available only for 1:1 Direct Calls.' });
+    }
+    const kind = body.kind === 'group_call' ? 'group_call' : (body.kind === 'direct' ? 'direct' : 'webinar');
     const engine = body.engine === 'turn' && TURN_ENABLED ? 'turn' : (LIVEKIT_ENABLED ? 'livekit' : 'turn');
     const transportMode = sanitizeTransportMode(body.transportMode, DEFAULT_TRANSPORT_MODE);
+    const visibility = kind === 'webinar' ? (body.visibility === 'members' ? 'members' : 'open') : 'members';
     const members = Array.isArray(body.members) ? body.members.map(String) : [];
+    const maxParticipants = Math.max(2, Math.min(MAX_PARTICIPANTS, Number.parseInt(String(body.maxParticipants || MAX_PARTICIPANTS), 10) || MAX_PARTICIPANTS));
     const room = store.createRoom({
       id: body.id ? sanitizeRoom(body.id) : undefined,
       name: body.name,
-      kind: body.kind === 'direct' ? 'direct' : 'group',
+      description: body.description || '',
+      kind,
+      visibility,
       engine,
       transportMode,
+      maxParticipants,
       createdBy: req.user.id,
       members,
       keyEnvelopes: body.keyEnvelopes || {},
     });
-    markRoomSettings(room.id, engine, transportMode);
-    for (const uid of room.members) {
-      if (uid === req.user.id) continue;
-      eventsHub.sendToUser(uid, {
-        t: 'room:invite',
-        roomId: room.id,
-        name: room.name,
-        engine: room.engine,
-        transportMode: room.transportMode,
-        fromName: req.user.displayName,
-        keyEnvelope: room.keyEnvelopes?.[uid] || null,
-      });
+    if (kind === 'webinar') {
+      markRoomSettings(room.id, engine, transportMode);
+    }
+    const notifyPayload = {
+      t: 'room:invite',
+      roomId: room.id,
+      kind: room.kind,
+      name: room.name,
+      engine: room.engine,
+      transportMode: room.transportMode,
+      fromName: req.user.displayName,
+    };
+    if (kind === 'webinar' && visibility === 'open') {
+      eventsHub.broadcastAll({ t: 'room:updated', roomId: room.id }, req.user.id);
+    } else {
+      for (const uid of room.members) {
+        if (uid === req.user.id) continue;
+        eventsHub.sendToUser(uid, {
+          ...notifyPayload,
+          keyEnvelope: room.keyEnvelopes?.[uid] || null,
+        });
+      }
     }
     res.status(201).json({
       ok: true,
-      room: { id: room.id, name: room.name, engine: room.engine, transportMode: room.transportMode, members: room.members },
+      room: {
+        id: room.id,
+        name: room.name,
+        description: room.description,
+        kind: room.kind,
+        visibility: room.visibility,
+        engine: room.engine,
+        transportMode: room.transportMode,
+        maxParticipants: room.maxParticipants,
+        createdBy: room.createdBy,
+        members: room.members,
+      },
     });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
+// Creator-only RBAC: update room / group_call metadata & protocol settings
+app.post('/api/rooms/:id/update', requireUser, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rejectForbiddenKeys(body, res)) return;
+  const room = store.getRoom(req.params.id);
+  if (!room) return res.status(404).json({ error: 'Room not found.' });
+  if (room.createdBy !== req.user.id) {
+    return res.status(403).json({ error: 'Only the creator can edit this room or group.' });
+  }
+  try {
+    if (body.engine === 'turn' && !TURN_ENABLED) {
+      return res.status(400).json({ error: 'TURN engine is disabled on this server.' });
+    }
+    if (body.engine === 'livekit' && !LIVEKIT_ENABLED) {
+      return res.status(400).json({ error: 'LiveKit engine is disabled on this server.' });
+    }
+    const maxP = body.maxParticipants !== undefined
+      ? Math.max(2, Math.min(MAX_PARTICIPANTS, Number.parseInt(String(body.maxParticipants), 10) || MAX_PARTICIPANTS))
+      : undefined;
+    const updated = store.updateRoom(room.id, {
+      name: body.name,
+      description: body.description,
+      engine: body.engine,
+      transportMode: body.transportMode,
+      visibility: body.visibility,
+      maxParticipants: maxP,
+    });
+    if (updated.kind === 'webinar' && turnSignal.countParticipants(updated.id) === 0) {
+      markRoomSettings(updated.id, updated.engine, updated.transportMode);
+    }
+    eventsHub.broadcastAll({ t: 'room:updated', roomId: updated.id });
+    res.json({ ok: true, room: updated });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Creator-only RBAC: add member to GROUP CALL or GROUP WEBINAR ROOM
 app.post('/api/rooms/:id/members', requireUser, (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   if (rejectForbiddenKeys(body, res)) return;
   const room = store.getRoom(req.params.id);
   if (!room) return res.status(404).json({ error: 'Room not found.' });
-  if (!room.members.includes(req.user.id) && req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Only room members can invite others.' });
+  if (room.createdBy !== req.user.id) {
+    return res.status(403).json({ error: 'Only the creator can add or manage members.' });
   }
   const targetUserId = String(body.userId || '');
   if (!targetUserId) return res.status(400).json({ error: 'userId is required.' });
@@ -1071,10 +1352,86 @@ app.post('/api/rooms/:id/members', requireUser, (req, res) => {
     eventsHub.sendToUser(targetUserId, {
       t: 'room:invite',
       roomId: updated.id,
+      kind: updated.kind,
       name: updated.name,
       engine: active?.engine || updated.engine,
       transportMode: active?.transportMode || updated.transportMode || DEFAULT_TRANSPORT_MODE,
       fromName: req.user.displayName,
+      keyEnvelope: updated.keyEnvelopes?.[targetUserId] || null,
+    });
+    eventsHub.broadcastAll({ t: 'room:updated', roomId: updated.id });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Creator-only RBAC: remove member from GROUP CALL or GROUP WEBINAR ROOM
+app.delete('/api/rooms/:id/members/:userId', requireUser, (req, res) => {
+  const room = store.getRoom(req.params.id);
+  if (!room) return res.status(404).json({ error: 'Room not found.' });
+  if (room.createdBy !== req.user.id) {
+    return res.status(403).json({ error: 'Only the creator can remove members.' });
+  }
+  try {
+    const targetId = String(req.params.userId || '');
+    store.removeRoomMember(room.id, targetId);
+    eventsHub.sendToUser(targetId, { t: 'room:member_removed', roomId: room.id, name: room.name });
+    eventsHub.broadcastAll({ t: 'room:updated', roomId: room.id });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Open-webinar zero-knowledge ECDH key request / share relay (server never sees plaintext keys)
+app.post('/api/rooms/:id/request-key', requireUser, (req, res) => {
+  const room = store.getRoom(req.params.id);
+  if (!room) return res.status(404).json({ error: 'Room not found.' });
+  if (room.kind !== 'webinar' || room.visibility !== 'open') {
+    if (room.createdBy !== req.user.id && !room.members.includes(req.user.id)) {
+      return res.status(403).json({ error: 'This room is members-only.' });
+    }
+  }
+  const pub = req.user.pubKeyJwk;
+  if (!pub) return res.status(400).json({ error: 'Register your device encryption key first.' });
+  let notified = false;
+  const targets = new Set([room.createdBy, ...room.members]);
+  for (const uid of targets) {
+    if (uid === req.user.id) continue;
+    if (room.keyEnvelopes?.[uid] && eventsHub.isOnline(uid)) {
+      eventsHub.sendToUser(uid, {
+        t: 'room:key_request',
+        roomId: room.id,
+        requesterId: req.user.id,
+        requesterName: req.user.displayName,
+        requesterPubJwk: pub,
+      });
+      notified = true;
+    }
+  }
+  res.json({ ok: true, notified });
+});
+
+app.post('/api/rooms/:id/share-key', requireUser, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rejectForbiddenKeys(body, res)) return;
+  const room = store.getRoom(req.params.id);
+  if (!room) return res.status(404).json({ error: 'Room not found.' });
+  const isAuthorizedSharer =
+    room.createdBy === req.user.id ||
+    room.members.includes(req.user.id) ||
+    Boolean(room.keyEnvelopes?.[req.user.id]);
+  if (!isAuthorizedSharer) {
+    return res.status(403).json({ error: 'Not authorized to share this room key.' });
+  }
+  const targetUserId = String(body.targetUserId || '');
+  if (!targetUserId) return res.status(400).json({ error: 'targetUserId is required.' });
+  try {
+    const updated = store.setRoomKeyEnvelope(room.id, targetUserId, body.keyEnvelope);
+    eventsHub.sendToUser(targetUserId, {
+      t: 'room:key_share',
+      roomId: updated.id,
       keyEnvelope: updated.keyEnvelopes?.[targetUserId] || null,
     });
     res.json({ ok: true });
@@ -1083,6 +1440,7 @@ app.post('/api/rooms/:id/members', requireUser, (req, res) => {
   }
 });
 
+// Creator OR Admin may delete a room/group (confirmed by operator policy)
 app.delete('/api/rooms/:id', requireUser, (req, res) => {
   const room = store.getRoom(req.params.id);
   if (!room) return res.status(404).json({ error: 'Room not found.' });
@@ -1091,21 +1449,39 @@ app.delete('/api/rooms/:id', requireUser, (req, res) => {
   }
   store.deleteRoom(room.id);
   activeRoomSettings.delete(room.id);
-  for (const uid of room.members) {
-    eventsHub.sendToUser(uid, { t: 'room:deleted', roomId: room.id });
-  }
+  eventsHub.broadcastAll({ t: 'room:deleted', roomId: room.id });
   res.json({ ok: true });
 });
 
-// Ring a registered user (1:1 direct call OR add teammate to live group call)
+function resolveCallEngine(requested, { allowP2p = false } = {}) {
+  if (requested === 'p2p' && allowP2p && P2P_DIRECT_ENABLED) return 'p2p';
+  if (requested === 'turn' && TURN_ENABLED) return 'turn';
+  if (LIVEKIT_ENABLED) return 'livekit';
+  if (TURN_ENABLED) return 'turn';
+  return 'livekit';
+}
+
+function scheduleCallTimeout(callId) {
+  setTimeout(() => {
+    const c = activeCalls.get(callId);
+    if (c && c.status === 'ringing') {
+      c.status = 'missed';
+      eventsHub.sendToUser(c.callerId, { t: 'call:missed', callId });
+      eventsHub.sendToUser(c.calleeId, { t: 'call:cancel', callId });
+      activeCalls.delete(callId);
+    }
+  }, 45_000).unref?.();
+}
+
+// Ring a registered user (1:1 direct call OR add teammate to live call)
 app.post('/api/calls/ring', requireUser, (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   if (rejectForbiddenKeys(body, res)) return;
   const calleeId = String(body.calleeId || '');
   const room = sanitizeRoom(body.room) || `call-${crypto.randomBytes(4).toString('hex')}`;
-  const requestedEngine = body.engine === 'turn' && TURN_ENABLED ? 'turn' : (LIVEKIT_ENABLED ? 'livekit' : 'turn');
-  const requestedTransport = sanitizeTransportMode(body.transportMode, DEFAULT_TRANSPORT_MODE);
   const isGroupInvite = Boolean(body.isGroupInvite);
+  const requestedEngine = resolveCallEngine(body.engine, { allowP2p: !isGroupInvite });
+  const requestedTransport = sanitizeTransportMode(body.transportMode, DEFAULT_TRANSPORT_MODE);
   const existing = getRoomActiveSettings(room);
   const engine = isGroupInvite && existing?.engine ? existing.engine : requestedEngine;
   const transportMode = isGroupInvite && existing?.transportMode ? existing.transportMode : requestedTransport;
@@ -1127,9 +1503,11 @@ app.post('/api/calls/ring', requireUser, (req, res) => {
     transportMode,
     callerId: req.user.id,
     callerName: req.user.displayName,
+    callerAvatarUpdatedAt: req.user.avatar?.updatedAt || 0,
     calleeId: callee.id,
     video: body.video !== false,
     isGroupInvite,
+    isGroupCall: false,
     status: 'ringing',
     createdAt: Date.now(),
   };
@@ -1141,18 +1519,70 @@ app.post('/api/calls/ring', requireUser, (req, res) => {
     call,
     keyEnvelope,
   });
-
-  setTimeout(() => {
-    const c = activeCalls.get(callId);
-    if (c && c.status === 'ringing') {
-      c.status = 'missed';
-      eventsHub.sendToUser(c.callerId, { t: 'call:missed', callId });
-      eventsHub.sendToUser(c.calleeId, { t: 'call:cancel', callId });
-      activeCalls.delete(callId);
-    }
-  }, 45_000).unref?.();
+  scheduleCallTimeout(callId);
 
   res.status(201).json({ ok: true, call, delivered, online: eventsHub.isOnline(callee.id) });
+});
+
+// Simultaneous GROUP CALL ringing (all members ring at once into an auto-generated room)
+app.post('/api/calls/ring-group', requireUser, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rejectForbiddenKeys(body, res)) return;
+  const calleeIdsRaw = Array.isArray(body.calleeIds) ? body.calleeIds : [];
+  const uniqueIds = Array.from(new Set(calleeIdsRaw.map(String))).filter((uid) => uid && uid !== req.user.id);
+  if (uniqueIds.length === 0) {
+    return res.status(400).json({ error: 'Select at least one member to call.' });
+  }
+  if (uniqueIds.length >= MAX_PARTICIPANTS) {
+    return res.status(400).json({ error: `Group call cannot exceed ${MAX_PARTICIPANTS} participants.` });
+  }
+
+  const room = sanitizeRoom(body.room) || `gcall-${crypto.randomBytes(4).toString('hex')}`;
+  const groupName = sanitizeDisplayName(body.groupName) || 'Group Call';
+  const transportMode = sanitizeTransportMode(body.transportMode, DEFAULT_TRANSPORT_MODE);
+  let engine = resolveCallEngine(body.engine, { allowP2p: false });
+  // Auto-upgrade group calls of 4+ total peers (caller + 3+ callees) to LiveKit SFU
+  if (engine === 'turn' && uniqueIds.length + 1 >= 4) {
+    if (LIVEKIT_ENABLED) engine = 'livekit';
+    else return res.status(409).json({ error: 'TURN Mesh is limited to 3 participants. Enable LiveKit SFU on the server for 4–10 participant calls.' });
+  }
+
+  const envelopes = body.keyEnvelopes && typeof body.keyEnvelopes === 'object' ? body.keyEnvelopes : {};
+  markRoomSettings(room, engine, transportMode);
+
+  const results = [];
+  for (const calleeId of uniqueIds) {
+    const callee = store.findUserById(calleeId);
+    if (!callee) continue;
+    const env = envelopes[calleeId] || null;
+    if (env && ('d' in (env.senderPubJwk || {}))) {
+      return res.status(400).json({ error: 'Private key material rejected.' });
+    }
+    const callId = `call_${crypto.randomBytes(6).toString('hex')}`;
+    const call = {
+      id: callId,
+      room,
+      roomName: groupName,
+      groupName,
+      engine,
+      transportMode,
+      callerId: req.user.id,
+      callerName: req.user.displayName,
+      callerAvatarUpdatedAt: req.user.avatar?.updatedAt || 0,
+      calleeId: callee.id,
+      video: body.video !== false,
+      isGroupInvite: true,
+      isGroupCall: true,
+      status: 'ringing',
+      createdAt: Date.now(),
+    };
+    activeCalls.set(callId, call);
+    const delivered = eventsHub.sendToUser(callee.id, { t: 'call:ring', call, keyEnvelope: env });
+    scheduleCallTimeout(callId);
+    results.push({ userId: callee.id, callId, delivered, online: eventsHub.isOnline(callee.id) });
+  }
+
+  res.status(201).json({ ok: true, room, engine, transportMode, calls: results });
 });
 
 app.post('/api/calls/answer', requireUser, (req, res) => {
@@ -1160,16 +1590,52 @@ app.post('/api/calls/answer', requireUser, (req, res) => {
   const call = activeCalls.get(callId);
   if (!call || call.calleeId !== req.user.id) return res.status(404).json({ error: 'Call not found or expired.' });
   call.status = 'accepted';
+
+  let escalateTo = null;
+  let effectiveEngine = call.engine;
+  const active = getRoomActiveSettings(call.room);
+  const currentMeshCount = turnSignal.countParticipants(call.room);
+  const roomEngine = active?.engine || call.engine;
+  const roomTransport = active?.transportMode || call.transportMode || DEFAULT_TRANSPORT_MODE;
+
+  // Escalate cleanly right when the 3rd peer answers P2P or 4th peer answers TURN
+  if (
+    (roomEngine === 'p2p' && currentMeshCount >= 2) ||
+    (roomEngine === 'turn' && currentMeshCount >= TURN_MESH_CAP)
+  ) {
+    const reason = roomEngine === 'p2p'
+      ? 'P2P direct call expanded beyond 2 participants.'
+      : 'TURN Mesh reached 4 participants; scaling to LiveKit SFU.';
+    const target = escalateMeshRoom(call.room, roomEngine, roomTransport, reason);
+    if (!target) {
+      activeCalls.delete(callId);
+      return res.status(409).json({
+        error: roomEngine === 'p2p'
+          ? 'Direct P2P is limited to 2 participants. Enable LiveKit SFU or TURN on the server.'
+          : 'TURN Mesh is limited to 3 participants. Enable LiveKit SFU on the server for 4–10 participants.',
+      });
+    }
+    escalateTo = target;
+    effectiveEngine = target;
+  } else if (active?.engine === 'livekit' && call.engine !== 'livekit') {
+    effectiveEngine = 'livekit';
+  }
+
   eventsHub.sendToUser(call.callerId, {
     t: 'call:accepted',
     callId,
     room: call.room,
-    engine: call.engine,
-    transportMode: call.transportMode,
+    engine: effectiveEngine,
+    transportMode: roomTransport,
+    escalateTo,
     byName: req.user.displayName,
   });
   activeCalls.delete(callId);
-  res.json({ ok: true, call });
+  res.json({
+    ok: true,
+    call: { ...call, engine: effectiveEngine, transportMode: roomTransport },
+    escalateTo,
+  });
 });
 
 app.post('/api/calls/decline', requireUser, (req, res) => {
@@ -1209,7 +1675,7 @@ app.post('/api/host/mute', requireHost, async (req, res) => {
   const muted = req.body?.muted !== false;
   if (!identity) return res.status(400).json({ error: 'Participant identity is required.' });
 
-  if (engine === 'turn') {
+  if (engine === 'turn' || engine === 'p2p') {
     turnSignal.muteParticipant(room, identity, muted);
     return res.json({ ok: true });
   }
@@ -1228,7 +1694,7 @@ app.post('/api/host/mute', requireHost, async (req, res) => {
 app.post('/api/host/mute-all', requireHost, async (req, res) => {
   const room = req.hostSession.r;
   const engine = req.hostSession.e || 'livekit';
-  if (engine === 'turn') {
+  if (engine === 'turn' || engine === 'p2p') {
     const mutedCount = turnSignal.muteAll(room, req.hostSession.i);
     return res.json({ ok: true, mutedCount });
   }
@@ -1259,7 +1725,7 @@ app.post('/api/host/kick', requireHost, async (req, res) => {
   if (!identity || identity === req.hostSession.i) {
     return res.status(400).json({ error: 'Invalid participant identity.' });
   }
-  if (engine === 'turn') {
+  if (engine === 'turn' || engine === 'p2p') {
     const ok = turnSignal.kickParticipant(room, identity);
     return res.json({ ok });
   }
@@ -1330,10 +1796,20 @@ app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Not found' });
 });
 
+app.use((err, _req, res, _next) => {
+  if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+    return res.status(413).json({ error: 'Payload too large (avatars are limited to 4 MB).' });
+  }
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Malformed JSON payload.' });
+  }
+  return res.status(500).json({ error: 'Internal server error.' });
+});
+
 server.listen(PORT, HOST, () => {
   console.log(
     `webinar-lk-web v${VERSION} listening on http://${HOST}:${PORT} ` +
-    `(mode=${AUTH_MODE}, webClient=${WEB_CLIENT_ENABLED}, livekit=${LIVEKIT_ENABLED}, turn=${TURN_ENABLED}, defaultEngine=${DEFAULT_CALL_ENGINE}, needsAdminSetup=${!store.hasUsers()})`
+    `(mode=${AUTH_MODE}, webClient=${WEB_CLIENT_ENABLED}, livekit=${LIVEKIT_ENABLED}, turn=${TURN_ENABLED}, p2p=${P2P_DIRECT_ENABLED}, maxP=${MAX_PARTICIPANTS}, turnCap=${TURN_MESH_CAP}, defaultEngine=${DEFAULT_CALL_ENGINE}, needsAdminSetup=${!store.hasUsers()})`
   );
   if (AUTH_MODE !== 'guest' && !store.hasUsers()) {
     console.log(`Initial Admin Setup Pairing Code: ${store.getPairingCode()} (enter once in the client UI to create the admin account)`);

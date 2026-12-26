@@ -1,4 +1,4 @@
-/* SezarMeet v3.1 — Focused E2EE Webinar Platform (Web) */
+/* SezarMeet v4.0 — Focused E2EE Webinar Platform (Web) */
 (function () {
   'use strict';
 
@@ -22,10 +22,14 @@
       hasLegacyPasswords: true,
       defaultRoom: 'team-room',
       allowCustomRooms: true,
-      maxParticipants: 4,
+      maxParticipants: 10,
       e2eeMinKeyLength: 16,
       defaultEngine: 'livekit',
-      engines: { livekit: { enabled: true }, turn: { enabled: false, tlsEnabled: false } },
+      engines: {
+        livekit: { enabled: true },
+        turn: { enabled: false, tlsEnabled: false, maxMeshParticipants: 3 },
+        p2p: { enabled: false, maxParticipants: 2, stunConfigured: false },
+      },
       transport: { defaultMode: 'auto', forceMode: false, turnTlsConfigured: false },
     },
     callEngine: 'livekit',
@@ -76,6 +80,7 @@
     chat: null,
     hadRemotePeer: false,
     endingCall: false,
+    escalating: false,
     autoEndTimer: null,
     peekSelfShare: false,
     veilDismissed: false,
@@ -146,31 +151,55 @@
     try { return JSON.parse(p.metadata || '{}').role === 'host' ? 'host' : 'guest'; } catch { return 'guest'; }
   }
 
+  function parseUid(p) {
+    if (p?.uid) return p.uid;
+    try { return JSON.parse(p?.metadata || '{}').uid || ''; } catch { return ''; }
+  }
+
+  function showNetworkBanner(msg) {
+    const el = $('room-network-banner');
+    const txt = $('room-network-text');
+    if (!el || !txt) return;
+    txt.textContent = msg || '';
+    el.classList.toggle('hidden', !msg);
+  }
+
   function syncEngineUI() {
     const lkOn = state.config.engines?.livekit?.enabled !== false;
     const turnOn = Boolean(state.config.engines?.turn?.enabled);
-    if (state.callEngine === 'livekit' && !lkOn && turnOn) state.callEngine = 'turn';
-    if (state.callEngine === 'turn' && !turnOn && lkOn) state.callEngine = 'livekit';
+    const p2pOn = Boolean(state.config.engines?.p2p?.enabled);
+    if (state.callEngine === 'livekit' && !lkOn) state.callEngine = turnOn ? 'turn' : (p2pOn ? 'p2p' : 'livekit');
+    if (state.callEngine === 'turn' && !turnOn) state.callEngine = lkOn ? 'livekit' : (p2pOn ? 'p2p' : 'turn');
+    if (state.callEngine === 'p2p' && !p2pOn) state.callEngine = lkOn ? 'livekit' : 'turn';
     const lkBtn = $('engine-livekit-btn');
     const turnBtn = $('engine-turn-btn');
+    const p2pBtn = $('engine-p2p-btn');
     if (lkBtn) {
       lkBtn.disabled = !lkOn;
-      lkBtn.title = lkOn ? 'LiveKit SFU (AES-256-GCM frame E2EE)' : 'Disabled on this server';
+      lkBtn.title = lkOn ? 'LiveKit SFU (up to 10 peers · AES-256-GCM E2EE)' : 'Disabled on this server';
       lkBtn.classList.toggle('active', state.callEngine === 'livekit' && lkOn);
-      lkBtn.textContent = lkOn ? 'LiveKit SFU' : 'LiveKit (Off)';
+      lkBtn.textContent = lkOn ? 'LiveKit' : 'LiveKit (Off)';
     }
     if (turnBtn) {
       turnBtn.disabled = !turnOn;
       const tlsLabel = state.config.engines?.turn?.tlsEnabled ? 'TLS/DTLS' : 'TURN';
-      turnBtn.title = turnOn ? `WebRTC Mesh via isolated Docker coturn (${tlsLabel})` : 'Disabled on this server';
+      turnBtn.title = turnOn ? `TURN Mesh via isolated coturn (max 3 peers · auto-scales · ${tlsLabel})` : 'Disabled on this server';
       turnBtn.classList.toggle('active', state.callEngine === 'turn' && turnOn);
-      turnBtn.textContent = turnOn ? 'TURN / TURNS' : 'TURN (Off)';
+      turnBtn.textContent = turnOn ? 'TURN' : 'TURN (Off)';
+    }
+    if (p2pBtn) {
+      p2pBtn.classList.toggle('hidden', !p2pOn);
+      p2pBtn.disabled = !p2pOn;
+      p2pBtn.title = 'Optional direct P2P for 1:1 calls only (internal STUN)';
+      p2pBtn.classList.toggle('active', state.callEngine === 'p2p' && p2pOn);
     }
     const hint = $('engine-status-hint');
     if (hint) {
-      hint.textContent = state.callEngine === 'turn'
-        ? (state.config.engines?.turn?.tlsEnabled ? `Mesh · TLS :${state.config.engines.turn.tlsPort}` : `Mesh · :${state.config.engines?.turn?.port || 18900}`)
-        : 'SFU · E2EE';
+      hint.textContent = state.callEngine === 'p2p'
+        ? '1:1 Direct · internal STUN'
+        : (state.callEngine === 'turn'
+          ? `Mesh max 3 · auto-scales`
+          : `SFU · max ${state.config.maxParticipants || 10}`);
     }
   }
 
@@ -196,6 +225,7 @@
     bindRoomEvents();
     bindSettingsEvents();
     bindDmEvents();
+    $('room-network-close')?.addEventListener('click', () => showNetworkBanner(''));
 
     const support = E2EE.checkSupport();
     const chip = $('e2ee-support-chip');
@@ -206,7 +236,7 @@
       chip.className = 'status-chip err';
       chip.textContent = 'E2EE Unsupported';
       showLobbyError(support.reason);
-      $('join-submit-btn').disabled = true;
+      if ($('join-submit-btn')) $('join-submit-btn').disabled = true;
     }
 
     // Parse URL invite + auto-generate 256-bit key if missing
@@ -231,7 +261,7 @@
     state.callEngine = state.config.defaultEngine === 'turn' ? 'turn' : 'livekit';
 
     $('server-brand-title').textContent = state.config.serverName || 'SezarMeet';
-    $('lobby-max-users').textContent = String(state.config.maxParticipants || 4);
+    $('lobby-max-users').textContent = String(state.config.maxParticipants || 10);
     $('join-room').value = (state.config.allowCustomRooms && urlInfo.room) ? urlInfo.room : state.config.defaultRoom;
     $('join-room').readOnly = !state.config.allowCustomRooms;
 
@@ -305,8 +335,37 @@
           return { ok: false, status: 0, data: { error: err?.message || 'Network error' } };
         }
       },
+      fetchAvatar: async (userId, updatedAt) => {
+        if (!state.sessionToken) return null;
+        const res = await fetch(`/api/users/${encodeURIComponent(userId)}/avatar?v=${updatedAt}`, {
+          headers: { Authorization: `Bearer ${state.sessionToken}` },
+        });
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        return URL.createObjectURL(blob);
+      },
+      uploadAvatar: async (file) => {
+        if (!state.sessionToken) return { ok: false, status: 401, data: { error: 'Not signed in.' } };
+        const buf = await file.arrayBuffer();
+        const res = await fetch('/api/profile/avatar', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${state.sessionToken}`,
+            'Content-Type': file.type || 'application/octet-stream',
+          },
+          body: buf,
+        });
+        const data = await res.json().catch(() => ({}));
+        return { ok: res.ok, status: res.status, data };
+      },
       getSessionToken: () => state.sessionToken,
+      setSessionToken: (tok) => {
+        state.sessionToken = tok || '';
+        if (state.sessionToken) localStorage.setItem(LS_SESSION, state.sessionToken);
+        else localStorage.removeItem(LS_SESSION);
+      },
       getUser: () => state.user,
+      getConfig: () => state.config,
       getKeyPair: () => state.dmKeyPair,
       getDefaultEngine: () => state.callEngine,
       getTransportMode: () => Transport.resolveEffectiveMode(state.transportOverride, state.config.transport),
@@ -322,7 +381,9 @@
         if (state.room) return toast('Leave the current call first to switch rooms.', 'err');
         $('join-room').value = room;
         $('join-e2ee-key').value = e2eeKey;
-        const targetEngine = engine === 'turn' && state.config.engines?.turn?.enabled ? 'turn' : 'livekit';
+        const targetEngine = engine === 'p2p' && state.config.engines?.p2p?.enabled
+          ? 'p2p'
+          : (engine === 'turn' && state.config.engines?.turn?.enabled ? 'turn' : 'livekit');
         state.activeTab = 'account';
         await joinRoom({
           overrideRoom: room,
@@ -332,6 +393,7 @@
           overrideVideo: video,
         });
       },
+      copyText: (t) => copyText(t),
       onToast: (m, t) => toast(m, t),
       onNotify: () => {},
       onDmEvent: () => { if (state.dmActivePeer) loadDmMessages(); },
@@ -354,6 +416,7 @@
     $('join-form').classList.add('hidden');
     $('signed-in-bar').classList.add('hidden');
     $('signed-in-hub')?.classList.add('hidden');
+    $('guest-room-fields')?.classList.add('hidden');
     $('open-admin-btn')?.classList.add('hidden');
     $('guest-access-fields').classList.add('hidden');
     $('lobby-dm-btn').classList.toggle('hidden', !state.user);
@@ -374,11 +437,13 @@
         $('signed-in-role').textContent = state.user.role;
         $('join-name-field').classList.add('hidden');
         $('join-name').required = false;
+        state.hub?.renderMyAvatar();
       } else {
         $('login-form').classList.remove('hidden');
       }
     } else {
       $('join-form').classList.remove('hidden');
+      $('guest-room-fields')?.classList.remove('hidden');
       $('join-name-field').classList.remove('hidden');
       $('join-name').required = true;
       $('guest-access-fields').classList.remove('hidden');
@@ -476,6 +541,10 @@
     $('engine-turn-btn').addEventListener('click', () => {
       if (!state.config.engines?.turn?.enabled) return;
       state.callEngine = 'turn'; syncEngineUI();
+    });
+    $('engine-p2p-btn')?.addEventListener('click', () => {
+      if (!state.config.engines?.p2p?.enabled) return;
+      state.callEngine = 'p2p'; syncEngineUI();
     });
 
     $('preview-mic-btn').addEventListener('click', () => {
@@ -584,6 +653,7 @@
       state.sessionToken = ''; state.user = null;
       state.dmKeyPair = null; state.dmActivePeer = null; state.dmPeers = [];
       state.hub?.disconnectEvents();
+      window.SezarAvatars?.clear?.();
       stopDmPoll();
       localStorage.removeItem(LS_SESSION);
       updateAuthUI();
@@ -685,28 +755,51 @@
       else body.password = password;
 
       let chosenEngine = opts.overrideEngine || state.callEngine;
+      // P2P is strictly 1:1; fall back if someone joins a manual webinar room while P2P is toggled
+      if (chosenEngine === 'p2p' && !opts.overrideRoom && !opts.overrideEngine) {
+        chosenEngine = state.config.engines?.livekit?.enabled !== false ? 'livekit' : 'turn';
+      }
+      let isP2p = chosenEngine === 'p2p' && Boolean(state.config.engines?.p2p?.enabled);
       let isTurn = chosenEngine === 'turn' && Boolean(state.config.engines?.turn?.enabled);
-      let endpoint = isTurn ? '/api/turn/session' : '/api/token';
+      let isMesh = isTurn || isP2p;
+      let endpoint = isMesh ? '/api/turn/session' : '/api/token';
       let conflictTransportMode = '';
       let didConflictToast = false;
+      if (isMesh) body.engine = isP2p ? 'p2p' : 'turn';
 
       // Zero-knowledge: NEVER include e2eeKey in body!
       let res = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
       let data = await res.json().catch(() => ({}));
 
-      // Auto-resolve engine & transport mismatch conflicts transiently for this call
-      if (res.status === 409 && data.engineConflict && data.activeEngine) {
-        chosenEngine = data.activeEngine;
+      // Auto-resolve engine mismatch OR automatic P2P/TURN escalation to LiveKit SFU
+      const redirectEngine = data.escalateTo || (data.engineConflict ? data.activeEngine : '');
+      if (res.status === 409 && redirectEngine) {
+        chosenEngine = redirectEngine;
         conflictTransportMode = data.activeTransportMode || '';
+        isP2p = chosenEngine === 'p2p';
         isTurn = chosenEngine === 'turn';
-        endpoint = isTurn ? '/api/turn/session' : '/api/token';
+        isMesh = isTurn || isP2p;
+        endpoint = isMesh ? '/api/turn/session' : '/api/token';
         const modeTag = conflictTransportMode ? ` · ${(Transport.MODES[conflictTransportMode]?.label || conflictTransportMode.toUpperCase())}` : '';
-        toast(`Room is active on ${isTurn ? 'TURN/TURNS' : 'LiveKit SFU'}${modeTag} — switching automatically.`, 'ok');
+        const engLabel = isP2p ? 'Direct P2P' : (isTurn ? 'TURN/TURNS' : 'LiveKit SFU');
+        toast(
+          data.escalateTo
+            ? `Scaling call to ${engLabel}${modeTag}…`
+            : `Room is active on ${engLabel}${modeTag} — switching automatically.`,
+          'ok'
+        );
         didConflictToast = true;
+        const retryBody = {
+          ...body,
+          forceEngine: true,
+          transportMode: conflictTransportMode || requestedTransport,
+        };
+        if (isMesh) retryBody.engine = isP2p ? 'p2p' : 'turn';
+        else delete retryBody.engine;
         res = await fetch(endpoint, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ ...body, forceEngine: true, transportMode: conflictTransportMode || requestedTransport }),
+          body: JSON.stringify(retryBody),
         });
         data = await res.json().catch(() => ({}));
       }
@@ -728,29 +821,31 @@
           || state.transportOverride);
       const effMode = Transport.resolveEffectiveMode(syncedTransport, data.transport);
       state.effectiveTransportMode = effMode;
-      state.activeEngine = isTurn ? 'turn' : 'livekit';
+      state.activeEngine = isP2p ? 'p2p' : (isTurn ? 'turn' : 'livekit');
       if (!didConflictToast && !data.transport?.forceMode && (effMode !== savedEffMode || (opts.overrideEngine && opts.overrideEngine !== state.callEngine))) {
-        const engLabel = isTurn ? 'TURN/TURNS' : 'LiveKit SFU';
+        const engLabel = isP2p ? 'P2P 1:1' : (isTurn ? 'TURN/TURNS' : 'LiveKit SFU');
         const modeLabel = Transport.MODES[effMode]?.label || effMode.toUpperCase();
-        toast(`Synced with caller settings: ${engLabel} · ${modeLabel}`, 'ok');
+        toast(`Synced with room protocol: ${engLabel} · ${modeLabel}`, 'ok');
       }
 
       let activeRoom;
       let e2eeCtx = null;
 
-      if (isTurn) {
+      if (isMesh) {
         activeRoom = new window.TurnMeshRoom({
           roomName: data.room,
           identity: data.identity,
           name: data.name,
           role: data.role,
+          uid: state.user?.id || '',
+          engineMode: isP2p ? 'p2p' : 'turn',
           passphrase: e2eeKey,
           iceServers: data.iceServers || [],
           transportMode: effMode,
           audioCaptureDefaults: { deviceId: selectedMic },
           videoCaptureDefaults: { deviceId: selectedCam },
         });
-        if (activeRoom.rtcConfig.usedFallbackTcp) {
+        if (!isP2p && activeRoom.rtcConfig.usedFallbackTcp) {
           toast('TURNS TLS cert not active on server; using TURN TCP relay.', 'err');
         }
       } else {
@@ -760,18 +855,18 @@
         }
         const publishDefaults = Transport.tunePublishDefaults(effMode, {
           videoCodec: 'vp8',
-          simulcast: true,
+          simulcast: false,
           screenShareEncoding: LK.ScreenSharePresets.h1080fps15.encoding,
           dtx: true,
           red: true,
-        });
+        }, 2);
         e2eeCtx = await E2EE.createEncryptedRoomSetup(e2eeKey, {
           adaptiveStream: true,
           dynacast: true,
           singlePeerConnection: true,
           stopLocalTrackOnUnpublish: true,
           audioCaptureDefaults: { deviceId: selectedMic, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-          videoCaptureDefaults: { deviceId: selectedCam, resolution: LK.VideoPresets.h720.resolution },
+          videoCaptureDefaults: { deviceId: selectedCam, resolution: LK.VideoPresets.h540.resolution },
           publishDefaults,
         });
         activeRoom = new LK.Room(e2eeCtx.roomOptions);
@@ -782,15 +877,18 @@
       state.room = activeRoom; state.e2eeCtx = e2eeCtx; state.e2eeKey = e2eeKey;
       state.roomName = data.room; state.displayName = data.name; state.role = data.role;
       state.hostToken = data.hostToken; state.locked = Boolean(data.locked);
-      state.micOn = state.previewMicOn; state.camOn = desiredCam;
-      state.screenOn = false; state.audioShareOn = false; state.audioShareTrack = null;
-      state.handRaised = false; state.raisedHands.clear(); state.pinnedIdentity = '';
-      state.wbOpen = false; state.chessOpen = false; state.chatOpen = false; state.participantsOpen = false;
-      state.unreadChat = 0; state.desktopAudioPeers.clear(); state.decryptionErrorPeers.clear();
+      state.micOn = opts.preserveState ? state.micOn : state.previewMicOn;
+      state.camOn = opts.preserveState ? state.camOn : desiredCam;
+      if (!opts.preserveState) {
+        state.screenOn = false; state.audioShareOn = false; state.audioShareTrack = null;
+        state.handRaised = false; state.raisedHands.clear(); state.pinnedIdentity = '';
+        state.wbOpen = false; state.chessOpen = false; state.chatOpen = false; state.participantsOpen = false;
+        state.unreadChat = 0; state.desktopAudioPeers.clear(); state.decryptionErrorPeers.clear();
+      }
       state.safetyCode = await E2EE.computeSafetyCode(data.room, e2eeKey);
 
       wireLiveKitRoom(activeRoom);
-      if (isTurn) {
+      if (isMesh) {
         await activeRoom.connect(data.wsUrl, data.ticket);
       } else {
         await activeRoom.connect(data.url, data.token, activeRoom._lkConnectOptions);
@@ -801,21 +899,34 @@
       if (state.micOn) { try { await activeRoom.localParticipant.setMicrophoneEnabled(true); } catch { state.micOn = false; } }
       if (state.camOn) { try { await activeRoom.localParticipant.setCameraEnabled(true); } catch { state.camOn = false; } }
 
-      enterRoomUI();
+      showNetworkBanner('');
+      if (!opts.preserveState) {
+        enterRoomUI();
+      } else {
+        $('stat-mode').textContent = state.effectiveTransportMode.toUpperCase();
+        syncDockUI();
+        renderAllParticipants();
+        updateStageMode();
+        if (opts.restoreWb?.length && state.whiteboard?.sendSnapshotTo) {
+          sendData({ t: 'wb:snapshot', items: opts.restoreWb }, true);
+        }
+        if (opts.restoreChess) {
+          sendData({ t: 'chess:snapshot', state: opts.restoreChess }, true);
+        }
+      }
     } catch (err) {
       cleanupSession();
       const rawMsg = err?.message || 'Connection failed.';
-      if (rawMsg.toLowerCase().includes('could not establish pc connection')) {
-        const hint = state.effectiveTransportMode === 'tls'
-          ? ' (TURN/TLS relay failed — check firewall ports 18901/tcp & 18910-18999/udp, coturn certs, or switch Settings -> Transport to Auto/TCP.)'
-          : ' (Media ports unreachable — check firewall ports 18882/udp & 18881/tcp and LiveKit node_ip.)';
-        showLobbyError(rawMsg + hint);
-      } else {
-        showLobbyError(rawMsg);
-      }
+      const friendly = rawMsg.toLowerCase().includes('pc connection') ||
+        rawMsg.toLowerCase().includes('signaling') ||
+        rawMsg.toLowerCase().includes('websocket') ||
+        rawMsg.toLowerCase().includes('ice')
+        ? Transport.classifyNetworkError(err, state.activeEngine || state.callEngine, state.effectiveTransportMode)
+        : rawMsg;
+      showLobbyError(friendly);
       startLobbyPreview();
     } finally {
-      btn.disabled = false; btn.textContent = 'Join Webinar';
+      if (btn) { btn.disabled = false; btn.textContent = 'Join Webinar'; }
     }
   }
 
@@ -906,18 +1017,88 @@
     return state.chat;
   }
 
-  /* ==================== LIVEKIT EVENTS ==================== */
+  /* ==================== LIVEKIT / MESH EVENTS & AUTO-ESCALATION ==================== */
+  function adaptPublishBitrate() {
+    if (!state.room || state.activeEngine !== 'livekit') return;
+    const count = 1 + (state.room.remoteParticipants?.size || 0);
+    const tier = Transport.getBitrateTier?.(state.effectiveTransportMode, count);
+    if (!tier) return;
+    try {
+      const camPub = state.room.localParticipant?.getTrackPublication?.(LK.Track.Source.Camera);
+      const sender = camPub?.track?.sender;
+      if (sender && typeof sender.getParameters === 'function') {
+        const params = sender.getParameters();
+        if (params.encodings && params.encodings.length) {
+          params.encodings[0].maxBitrate = tier.maxBitrate;
+          params.encodings[0].maxFramerate = tier.maxFramerate;
+          sender.setParameters(params).catch(() => {});
+        }
+      }
+    } catch {}
+  }
+
+  async function escalateToEngine(targetEngine, transportMode, reason) {
+    if (!state.room || state.escalating) return;
+    state.escalating = true;
+    clearTimeout(state.autoEndTimer);
+    const oldRoom = state.room;
+    const savedRoomName = state.roomName;
+    const savedKey = state.e2eeKey;
+    const savedWb = state.whiteboard?.getSnapshot?.() || [];
+    const savedChess = state.chess?.hasActiveState?.() ? state.chess.getSnapshot() : null;
+    const savedTransport = transportMode || state.effectiveTransportMode || 'auto';
+
+    toast(`Scaling call to ${targetEngine === 'livekit' ? 'LiveKit SFU' : 'TURN Mesh'} (${reason || '4+ participants'})…`, 'ok');
+    showNetworkBanner(`Scaling call to ${targetEngine === 'livekit' ? 'LiveKit SFU' : 'TURN Mesh'}…`);
+
+    state.room = null;
+    try { await oldRoom.disconnect(); } catch {}
+    if (state.e2eeCtx) { state.e2eeCtx.cleanup(); state.e2eeCtx = null; }
+    $('audio-container').innerHTML = '';
+
+    try {
+      await joinRoom({
+        overrideRoom: savedRoomName,
+        overrideEngine: targetEngine,
+        overrideTransportMode: savedTransport,
+        overrideKey: savedKey,
+        overrideVideo: state.camOn,
+        preserveState: true,
+        restoreWb: savedWb,
+        restoreChess: savedChess,
+      });
+      toast(`Connected on ${targetEngine === 'livekit' ? 'LiveKit SFU' : 'TURN Mesh'} with the same E2EE key.`, 'ok');
+    } catch (err) {
+      showNetworkBanner(err?.message || 'Escalation failed. Please rejoin the call.');
+    } finally {
+      state.escalating = false;
+    }
+  }
+
   function wireLiveKitRoom(room) {
     state.endingCall = false;
     state.hadRemotePeer = room.remoteParticipants.size > 0;
     clearTimeout(state.autoEndTimer);
     ensureChat();
 
+    room.on('escalate', (msg) => {
+      if (msg?.targetEngine && msg.targetEngine !== state.activeEngine) {
+        escalateToEngine(msg.targetEngine, msg.transportMode, msg.reason);
+      }
+    });
+
+    room.on('networkError', (info) => {
+      const msg = info?.message || Transport.classifyNetworkError('', state.activeEngine, state.effectiveTransportMode);
+      showNetworkBanner(msg);
+      toast(msg, 'err');
+    });
+
     room.on(LK.RoomEvent.ParticipantConnected, (p) => {
       state.hadRemotePeer = true;
       clearTimeout(state.autoEndTimer);
       toast(`${p.name || 'Participant'} joined.`, 'ok');
       renderAllParticipants();
+      adaptPublishBitrate();
       if (shouldSendSnapshot()) {
         if (state.whiteboard?.sendSnapshotTo) state.whiteboard.sendSnapshotTo(p.identity);
         else {
@@ -938,11 +1119,12 @@
       if (state.activeScreenOwner === p.identity) clearScreenShare();
       updateDesktopAudioPill();
       renderAllParticipants();
-      // Auto-close room if <3 participants were in the call and the other peer left/dropped
-      if (state.hadRemotePeer && state.room && state.room.remoteParticipants.size === 0 && !state.endingCall) {
+      adaptPublishBitrate();
+      // Auto-close room if <3 participants were in the call and the other peer left/dropped (skipped during escalation!)
+      if (!state.escalating && state.hadRemotePeer && state.room && state.room.remoteParticipants.size === 0 && !state.endingCall) {
         clearTimeout(state.autoEndTimer);
         state.autoEndTimer = setTimeout(() => {
-          if (state.room && state.room.remoteParticipants.size === 0 && !state.endingCall) {
+          if (!state.escalating && state.room && state.room.remoteParticipants.size === 0 && !state.endingCall) {
             state.endingCall = true;
             window.SezarFeatures?.SFX?.playCallEnd?.();
             leaveRoom(true);
@@ -1156,7 +1338,7 @@
     $('participant-count-text').textContent = `${participants.length} / ${state.config.maxParticipants}`;
 
     const area = $('video-area');
-    area.dataset.count = String(Math.min(4, Math.max(1, participants.length)));
+    area.dataset.count = String(Math.min(10, Math.max(1, participants.length)));
     area.classList.toggle('has-pin', Boolean(state.pinnedIdentity));
     area.innerHTML = '';
 
@@ -1207,9 +1389,22 @@
       tile.appendChild(v);
     } else {
       const av = document.createElement('div'); av.className = 'tile-avatar';
-      const c = document.createElement('div'); c.className = 'avatar-circle';
-      c.textContent = (p.name || '?').trim().charAt(0).toUpperCase();
-      av.appendChild(c); tile.appendChild(av);
+      const uid = isLocal ? (state.user?.id || '') : parseUid(p);
+      const avTs = uid && state.hub ? state.hub.getPeerAvatarUpdatedAt(uid) : 0;
+      if (window.SezarAvatars && uid && avTs > 0) {
+        av.appendChild(window.SezarAvatars.createElement({
+          userId: uid,
+          displayName: p.name || '?',
+          avatarUpdatedAt: avTs,
+          size: 'tile',
+          ring: false,
+        }));
+      } else {
+        const c = document.createElement('div'); c.className = 'avatar-circle';
+        c.textContent = (p.name || '?').trim().charAt(0).toUpperCase();
+        av.appendChild(c);
+      }
+      tile.appendChild(av);
     }
 
     if (state.raisedHands.has(p.identity)) {
@@ -1942,10 +2137,30 @@
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `dm-peer-btn${state.dmActivePeer?.id === peer.id ? ' active' : ''}`;
+      const row = document.createElement('div');
+      row.style.display = 'flex';
+      row.style.alignItems = 'center';
+      row.style.gap = '7px';
+      if (window.SezarAvatars) {
+        row.appendChild(window.SezarAvatars.createElement({
+          userId: peer.id,
+          displayName: peer.displayName,
+          avatarUpdatedAt: peer.avatarUpdatedAt || 0,
+          size: 'xs',
+          online: Boolean(peer.online),
+          ring: true,
+        }));
+      }
+      const txt = document.createElement('div');
+      txt.style.display = 'flex';
+      txt.style.flexDirection = 'column';
+      txt.style.minWidth = '0';
       const nm = document.createElement('strong'); nm.textContent = peer.displayName;
       const sub = document.createElement('span'); sub.className = 'dm-peer-sub';
       sub.textContent = peer.keyFingerprint ? `🔑 ${peer.keyFingerprint}` : 'No key yet';
-      b.append(nm, sub);
+      txt.append(nm, sub);
+      row.appendChild(txt);
+      b.appendChild(row);
       b.addEventListener('click', async () => {
         state.dmActivePeer = peer;
         $('dm-thread-header').textContent = `${peer.displayName}${peer.keyFingerprint ? ` · ${peer.keyFingerprint}` : ''}`;
@@ -2006,11 +2221,12 @@
       if (!state.room || state.room.state !== LK.ConnectionState.Connected) return;
       try {
         let rttMs = null, transport = '--', tx = 0, rx = 0, pr = 0, pl = 0;
-        if (state.activeEngine === 'turn' && typeof state.room.getStatsSnapshot === 'function') {
+        const isMeshActive = state.activeEngine === 'turn' || state.activeEngine === 'p2p';
+        if (isMeshActive && typeof state.room.getStatsSnapshot === 'function') {
           const snap = await state.room.getStatsSnapshot();
           if (!snap) return;
           ({ rttMs, tx, rx, pr, pl } = snap);
-          transport = snap.transportLabel || 'TURN';
+          transport = snap.transportLabel || (state.activeEngine === 'p2p' ? 'P2P' : 'TURN');
         } else {
           const pc = state.room.engine?.pcManager?.subscriber?.pc || state.room.engine?.pcManager?.publisher?.pc;
           if (!pc?.getStats) return;
@@ -2036,7 +2252,7 @@
         const rxK = state.prevBytesRecv > 0 ? Math.max(0, Math.round(((rx - state.prevBytesRecv) * 8) / dt / 1000)) : 0;
         state.prevBytesSent = tx; state.prevBytesRecv = rx; state.prevStatsTs = now;
         const loss = pr + pl > 0 ? ((pl / (pr + pl)) * 100).toFixed(1) : '0.0';
-        const prefix = state.activeEngine === 'turn' ? 'TURN · ' : '';
+        const prefix = state.activeEngine === 'turn' ? 'TURN · ' : (state.activeEngine === 'p2p' ? 'P2P · ' : '');
         $('latency-text').textContent = rttMs !== null ? `${rttMs} ms` : '-- ms';
         $('transport-text').textContent = `${prefix}${transport}`;
         $('stat-rtt').textContent = rttMs !== null ? `${rttMs} ms` : '-- ms';
@@ -2060,11 +2276,13 @@
     if (state.e2eeCtx) { state.e2eeCtx.cleanup(); state.e2eeCtx = null; }
     if (state.audioShareTrack) { try { state.audioShareTrack.stop(); } catch {} state.audioShareTrack = null; }
     state.hadRemotePeer = false;
+    state.escalating = false;
     state.screenOn = false;
     state.peekSelfShare = false;
     state.veilDismissed = false;
     Transport.clearCandidateFilter();
     closeDevicePopovers();
+    showNetworkBanner('');
     $('audio-container').innerHTML = '';
     $('self-share-veil')?.classList.add('hidden');
     clearScreenShare();

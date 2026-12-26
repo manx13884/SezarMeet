@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   setCallState: (state) => ipcRenderer.invoke('call:state', state),
 
   apiRequest: (payload) => ipcRenderer.invoke('api:request', payload),
+  uploadAvatar: (payload) => ipcRenderer.invoke('api:upload-avatar', payload),
+  fetchAvatar: (payload) => ipcRenderer.invoke('api:fetch-avatar', payload),
 
   listScreenSources: () => ipcRenderer.invoke('screen:list-sources'),
   selectScreenSource: (selection) => ipcRenderer.invoke('screen:select-source', selection),

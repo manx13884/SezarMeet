@@ -47,7 +47,7 @@
           </div>
           <div>
             <h1 id="server-brand-title">SezarMeet</h1>
-            <div class="brand-sub">E2EE Webinar · Max <span id="lobby-max-users">4</span></div>
+            <div class="brand-sub">E2EE Webinar · Max <span id="lobby-max-users">10</span></div>
           </div>
         </div>
         <div class="lobby-header-actions">
@@ -190,76 +190,116 @@
 
           <form id="join-form" class="join-form hidden">
             <div id="signed-in-bar" class="signed-in-bar hidden">
-              <div>
-                <strong id="signed-in-name">User</strong>
-                <span id="signed-in-role" class="role-pill">user</span>
+              <div class="signed-in-profile">
+                <div class="avatar-menu-anchor">
+                  <button id="my-avatar-btn" type="button" class="avatar-btn" title="Change profile photo">
+                    <span id="my-avatar-mount" class="avatar-ring online sm"></span>
+                  </button>
+                  <div id="avatar-menu" class="avatar-popover hidden">
+                    <button id="avatar-upload-btn" type="button" class="wb-menu-item">Upload photo (max 4 MB)</button>
+                    <button id="avatar-remove-btn" type="button" class="wb-menu-item danger-link hidden">Remove photo</button>
+                  </div>
+                  <input id="avatar-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="hidden" />
+                </div>
+                <div style="min-width:0;">
+                  <div class="signed-in-id">
+                    <strong id="signed-in-name">User</strong>
+                    <span id="signed-in-role" class="role-pill">user</span>
+                  </div>
+                </div>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
                 <button id="open-admin-btn" type="button" class="link-btn hidden">Users</button>
                 <button id="sign-out-btn" type="button" class="link-btn danger-link">Sign out</button>
               </div>
             </div>
 
-            <div id="signed-in-hub" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+            <div class="field" id="engine-picker-field">
+              <label for="engine-picker">
+                <span>Protocol</span>
+                <span id="engine-status-hint" class="tiny-mono"></span>
+              </label>
+              <div id="engine-picker" class="seg-tabs">
+                <button id="engine-livekit-btn" type="button" class="seg-tab active">LiveKit</button>
+                <button id="engine-turn-btn" type="button" class="seg-tab">TURN</button>
+                <button id="engine-p2p-btn" type="button" class="seg-tab hidden">P2P 1:1</button>
+              </div>
+            </div>
+
+            <div id="signed-in-hub" class="hub-stack hidden">
               <div class="hub-section">
                 <div class="hub-head">
-                  <span>Contacts</span>
+                  <span class="hub-title"><span class="hub-num">1</span>Contacts / Direct Call</span>
                   <button id="hub-refresh-btn" type="button" class="link-btn">Refresh</button>
                 </div>
                 <div id="contacts-list" class="hub-list"><div class="chat-empty">No users yet.</div></div>
               </div>
               <div class="hub-section">
                 <div class="hub-head">
-                  <span>Groups</span>
-                  <button id="open-new-group-btn" type="button" class="link-btn">+ New</button>
+                  <span class="hub-title"><span class="hub-num">2</span>Group Call</span>
+                  <button id="open-new-group-call-btn" type="button" class="link-btn">+ New</button>
                 </div>
-                <div id="groups-list" class="hub-list"><div class="chat-empty">No groups yet.</div></div>
+                <div id="group-calls-list" class="hub-list"><div class="chat-empty">No group call profiles yet.</div></div>
+              </div>
+              <div class="hub-section">
+                <div class="hub-head">
+                  <span class="hub-title"><span class="hub-num">3</span>Group Webinar Rooms</span>
+                  <button id="open-new-webinar-btn" type="button" class="link-btn">+ New</button>
+                </div>
+                <div id="webinar-rooms-list" class="hub-list hub-list-tall"><div class="chat-empty">No webinar rooms yet.</div></div>
               </div>
             </div>
 
-            <div class="field-row">
-              <div class="field" id="join-name-field">
-                <label for="join-name">Name</label>
-                <input id="join-name" class="input" type="text" maxlength="40" placeholder="Alex" autocomplete="name" />
+            <div id="guest-room-fields">
+              <div class="field-row">
+                <div class="field" id="join-name-field">
+                  <label for="join-name">Name</label>
+                  <input id="join-name" class="input" type="text" maxlength="40" placeholder="Alex" autocomplete="name" />
+                </div>
+                <div class="field">
+                  <label for="join-room">Room ID</label>
+                  <input id="join-room" class="input mono" type="text" maxlength="48" placeholder="team-room" required />
+                </div>
               </div>
-              <div class="field">
-                <label for="join-room">Room</label>
-                <input id="join-room" class="input mono" type="text" maxlength="48" placeholder="team-room" required />
-              </div>
-            </div>
 
-            <div id="guest-access-fields" class="hidden">
-              <div id="invite-badge" class="invite-ok-bar hidden">
-                <span id="invite-badge-text">Invite loaded</span>
-                <button id="clear-invite-btn" type="button" class="link-btn">Clear</button>
+              <div id="guest-access-fields" class="hidden">
+                <div id="invite-badge" class="invite-ok-bar hidden">
+                  <span id="invite-badge-text">Invite loaded</span>
+                  <button id="clear-invite-btn" type="button" class="link-btn">Clear</button>
+                </div>
+                <div class="field" id="join-password-field">
+                  <label for="join-password">Password</label>
+                  <input id="join-password" class="input mono" type="password" placeholder="Room password" autocomplete="off" />
+                </div>
               </div>
-              <div class="field" id="join-password-field">
-                <label for="join-password">Password</label>
-                <input id="join-password" class="input mono" type="password" placeholder="Room password" autocomplete="off" />
-              </div>
-            </div>
 
-            <div class="sz-disclosure adv-details">
-              <button type="button" class="sz-disclosure-head" aria-expanded="false" aria-controls="adv-e2ee-body">
-                <span>E2EE Key</span>
-                <svg class="sz-disclosure-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
-              </button>
-              <div id="adv-e2ee-body" class="sz-disclosure-body hidden">
-                <div class="field" style="margin-top:6px;">
-                  <label for="join-e2ee-key">
-                    <span>Room key</span>
-                    <button id="gen-key-btn" type="button" class="link-btn">Rotate</button>
-                  </label>
-                  <div class="input-group">
-                    <input id="join-e2ee-key" class="input mono" type="password" autocomplete="off" />
-                    <button id="toggle-key-vis-btn" type="button" class="icon-btn" title="Show/hide key">
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                        <circle cx="12" cy="12" r="3" />
-                      </svg>
-                    </button>
+              <div class="sz-disclosure adv-details" style="margin-top:6px;">
+                <button type="button" class="sz-disclosure-head" aria-expanded="false" aria-controls="adv-e2ee-body">
+                  <span>E2EE Key</span>
+                  <svg class="sz-disclosure-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+                </button>
+                <div id="adv-e2ee-body" class="sz-disclosure-body hidden">
+                  <div class="field" style="margin-top:6px;">
+                    <label for="join-e2ee-key">
+                      <span>Room key</span>
+                      <button id="gen-key-btn" type="button" class="link-btn">Rotate</button>
+                    </label>
+                    <div class="input-group">
+                      <input id="join-e2ee-key" class="input mono" type="password" autocomplete="off" />
+                      <button id="toggle-key-vis-btn" type="button" class="icon-btn" title="Show/hide key">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                          <circle cx="12" cy="12" r="3" />
+                        </svg>
+                      </button>
+                    </div>
                   </div>
                 </div>
+              </div>
+
+              <div class="invite-row" style="margin-top:8px;">
+                <button id="lobby-copy-invite-btn" type="button" class="btn btn-secondary">Copy Invite</button>
+                <button id="join-submit-btn" type="submit" class="btn btn-primary grow">Join Webinar</button>
               </div>
             </div>
 
@@ -268,22 +308,6 @@
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
               </svg>
               <span>Zero-knowledge E2EE · AES-256-GCM.</span>
-            </div>
-
-            <div class="field" id="engine-picker-field">
-              <label for="engine-picker">
-                <span>Engine</span>
-                <span id="engine-status-hint" class="tiny-mono"></span>
-              </label>
-              <div id="engine-picker" class="seg-tabs">
-                <button id="engine-livekit-btn" type="button" class="seg-tab active">LiveKit</button>
-                <button id="engine-turn-btn" type="button" class="seg-tab">TURN</button>
-              </div>
-            </div>
-
-            <div class="invite-row">
-              <button id="join-submit-btn" type="submit" class="btn btn-primary grow">Join</button>
-              <button id="lobby-copy-invite-btn" type="button" class="btn btn-secondary">Invite</button>
             </div>
           </form>
         </section>
@@ -301,7 +325,7 @@
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
               <circle cx="9" cy="7" r="4" />
             </svg>
-            <span id="participant-count-text">1 / 4</span>
+            <span id="participant-count-text">1 / 10</span>
           </button>
           <button id="e2ee-badge-btn" type="button" class="pill-btn secure" title="E2EE verification &amp; Safety Code">
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -343,6 +367,10 @@
       <div id="e2ee-alert-strip" class="alert-strip hidden" role="alert">
         <span id="e2ee-alert-text">E2EE decryption failed: a participant may be using a different key.</span>
         <button id="e2ee-alert-close" type="button" class="alert-close" aria-label="Dismiss">×</button>
+      </div>
+      <div id="room-network-banner" class="alert-strip protocol-error-banner hidden" role="alert">
+        <span id="room-network-text">Network issue detected.</span>
+        <button id="room-network-close" type="button" class="alert-close" aria-label="Dismiss">×</button>
       </div>
 
       <div id="analog-clock-root" class="analog-clock-root hidden"></div>
@@ -674,7 +702,7 @@
         <input id="cp-new" class="input mono" type="password" minlength="8" placeholder="New password (min. 8 chars)" required />
         <button type="submit" class="btn btn-secondary btn-xs">Update Password</button>
       </form>
-      <div class="field-note" id="app-version-note">SezarMeet Desktop v3.6.0</div>
+      <div class="field-note" id="app-version-note">SezarMeet Desktop v4.0.0</div>
     </div>
   </div>
 
@@ -790,22 +818,82 @@
     </div>
   </div>
 
-  <div id="group-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="group-call-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal">
       <div class="modal-header">
-        <h3>New Group Webinar Room</h3>
-        <button data-close-modal="group-modal" type="button" class="wb-btn">×</button>
+        <h3 id="group-call-modal-title">New Group Call Profile</h3>
+        <button data-close-modal="group-call-modal" type="button" class="wb-btn">×</button>
       </div>
-      <form id="group-create-form" class="join-form" style="gap:8px;">
+      <form id="group-call-form" class="join-form" style="gap:8px;">
         <div class="field">
-          <label for="group-name-input">Group name</label>
-          <input id="group-name-input" class="input" type="text" maxlength="48" placeholder="e.g. Design Review" required />
+          <label for="gc-name-input">Group name</label>
+          <input id="gc-name-input" class="input" type="text" maxlength="48" placeholder="e.g. Core Team" required />
         </div>
         <div class="field">
-          <label>Invite members (E2EE key auto-wrapped)</label>
-          <div id="group-members-list" class="member-checks"></div>
+          <label>Members (ring simultaneously · auto E2EE)</label>
+          <div id="gc-members-list" class="member-checks"></div>
         </div>
-        <button type="submit" class="btn btn-primary">Create Group Room</button>
+        <button id="gc-submit-btn" type="submit" class="btn btn-primary">Save Group Call</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="webinar-room-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="webinar-modal-title">New Webinar Room</h3>
+        <button data-close-modal="webinar-room-modal" type="button" class="wb-btn">×</button>
+      </div>
+      <form id="webinar-room-form" class="join-form" style="gap:8px;">
+        <div class="field-row">
+          <div class="field">
+            <label for="wr-name-input">Room name</label>
+            <input id="wr-name-input" class="input" type="text" maxlength="48" placeholder="e.g. Design Review" required />
+          </div>
+          <div class="field">
+            <label for="wr-id-input">Room ID</label>
+            <input id="wr-id-input" class="input mono" type="text" maxlength="48" placeholder="design-review (auto if blank)" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="wr-desc-input">Description (optional)</label>
+          <input id="wr-desc-input" class="input" type="text" maxlength="200" placeholder="Short topic or agenda" />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="wr-visibility-select">Access</label>
+            <select id="wr-visibility-select" class="select">
+              <option value="open" selected>Open (all users see &amp; join)</option>
+              <option value="members">Members only</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="wr-max-input">Max peers</label>
+            <input id="wr-max-input" class="input mono" type="number" min="2" max="10" value="10" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="wr-engine-select">Protocol</label>
+            <select id="wr-engine-select" class="select">
+              <option value="livekit" selected>LiveKit SFU (up to 10)</option>
+              <option value="turn">TURN Mesh (max 3, auto-scales)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="wr-transport-select">Transport</label>
+            <select id="wr-transport-select" class="select">
+              <option value="auto" selected>Auto (UDP Direct)</option>
+              <option value="tcp">TCP Only (ICE/TCP)</option>
+              <option value="tls">TLS Relay (TURNS/TCP)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Members (E2EE key auto-wrapped)</label>
+          <div id="wr-members-list" class="member-checks"></div>
+        </div>
+        <button id="wr-submit-btn" type="submit" class="btn btn-primary">Create Webinar Room</button>
       </form>
     </div>
   </div>

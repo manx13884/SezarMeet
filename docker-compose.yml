@@ -102,8 +102,11 @@ services:
       # Transport defaults
       DEFAULT_TRANSPORT_MODE: "${DEFAULT_TRANSPORT_MODE:-auto}"
       FORCE_TRANSPORT_MODE: "${FORCE_TRANSPORT_MODE:-false}"
-      # Session limits
-      MAX_PARTICIPANTS: "${MAX_PARTICIPANTS:-4}"
+      # Optional 1:1 direct P2P mode (default OFF; uses internal coturn STUN only)
+      P2P_DIRECT_ENABLED: "${P2P_DIRECT_ENABLED:-false}"
+      P2P_STUN_URLS: "${P2P_STUN_URLS:-}"
+      # Session limits (optimized for 2 vCPU / 4 GB RAM with adaptive bitrate)
+      MAX_PARTICIPANTS: "${MAX_PARTICIPANTS:-10}"
       DEFAULT_ROOM: "${DEFAULT_ROOM:-team-room}"
       ALLOW_CUSTOM_ROOMS: "${ALLOW_CUSTOM_ROOMS:-true}"
     volumes:

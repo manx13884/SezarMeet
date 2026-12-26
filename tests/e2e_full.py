@@ -2015,41 +2015,42 @@ def suite_caller_sync_calling(r: SuiteRunner, cluster: TestCluster) -> None:
                 set_transport_pref(alice, "tls")
                 set_transport_pref(bob, "auto")
                 alice.click("#engine-turn-btn")
-                alice.click("#open-new-group-btn")
-                wait_vis(alice, "#group-modal")
-                alice.fill("#group-name-input", "E2E Sync Group")
-                alice.locator("#group-members-list label", has_text="Bob User").locator("input[type=checkbox]").check()
-                alice.click("#group-create-form button[type=submit]")
-                wait_hid(alice, "#group-modal")
-                wait_until(lambda: bob.locator("#groups-list .hub-row", has_text="E2E Sync Group").is_visible(), 8.0, "bob sees group invite")
+                alice.click("#open-new-webinar-btn")
+                wait_vis(alice, "#webinar-room-modal")
+                alice.fill("#wr-name-input", "E2E Sync Group")
+                alice.locator("#wr-members-list label", has_text="Bob User").locator("input[type=checkbox]").check()
+                alice.click("#webinar-room-form button[type=submit]")
+                wait_hid(alice, "#webinar-room-modal")
+                wait_until(lambda: bob.locator("#webinar-rooms-list .webinar-card", has_text="E2E Sync Group").is_visible(), 8.0, "bob sees webinar room")
 
                 # Join on TURN+TLS
-                alice.locator("#groups-list .hub-row", has_text="E2E Sync Group").locator("button:has-text('Join')").click()
+                alice.locator("#webinar-rooms-list .webinar-card", has_text="E2E Sync Group").locator("button:has-text('Join Webinar')").click()
                 wait_vis(alice, "#room-screen")
-                bob.locator("#groups-list .hub-row", has_text="E2E Sync Group").locator("button:has-text('Join')").click()
+                bob.locator("#webinar-rooms-list .webinar-card", has_text="E2E Sync Group").locator("button:has-text('Join Webinar')").click()
                 wait_remote_video(bob, 1)
                 assert "TURN" in wait_stats_populated(bob, "TLS")["transport"]
                 assert get_saved_transport(bob) == "auto"
                 leave_room_clean(alice)
                 leave_room_clean(bob)
 
-                # Stale group card override: Alice switches to LiveKit+TCP and joins empty group first;
+                # Stale webinar card override: Alice switches to LiveKit+TCP and joins empty room first;
                 # Bob clicks stale card (without refreshing) and MUST auto-sync to live LiveKit+TCP!
                 set_transport_pref(alice, "tcp")
                 alice.click("#engine-livekit-btn")
-                alice.locator("#groups-list .hub-row", has_text="E2E Sync Group").locator("button:has-text('Join')").click()
+                alice.locator("#webinar-rooms-list .webinar-card", has_text="E2E Sync Group").locator("button:has-text('Join Webinar')").click()
                 wait_vis(alice, "#room-screen")
                 wait_stats_populated(alice, "TCP")
-                bob.locator("#groups-list .hub-row", has_text="E2E Sync Group").locator("button:has-text('Join')").click()
+                bob.locator("#webinar-rooms-list .webinar-card", has_text="E2E Sync Group").locator("button:has-text('Join Webinar')").click()
                 wait_remote_video(bob, 1)
                 assert "TURN" not in wait_stats_populated(bob, "TCP")["transport"]
                 assert get_saved_transport(bob) == "auto"
                 leave_room_clean(alice)
                 leave_room_clean(bob)
 
-                # Delete group live -> disappears on Bob via room:deleted
-                alice.locator("#groups-list .hub-row", has_text="E2E Sync Group").locator("button[title='Delete group']").click()
-                wait_until(lambda: bob.locator("#groups-list .hub-row", has_text="E2E Sync Group").count() == 0, 8.0, "group deleted on bob")
+                # Delete room live -> confirm modal -> disappears on Bob via room:deleted
+                alice.locator("#webinar-rooms-list .webinar-card", has_text="E2E Sync Group").locator("button[title='Delete room']").click()
+                alice.locator(".confirm-backdrop button", has_text="Delete").click()
+                wait_until(lambda: bob.locator("#webinar-rooms-list .webinar-card", has_text="E2E Sync Group").count() == 0, 8.0, "room deleted on bob")
 
             def test_decline_cancel_leave_and_audio_only():
                 # 1) Decline

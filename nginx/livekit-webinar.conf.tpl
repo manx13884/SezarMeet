@@ -82,6 +82,19 @@ server {
         tcp_nodelay on;
     }
 
+    # Profile avatar upload (max 4 MB binary image; global limit remains 1m)
+    location = /api/profile/avatar {
+        client_max_body_size 5m;
+        proxy_pass http://127.0.0.1:__APP_PORT__;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+    }
+
     # Webinar web UI and token API
     location / {
         proxy_pass http://127.0.0.1:__APP_PORT__;
