@@ -70,6 +70,7 @@
     unreadChat: 0,
     whiteboard: null,
     chess: null,
+    clock: null,
     statsTimer: null,
     sessionTimer: null,
     sessionStartedAt: 0,
@@ -950,6 +951,7 @@
 
     initWhiteboard();
     initChess();
+    initClockIfNeeded();
     $('chess-active-dot')?.classList.add('hidden');
     syncDockUI();
     pushCallState();
@@ -973,6 +975,16 @@
       getLocalId: () => state.room?.localParticipant?.identity || 'local',
       getLocalName: () => state.displayName,
       onToast: (m, t) => toast(m, t),
+    });
+  }
+
+  function initClockIfNeeded() {
+    if (state.clock || !window.AnalogWallClock) return;
+    const root = $('analog-clock-root');
+    if (!root) return;
+    state.clock = new window.AnalogWallClock(root, {
+      assetBase: '/shared/clocks',
+      onVisibilityChange: () => syncDockUI(),
     });
   }
 
@@ -1477,6 +1489,7 @@
     $('dock-audio-share-btn').classList.toggle('active', state.audioShareOn);
     $('dock-wb-btn').classList.toggle('active', state.wbOpen);
     $('dock-chess-btn')?.classList.toggle('active', state.chessOpen);
+    $('dock-clock-btn')?.classList.toggle('active', Boolean(state.clock?.visible));
     $('dock-hand-btn').classList.toggle('warn', state.handRaised);
     $('dock-chat-btn').classList.toggle('active', state.chatOpen);
   }
@@ -1504,6 +1517,11 @@
         $('chess-active-dot')?.classList.add('hidden');
       }
       updateStageMode(); syncDockUI();
+    });
+    $('dock-clock-btn')?.addEventListener('click', () => {
+      initClockIfNeeded();
+      state.clock?.toggle();
+      syncDockUI();
     });
     $('dock-hand-btn').addEventListener('click', () => {
       state.handRaised = !state.handRaised;

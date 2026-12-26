@@ -302,6 +302,8 @@
       <button id="e2ee-alert-close" type="button" class="alert-close" aria-label="Dismiss">×</button>
     </div>
 
+    <div id="analog-clock-root" class="analog-clock-root hidden"></div>
+
     <div class="room-body">
       <main id="stage" class="stage mode-grid">
         <div id="reaction-layer" class="reaction-layer" aria-hidden="true"></div>
@@ -392,6 +394,14 @@
         <span class="emoji-ico">♟</span>
         <span class="dock-label">Chess</span>
         <span id="chess-active-dot" class="dock-dot hidden"></span>
+      </button>
+
+      <button id="dock-clock-btn" type="button" class="dock-btn" title="Physical analog wall clock (3 styles · drag &amp; resize)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="9" />
+          <polyline points="12 7 12 12 15.5 14" />
+        </svg>
+        <span class="dock-label">Clock</span>
       </button>
 
       <button id="dock-hand-btn" type="button" class="dock-btn" title="Raise/lower hand">
@@ -649,6 +659,7 @@
   <script src="/js/turn-room.js"></script>
   <script src="/js/whiteboard.js"></script>
   <script src="/js/chess.js"></script>
+  <script src="/js/clock.js"></script>
   <script src="/js/hub.js"></script>
   <script src="/js/app.js"></script>
 </body>

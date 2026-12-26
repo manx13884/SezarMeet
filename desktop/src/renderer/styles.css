@@ -571,3 +571,60 @@ body:has(#room-screen:not(.hidden)) .toast-stack { bottom: 60px; }
 .setup-banner { padding: 8px 10px; border-radius: var(--radius-sm); background: rgba(20,184,166,0.12); border: 1px solid rgba(20,184,166,0.35); font-size: 11.5px; color: #99f6e4; line-height: 1.45; }
 .btn-xs-icon { height: 24px; padding: 0 7px; font-size: 11px; border-radius: 5px; display: inline-flex; align-items: center; gap: 3px; }
 .modal-admin { max-width: 680px; }
+
+/* ==================== PHYSICAL ANALOG WALL CLOCK ==================== */
+.analog-clock-root { position: fixed; inset: 0; pointer-events: none; z-index: 36; }
+.analog-clock-widget {
+  position: fixed; pointer-events: auto; user-select: none; -webkit-user-select: none;
+  touch-action: none; border-radius: 999px;
+  transition: filter 0.14s ease;
+}
+.analog-clock-widget.dragging { cursor: grabbing; filter: drop-shadow(0 18px 28px rgba(0, 0, 0, 0.56)); }
+.ac-face-wrap {
+  position: relative; width: 100%; height: 100%; border-radius: 999px; cursor: grab;
+  filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.44)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.3));
+}
+.analog-clock-widget.dragging .ac-face-wrap { cursor: grabbing; }
+.ac-dial-img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; border-radius: 999px; }
+.ac-hands-mount { position: absolute; inset: 0; pointer-events: none; }
+.ac-hands-svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.ac-resize-handle {
+  position: absolute; right: 8%; bottom: 8%; width: 22px; height: 22px; border-radius: 999px;
+  background: rgba(19, 23, 32, 0.92); border: 1px solid rgba(255, 255, 255, 0.24); color: #e2e8f0;
+  display: grid; place-items: center; cursor: nwse-resize; opacity: 0; transform: scale(0.88);
+  transition: opacity 0.14s ease, transform 0.14s ease, border-color 0.14s ease;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4);
+}
+.analog-clock-widget:hover .ac-resize-handle,
+.analog-clock-widget.resizing .ac-resize-handle,
+.analog-clock-widget:focus-within .ac-resize-handle { opacity: 1; transform: scale(1); }
+.ac-resize-handle:hover { border-color: var(--accent); color: #5eead4; }
+.ac-controls {
+  position: absolute; left: 50%; top: calc(100% + 7px); transform: translateX(-50%) translateY(-4px);
+  display: flex; align-items: center; gap: 3px; padding: 3px 5px;
+  background: rgba(19, 23, 32, 0.95); border: 1px solid var(--border); border-radius: 999px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45); opacity: 0; pointer-events: none;
+  transition: opacity 0.15s ease, transform 0.15s ease; white-space: nowrap;
+}
+.analog-clock-widget.controls-above .ac-controls { top: auto; bottom: calc(100% + 7px); transform: translateX(-50%) translateY(4px); }
+.analog-clock-widget:hover .ac-controls,
+.analog-clock-widget.resizing .ac-controls,
+.analog-clock-widget:focus-within .ac-controls { opacity: 1; pointer-events: auto; transform: translateX(-50%) translateY(0); }
+.ac-style-btn {
+  width: 20px; height: 20px; border-radius: 999px; padding: 0; overflow: hidden;
+  border: 1.5px solid rgba(255, 255, 255, 0.22); background: #0f131a; flex-shrink: 0; cursor: pointer;
+  transition: transform 0.1s, border-color 0.12s;
+}
+.ac-style-btn img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.ac-style-btn:hover { transform: scale(1.1); }
+.ac-style-btn.active { border-color: var(--accent); box-shadow: 0 0 0 1.5px rgba(20, 184, 166, 0.55); transform: scale(1.08); }
+.ac-ctrl-sep { width: 1px; height: 14px; background: var(--border); margin: 0 1px; flex-shrink: 0; }
+.ac-ctrl-btn {
+  min-width: 20px; height: 20px; padding: 0 4px; border-radius: 999px; color: var(--text-muted);
+  font-size: 11px; font-weight: 600; display: inline-grid; place-items: center; flex-shrink: 0;
+}
+.ac-ctrl-btn:hover { background: var(--bg-hover); color: var(--text); }
+.ac-ctrl-btn.active { background: var(--accent-soft); color: #5eead4; }
+.ac-ctrl-text { font-size: 9px; font-family: var(--mono); letter-spacing: 0.02em; }
+.ac-close-btn:hover { background: var(--danger-soft); color: #fda4af; }
+

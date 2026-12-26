@@ -89,6 +89,7 @@ const MIME_TYPES = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.ttf': 'font/ttf',
+  '.webp': 'image/webp',
 };
 
 // Must be called before app.whenReady()

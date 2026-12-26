@@ -16,6 +16,13 @@ const files = [
   ['js/whiteboard.js', 'js/whiteboard.js'],
   ['js/chess.js', 'js/chess.js'],
   ['js/hub.js', 'js/hub.js'],
+  ['js/clock.js', 'js/clock.js'],
+  ['clocks/vintage.webp', 'clocks/vintage.webp'],
+  ['clocks/bronze.webp', 'clocks/bronze.webp'],
+  ['clocks/quartz.webp', 'clocks/quartz.webp'],
+  ['clocks/school.webp', 'clocks/school.webp'],
+  ['clocks/yinyang.webp', 'clocks/yinyang.webp'],
+  ['clocks/oak.webp', 'clocks/oak.webp'],
   ['fonts/Vazirmatn-Regular.ttf', 'fonts/Vazirmatn-Regular.ttf'],
   ['fonts/Vazirmatn-Bold.ttf', 'fonts/Vazirmatn-Bold.ttf'],
 ];
