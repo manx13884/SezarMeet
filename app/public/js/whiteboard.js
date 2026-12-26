@@ -620,24 +620,41 @@
       this.imageCache = new Map(); // id -> HTMLImageElement
       this._lastCollabRenderKey = '';
       this._lastEdgeRenderTs = 0;
+      this._edgeKey = '';
+      this._edgePills = new Map();
+      this._canvasRect = null;
+      this._peerPruneTimer = null;
+      this._destroyed = false;
 
       // Rendering caches
       this.staticCanvas = document.createElement('canvas');
-      this.staticCtx = this.staticCanvas.getContext('2d');
+      this.staticCtx = this.staticCanvas.getContext('2d', { alpha: false });
       this.maskCanvas = document.createElement('canvas');
       this.maskCtx = this.maskCanvas.getContext('2d');
-      this.staticDirty = true;
-      this.dirty = true;
+      this._staticDirty = true;
+      this._dirty = true;
       this.rafId = null;
 
       this._onKeyDown = (e) => this._handleKeyDown(e);
       this._onKeyUp = (e) => this._handleKeyUp(e);
       this._onPaste = (e) => this._handlePaste(e);
+      this._onWinResize = () => { this._canvasRect = null; };
 
       this._buildUI();
       this._bindEvents();
       this.resize();
       this._startLoop();
+    }
+
+    get dirty() { return this._dirty; }
+    set dirty(v) {
+      this._dirty = Boolean(v);
+      if (this._dirty) this._requestFrame();
+    }
+    get staticDirty() { return this._staticDirty; }
+    set staticDirty(v) {
+      this._staticDirty = Boolean(v);
+      if (this._staticDirty) this._requestFrame();
     }
 
     _createPage() {
@@ -1258,8 +1275,16 @@
     }
 
     /* ==================== COLLABORATIVE PRESENCE & VIEWPORT SYNC ==================== */
+    _getCanvasRect(force = false) {
+      if (!this.canvas) return null;
+      if (force || !this._canvasRect || this._canvasRect.width < 2 || this._canvasRect.height < 2) {
+        this._canvasRect = this.canvas.getBoundingClientRect();
+      }
+      return this._canvasRect;
+    }
+
     _viewportCenterWorld() {
-      const rect = this.canvas?.getBoundingClientRect();
+      const rect = this._getCanvasRect();
       const w = rect?.width || 800;
       const h = rect?.height || 600;
       return this.screenToWorld(w * 0.5, h * 0.5);
@@ -1287,7 +1312,7 @@
         this.activePage = peer.page;
         this._loadViewFromPage();
       }
-      const rect = this.canvas.getBoundingClientRect();
+      const rect = this._getCanvasRect(true) || { width: 800, height: 600 };
       const targetX = typeof peer.tx === 'number' && (Date.now() - peer.lastCursorTs < PEER_CURSOR_TTL_MS) ? peer.tx : peer.vx;
       const targetY = typeof peer.ty === 'number' && (Date.now() - peer.lastCursorTs < PEER_CURSOR_TTL_MS) ? peer.ty : peer.vy;
       if (typeof targetX === 'number' && typeof targetY === 'number') {
@@ -1305,7 +1330,7 @@
       this._lastCollabRenderKey = '';
       this._updateCollabBar();
       this._updateFollowBanner();
-      this._renderEdgeIndicators();
+      this._renderEdgeIndicators(true);
     }
 
     _stopFollowing() {
@@ -1328,13 +1353,13 @@
         }
         active.push(p);
       }
-      const key = `${this.followingPeerId}|${this.activePage}|${active.map((p) => `${p.id}:${p.name}:${p.page}`).join(',')}`;
+      const key = `${this.followingPeerId}|${this.activePage}|${this.focusMode ? 1 : 0}|${active.map((p) => `${p.id}:${p.name}:${p.page}`).join(',')}`;
       if (key === this._lastCollabRenderKey) return;
       this._lastCollabRenderKey = key;
 
       if (!active.length || this.focusMode) {
         this.collabBar.classList.add('hidden');
-        this.collabBar.innerHTML = '';
+        if (this.collabBar.firstChild) this.collabBar.innerHTML = '';
         this._updateFollowBanner();
         return;
       }
@@ -1370,8 +1395,10 @@
       if (!this.followBanner) return;
       const peer = this.followingPeerId ? this.remotePeers.get(this.followingPeerId) : null;
       if (!peer || this.focusMode) {
-        this.followBanner.classList.add('hidden');
-        this.followBanner.innerHTML = '';
+        if (!this.followBanner.classList.contains('hidden')) {
+          this.followBanner.classList.add('hidden');
+          this.followBanner.innerHTML = '';
+        }
         return;
       }
       this.followBanner.classList.remove('hidden');
@@ -1385,15 +1412,25 @@
       this.followBanner.append(txt, stop);
     }
 
-    _renderEdgeIndicators() {
-      if (!this.edgeLayer || this.focusMode) return;
-      const rect = this.canvas?.getBoundingClientRect();
+    _renderEdgeIndicators(force = false) {
+      if (!this.edgeLayer) return;
+      if (this.focusMode || !this.remotePeers.size) {
+        if (this._edgePills.size) {
+          this.edgeLayer.innerHTML = '';
+          this._edgePills.clear();
+          this._edgeKey = '';
+        }
+        return;
+      }
+      const rect = this._getCanvasRect();
       if (!rect || rect.width < 40 || rect.height < 40) return;
       const now = Date.now();
       const w = rect.width, h = rect.height;
       const cx = w * 0.5, cy = h * 0.5;
       const padX = 56, padY = 58;
-      this.edgeLayer.innerHTML = '';
+
+      const entries = [];
+      let sig = `${Math.round(w)}x${Math.round(h)}|${this.activePage}`;
       for (const peer of this.remotePeers.values()) {
         if (now - Math.max(peer.lastCursorTs || 0, peer.lastViewTs || 0) > PEER_VIEW_TTL_MS) continue;
         const onOtherPage = peer.page !== this.activePage;
@@ -1431,16 +1468,43 @@
           else if (ang > -157.5 && ang <= -112.5) arrow = '↖';
           else arrow = '←';
         }
-        const pill = document.createElement('button');
-        pill.type = 'button';
-        pill.className = 'wb-edge-pill';
-        pill.style.left = `${Math.round(ex)}px`;
-        pill.style.top = `${Math.round(ey)}px`;
-        pill.style.background = peer.color;
-        pill.textContent = onOtherPage ? `${arrow} · ${peer.name || 'Peer'}` : `${arrow} ${peer.name || 'Peer'}`;
-        pill.title = `Click to jump to ${peer.name || 'Peer'}`;
-        pill.addEventListener('click', () => this.jumpToPeer(peer.id, false));
-        this.edgeLayer.appendChild(pill);
+        const rx = Math.round(ex), ry = Math.round(ey);
+        const label = onOtherPage ? `${arrow} · ${peer.name || 'Peer'}` : `${arrow} ${peer.name || 'Peer'}`;
+        entries.push({ id: peer.id, x: rx, y: ry, color: peer.color, label, name: peer.name || 'Peer' });
+        sig += `|${peer.id}:${rx},${ry}:${label}`;
+      }
+
+      if (!force && sig === this._edgeKey) return;
+      this._edgeKey = sig;
+
+      const aliveIds = new Set();
+      for (const e of entries) {
+        aliveIds.add(e.id);
+        let pill = this._edgePills.get(e.id);
+        if (!pill) {
+          pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'wb-edge-pill';
+          const pid = e.id;
+          pill.addEventListener('click', () => this.jumpToPeer(pid, false));
+          this._edgePills.set(e.id, pill);
+          this.edgeLayer.appendChild(pill);
+        }
+        const nextTransform = `translate3d(${e.x}px, ${e.y}px, 0) translate(-50%, -50%)`;
+        if (pill.style.transform !== nextTransform) pill.style.transform = nextTransform;
+        if (pill.style.background !== e.color) pill.style.background = e.color;
+        if (pill.textContent !== e.label) pill.textContent = e.label;
+        const nextTip = `Click to jump to ${e.name}`;
+        if (pill.dataset.tip !== nextTip) {
+          pill.dataset.tip = nextTip;
+          pill.title = nextTip;
+        }
+      }
+      for (const [id, pill] of this._edgePills.entries()) {
+        if (!aliveIds.has(id)) {
+          pill.remove();
+          this._edgePills.delete(id);
+        }
       }
     }
 
@@ -1601,6 +1665,7 @@
     _bindEvents() {
       this._resizeObserver = new ResizeObserver(() => this.resize());
       this._resizeObserver.observe(this.container);
+      window.addEventListener('resize', this._onWinResize, { passive: true });
 
       this.canvas.addEventListener('pointerdown', (e) => this._onPointerDown(e));
       this.canvas.addEventListener('pointermove', (e) => this._onPointerMove(e));
@@ -1641,11 +1706,15 @@
     }
 
     destroy() {
-      if (this.rafId) cancelAnimationFrame(this.rafId);
+      this._destroyed = true;
+      if (this.rafId) { cancelAnimationFrame(this.rafId); this.rafId = null; }
+      if (this._peerPruneTimer) { clearInterval(this._peerPruneTimer); this._peerPruneTimer = null; }
       if (this._resizeObserver) this._resizeObserver.disconnect();
+      window.removeEventListener('resize', this._onWinResize);
       document.removeEventListener('keydown', this._onKeyDown);
       document.removeEventListener('keyup', this._onKeyUp);
       document.removeEventListener('paste', this._onPaste);
+      this._edgePills.clear();
       this._finishTextEditor();
       this.container.innerHTML = '';
     }
@@ -1656,19 +1725,22 @@
       this.dpr = Math.min(window.devicePixelRatio || 1, 2);
       const pw = Math.round(rect.width * this.dpr);
       const ph = Math.round(rect.height * this.dpr);
-      this.canvas.width = pw;
-      this.canvas.height = ph;
-      this.staticCanvas.width = pw;
-      this.staticCanvas.height = ph;
-      this.maskCanvas.width = pw;
-      this.maskCanvas.height = ph;
+      if (this.canvas.width !== pw || this.canvas.height !== ph) {
+        this.canvas.width = pw;
+        this.canvas.height = ph;
+        this.staticCanvas.width = pw;
+        this.staticCanvas.height = ph;
+        this.maskCanvas.width = pw;
+        this.maskCanvas.height = ph;
+      }
+      this._canvasRect = this.canvas.getBoundingClientRect();
       this.staticDirty = true;
       this.dirty = true;
     }
 
-    _localCoords(e) {
-      const r = this.canvas.getBoundingClientRect();
-      return { sx: e.clientX - r.left, sy: e.clientY - r.top };
+    _localCoords(e, forceRect = false) {
+      const r = this._getCanvasRect(forceRect) || { left: 0, top: 0 };
+      return { sx: e.clientX - r.left, sy: e.clientY - r.top, rect: r };
     }
 
     _isPenEraserInput(e) {
@@ -1680,7 +1752,7 @@
     _onPointerDown(e) {
       this._closePopovers();
       if (this.activeTextEditor) this._finishTextEditor();
-      const { sx, sy } = this._localCoords(e);
+      const { sx, sy } = this._localCoords(e, true);
       this.cursorScreen = { x: sx, y: sy };
       const w = this.screenToWorld(sx, sy);
 
@@ -1788,7 +1860,7 @@
     }
 
     _onPointerMove(e) {
-      const { sx, sy } = this._localCoords(e);
+      const { sx, sy, rect } = this._localCoords(e);
       this.cursorScreen = { x: sx, y: sy };
 
       if (this.isPanning && this.panStart) {
@@ -1802,7 +1874,9 @@
       }
 
       const hoverW = this.screenToWorld(sx, sy);
-      this._updateSelectHoverCursor(hoverW);
+      if (!this.isDrawing && !this.isErasing) {
+        this._updateSelectHoverCursor(hoverW);
+      }
 
       const nowMs = performance.now();
       if (nowMs - this.lastCursorTxTs > 90) {
@@ -1819,7 +1893,6 @@
         ? e.getCoalescedEvents()
         : [e];
       const list = events && events.length ? events : [e];
-      const rect = this.canvas.getBoundingClientRect();
 
       for (const ev of list) {
         const lsx = ev.clientX - rect.left;
@@ -2754,6 +2827,7 @@
       } else if (name) {
         p.name = name;
       }
+      this._ensurePeerPruneTimer();
       return p;
     }
 
@@ -3182,51 +3256,89 @@
       }
     }
 
-    /* ==================== RENDERING LOOP (DUAL-LAYER CACHE + UNION-MASKED HL/LASER + CURSORS) ==================== */
+    /* ==================== RENDERING LOOP (DEMAND-DRIVEN + DIRTY-RECT MASK + BATCHED STROKES) ==================== */
+    _ensurePeerPruneTimer() {
+      if (this._peerPruneTimer || this._destroyed || !this.remotePeers.size) return;
+      this._peerPruneTimer = setInterval(() => {
+        if (this._destroyed) { clearInterval(this._peerPruneTimer); this._peerPruneTimer = null; return; }
+        const hadPeers = this.remotePeers.size > 0;
+        this._updateCollabBar();
+        this._renderEdgeIndicators();
+        if (hadPeers && !this.remotePeers.size) {
+          clearInterval(this._peerPruneTimer);
+          this._peerPruneTimer = null;
+          this._requestFrame();
+        }
+      }, 1500);
+    }
+
+    _requestFrame() {
+      if (this._destroyed || this.rafId || !this._tickBound) return;
+      this.rafId = requestAnimationFrame(this._tickBound);
+    }
+
     _startLoop() {
-      const tick = () => {
+      this._tickBound = () => {
+        this.rafId = null;
+        if (this._destroyed) return;
+        // Skip painting when hidden; will wake on resize() or next dirty flag
+        if (!this.container || this.container.offsetParent === null) return;
+
         const now = performance.now() / 1000;
         const nowMs = Date.now();
+        let keepRunning = false;
+
         if (this.localLaser.length) {
           this.localLaser = this.localLaser.filter((p) => now - p.t <= LASER_LIFETIME);
-          this.dirty = true;
+          this._dirty = true;
+          if (this.localLaser.length) keepRunning = true;
         }
-        for (const [k, trail] of this.remoteLasers.entries()) {
-          trail.pts = trail.pts.filter((p) => now - p.t <= LASER_LIFETIME);
-          if (!trail.pts.length) this.remoteLasers.delete(k);
-          this.dirty = true;
+        if (this.remoteLasers.size) {
+          for (const [k, trail] of this.remoteLasers.entries()) {
+            trail.pts = trail.pts.filter((p) => now - p.t <= LASER_LIFETIME);
+            if (!trail.pts.length) this.remoteLasers.delete(k);
+            this._dirty = true;
+          }
+          if (this.remoteLasers.size) keepRunning = true;
         }
-        // Smoothly interpolate remote cursor positions & prune stale peers
-        let peerDirty = false;
-        for (const p of this.remotePeers.values()) {
-          if (typeof p.tx === 'number' && typeof p.x === 'number') {
-            const dx = p.tx - p.x, dy = p.ty - p.y;
-            if (Math.abs(dx) > 0.3 || Math.abs(dy) > 0.3) {
-              p.x += dx * 0.28;
-              p.y += dy * 0.28;
-              peerDirty = true;
+        // Smoothly interpolate remote cursor positions
+        let peerMoving = false;
+        if (this.remotePeers.size) {
+          for (const p of this.remotePeers.values()) {
+            if (typeof p.tx === 'number' && typeof p.x === 'number') {
+              const dx = p.tx - p.x, dy = p.ty - p.y;
+              if (Math.abs(dx) > 0.3 || Math.abs(dy) > 0.3) {
+                p.x += dx * 0.28;
+                p.y += dy * 0.28;
+                peerMoving = true;
+              }
             }
           }
+          if (peerMoving) {
+            this._dirty = true;
+            keepRunning = true;
+          }
         }
-        if (peerDirty) this.dirty = true;
 
-        if (this.staticDirty) {
+        if (this._staticDirty) {
           this._rebuildStatic();
-          this.staticDirty = false;
-          this.dirty = true;
+          this._staticDirty = false;
+          this._dirty = true;
         }
-        if (this.dirty) {
+        if (this._dirty) {
           this._renderComposite(now);
-          this.dirty = false;
+          this._dirty = false;
         }
-        if (nowMs - this._lastEdgeRenderTs > 120) {
+        if (this.remotePeers.size && (peerMoving || nowMs - this._lastEdgeRenderTs > 120)) {
           this._lastEdgeRenderTs = nowMs;
           this._updateCollabBar();
           this._renderEdgeIndicators();
         }
-        this.rafId = requestAnimationFrame(tick);
+        if (keepRunning || this._dirty || this._staticDirty) {
+          this._requestFrame();
+        }
       };
-      this.rafId = requestAnimationFrame(tick);
+      this._requestFrame();
     }
 
     _rebuildStatic() {
@@ -3264,18 +3376,30 @@
       ctx.translate(this.panX, this.panY);
       ctx.scale(this.zoom, this.zoom);
 
+      // Viewport culling bounds in world coordinates
+      const pad = 48 / this.zoom;
+      const vx0 = -this.panX / this.zoom - pad;
+      const vy0 = -this.panY / this.zoom - pad;
+      const vx1 = (w - this.panX) / this.zoom + pad;
+      const vy1 = (h - this.panY) / this.zoom + pad;
+      const visible = (it) => {
+        const b = computeStrokeBounds(it);
+        return !(b.x1 < vx0 || b.x0 > vx1 || b.y1 < vy0 || b.y0 > vy1);
+      };
+
       // Draw images first (behind ink)
-      for (const it of this.items) { if (it.type === 'image') this._drawImage(ctx, it); }
+      for (const it of this.items) { if (it.type === 'image' && visible(it)) this._drawImage(ctx, it); }
       // Draw highlighters union-masked (never double-darkens overlapping turns!)
-      for (const it of this.items) { if (it.type === 'highlighter') this._drawMaskedHighlighter(it); }
+      for (const it of this.items) { if (it.type === 'highlighter' && visible(it)) this._drawMaskedHighlighter(it); }
       // Draw solid strokes & shapes
-      for (const it of this.items) { if (it.pts && it.type !== 'highlighter') this._drawStroke(ctx, it); }
+      for (const it of this.items) { if (it.pts && it.type !== 'highlighter' && visible(it)) this._drawStroke(ctx, it); }
       // Draw sticky notes & rich text on top
-      for (const it of this.items) { if (it.type === 'sticky') this._drawSticky(ctx, it); }
-      for (const it of this.items) { if (it.type === 'text') this._drawText(ctx, it); }
+      for (const it of this.items) { if (it.type === 'sticky' && visible(it)) this._drawSticky(ctx, it); }
+      for (const it of this.items) { if (it.type === 'text' && visible(it)) this._drawText(ctx, it); }
 
       ctx.restore();
-      this.container.dataset.itemCount = String(this.items.length);
+      const cntStr = String(this.items.length);
+      if (this.container.dataset.itemCount !== cntStr) this.container.dataset.itemCount = cntStr;
     }
 
     _drawMaskedHighlighter(it, targetCtx = this.staticCtx, alpha = 0.34) {
@@ -3284,9 +3408,27 @@
       const mctx = this.maskCtx;
       const dpr = this.dpr;
       const mw = this.maskCanvas.width, mh = this.maskCanvas.height;
+      const w = (it.width || 7) * 3.5;
+      const padW = w * 0.6;
+
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const x = pts[i][0], y = pts[i][1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const bx = clamp(Math.floor(((minX - padW) * this.zoom + this.panX) * dpr), 0, mw);
+      const by = clamp(Math.floor(((minY - padW) * this.zoom + this.panY) * dpr), 0, mh);
+      const bx1 = clamp(Math.ceil(((maxX + padW) * this.zoom + this.panX) * dpr), 0, mw);
+      const by1 = clamp(Math.ceil(((maxY + padW) * this.zoom + this.panY) * dpr), 0, mh);
+      const bw = bx1 - bx, bh = by1 - by;
+      if (bw <= 0 || bh <= 0) return;
+
       mctx.save();
       mctx.setTransform(1, 0, 0, 1, 0, 0);
-      mctx.clearRect(0, 0, mw, mh);
+      mctx.clearRect(bx, by, bw, bh);
       mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       mctx.translate(this.panX, this.panY);
       mctx.scale(this.zoom, this.zoom);
@@ -3294,7 +3436,6 @@
       mctx.fillStyle = it.color;
       mctx.lineCap = 'round';
       mctx.lineJoin = 'round';
-      const w = (it.width || 7) * 3.5;
       mctx.lineWidth = w;
       if (pts.length === 1) {
         mctx.beginPath(); mctx.arc(pts[0][0], pts[0][1], w * 0.5, 0, Math.PI * 2); mctx.fill();
@@ -3308,7 +3449,7 @@
       targetCtx.save();
       targetCtx.setTransform(1, 0, 0, 1, 0, 0);
       targetCtx.globalAlpha = alpha;
-      targetCtx.drawImage(this.maskCanvas, 0, 0);
+      targetCtx.drawImage(this.maskCanvas, bx, by, bw, bh, bx, by, bw, bh);
       targetCtx.restore();
     }
 
@@ -3352,16 +3493,24 @@
         return;
       }
 
-      // Variable-width pressure strokes for Pen; uniform fast path for shapes
+      // Variable-width pressure strokes for Pen, batched by quantized 0.25px width
       if (it.type === 'pen') {
+        let curW = -1;
+        let pathOpen = false;
         for (let i = 1; i < pts.length; i++) {
           const a = pts[i - 1], b = pts[i];
-          ctx.lineWidth = Math.max(0.8, ((a[2] || 1.3) + (b[2] || 1.3)));
-          ctx.beginPath();
-          ctx.moveTo(a[0], a[1]);
+          const w = Math.max(0.8, Math.round(((a[2] || 1.3) + (b[2] || 1.3)) * 4) * 0.25);
+          if (w !== curW) {
+            if (pathOpen) ctx.stroke();
+            curW = w;
+            ctx.lineWidth = w;
+            ctx.beginPath();
+            ctx.moveTo(a[0], a[1]);
+            pathOpen = true;
+          }
           ctx.lineTo(b[0], b[1]);
-          ctx.stroke();
         }
+        if (pathOpen) ctx.stroke();
       } else {
         ctx.lineWidth = it.width || 2.6;
         ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
@@ -3623,7 +3772,7 @@
         const ny = (cp.y + alive[i + 1].y) * 0.5;
         const nl = (cp.l + alive[i + 1].l) * 0.5;
         const dist = Math.hypot(nx - p0.x, ny - p0.y) * this.zoom;
-        const steps = clamp(Math.ceil(dist / 5), 2, 8);
+        const steps = clamp(Math.ceil(dist / 8), 1, 5);
         for (let k = 1; k <= steps; k++) {
           const t = k / steps;
           const it = 1 - t;
@@ -3638,45 +3787,50 @@
       return out;
     }
 
-    _drawRibbonMask(targetCtx, curve, color, maxHalfPx, alpha) {
-      const mctx = this.maskCtx;
-      const dpr = this.dpr;
-      const mw = this.maskCanvas.width;
-      const mh = this.maskCanvas.height;
-      mctx.save();
-      mctx.setTransform(1, 0, 0, 1, 0, 0);
-      mctx.clearRect(0, 0, mw, mh);
-      mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      mctx.translate(this.panX, this.panY);
-      mctx.scale(this.zoom, this.zoom);
-      mctx.fillStyle = color;
-      mctx.strokeStyle = color;
-      mctx.lineCap = 'round';
-      mctx.lineJoin = 'round';
-
-      if (curve.length === 1) {
+    _drawRibbonPolygon(ctx, curve, fillStyle, maxHalfPx) {
+      const n = curve.length;
+      if (n === 1) {
         const p = curve[0];
         const r = Math.max(0.6, (maxHalfPx * Math.pow(p.l, 0.7)) / this.zoom);
-        mctx.beginPath(); mctx.arc(p.x, p.y, r, 0, Math.PI * 2); mctx.fill();
-      } else {
-        // Opaque union inside maskCanvas eliminates ALL segment-joint darkening / dots!
-        for (let i = 1; i < curve.length; i++) {
-          const a = curve[i - 1], b = curve[i];
-          const avgL = (a.l + b.l) * 0.5;
-          mctx.lineWidth = Math.max(0.8, (maxHalfPx * 2 * Math.pow(avgL, 0.72)) / this.zoom);
-          mctx.beginPath();
-          mctx.moveTo(a.x, a.y);
-          mctx.lineTo(b.x, b.y);
-          mctx.stroke();
-        }
+        ctx.fillStyle = fillStyle;
+        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+        return;
       }
-      mctx.restore();
-
-      targetCtx.save();
-      targetCtx.setTransform(1, 0, 0, 1, 0, 0);
-      targetCtx.globalAlpha = alpha;
-      targetCtx.drawImage(this.maskCanvas, 0, 0);
-      targetCtx.restore();
+      const invZ = 1 / this.zoom;
+      const lx = new Float32Array(n);
+      const ly = new Float32Array(n);
+      const rx = new Float32Array(n);
+      const ry = new Float32Array(n);
+      let prevNx = 0, prevNy = 1;
+      for (let i = 0; i < n; i++) {
+        const pPrev = curve[i > 0 ? i - 1 : 0];
+        const pNext = curve[i < n - 1 ? i + 1 : n - 1];
+        let dx = pNext.x - pPrev.x;
+        let dy = pNext.y - pPrev.y;
+        const len = Math.hypot(dx, dy);
+        let nx = prevNx, ny = prevNy;
+        if (len > 1e-4) {
+          nx = -dy / len;
+          ny = dx / len;
+          prevNx = nx;
+          prevNy = ny;
+        }
+        const hw = Math.max(0.35, maxHalfPx * Math.pow(curve[i].l, 0.72) * invZ);
+        lx[i] = curve[i].x + nx * hw;
+        ly[i] = curve[i].y + ny * hw;
+        rx[i] = curve[i].x - nx * hw;
+        ry[i] = curve[i].y - ny * hw;
+      }
+      ctx.fillStyle = fillStyle;
+      ctx.beginPath();
+      ctx.moveTo(lx[0], ly[0]);
+      for (let i = 1; i < n; i++) ctx.lineTo(lx[i], ly[i]);
+      const head = curve[n - 1];
+      const hR = Math.max(0.35, maxHalfPx * Math.pow(head.l, 0.72) * invZ);
+      ctx.arc(head.x, head.y, hR, Math.atan2(ly[n - 1] - head.y, lx[n - 1] - head.x), Math.atan2(ry[n - 1] - head.y, rx[n - 1] - head.x), true);
+      for (let i = n - 1; i >= 0; i--) ctx.lineTo(rx[i], ry[i]);
+      ctx.closePath();
+      ctx.fill();
     }
 
     _drawLaserTrail(ctx, pts, now, label) {
@@ -3684,10 +3838,12 @@
       const curve = this._smoothLaserCurve(pts, now);
       if (!curve.length) return;
 
-      // 3-layer seamless neon ribbon composited via maskCanvas (zero overlapping dots!)
-      this._drawRibbonMask(ctx, curve, '#ff1f3d', 8.5, 0.24);
-      this._drawRibbonMask(ctx, curve, '#ff4d61', 4.6, 0.55);
-      this._drawRibbonMask(ctx, curve, '#fff5f5', 2.0, 0.96);
+      // 3-layer seamless neon comet ribbon rendered as tapered polygons (zero maskCanvas blits, zero dots!)
+      ctx.save();
+      this._drawRibbonPolygon(ctx, curve, 'rgba(255, 31, 61, 0.24)', 8.5);
+      this._drawRibbonPolygon(ctx, curve, 'rgba(255, 77, 97, 0.55)', 4.6);
+      this._drawRibbonPolygon(ctx, curve, 'rgba(255, 245, 245, 0.96)', 2.0);
+      ctx.restore();
 
       const head = curve[curve.length - 1];
       ctx.save();

@@ -472,8 +472,17 @@
       });
     }
 
-    const mo = new MutationObserver(() => syncLabel());
-    mo.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'selected'] });
+    let syncQueued = false;
+    const scheduleSync = () => {
+      if (syncQueued) return;
+      syncQueued = true;
+      queueMicrotask(() => {
+        syncQueued = false;
+        syncLabel();
+      });
+    };
+    const mo = new MutationObserver(scheduleSync);
+    mo.observe(select, { childList: true, attributes: true, attributeFilter: ['disabled'] });
     syncLabel();
     return ctrl;
   }
@@ -583,15 +592,21 @@
   let tipEl = null;
   let tipTimer = null;
   let tipTarget = null;
+  let tipVisible = false;
+  let tipRemovedTitle = false;
 
   function hideTooltip() {
-    clearTimeout(tipTimer);
-    tipTimer = null;
-    if (tipTarget && tipTarget.dataset.szTip) {
-      if (!tipTarget.hasAttribute('title')) tipTarget.setAttribute('title', tipTarget.dataset.szTip);
+    if (!tipTimer && !tipTarget && !tipVisible) return;
+    if (tipTimer) { clearTimeout(tipTimer); tipTimer = null; }
+    if (tipTarget && tipRemovedTitle && tipTarget.dataset.szTip && !tipTarget.hasAttribute('title')) {
+      tipTarget.setAttribute('title', tipTarget.dataset.szTip);
     }
+    tipRemovedTitle = false;
     tipTarget = null;
-    if (tipEl) tipEl.classList.remove('visible');
+    if (tipVisible && tipEl) {
+      tipVisible = false;
+      tipEl.classList.remove('visible');
+    }
   }
 
   function showTooltip(el, text) {
@@ -602,60 +617,71 @@
       tipEl.setAttribute('role', 'tooltip');
       document.body.appendChild(tipEl);
     }
-    tipEl.textContent = text;
-    tipEl.classList.remove('visible');
     const r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) return;
+    tipEl.textContent = text;
     placeFloating(tipEl, r, true, 7, false);
-    requestAnimationFrame(() => tipEl?.classList.add('visible'));
+    if (!tipVisible) {
+      tipVisible = true;
+      tipEl.classList.add('visible');
+    }
   }
 
-  function promoteTitle(el) {
+  function readTipText(el) {
     if (!(el instanceof Element)) return '';
+    return el.getAttribute('title') || el.dataset.szTip || '';
+  }
+
+  function suppressNativeTitle(el, text) {
+    if (!(el instanceof Element) || !text) return;
     if (el.hasAttribute('title')) {
-      const t = el.getAttribute('title') || '';
-      if (t) {
-        el.dataset.szTip = t;
-        if (!el.getAttribute('aria-label')) el.setAttribute('aria-label', t);
-      }
+      el.dataset.szTip = text;
+      if (!el.getAttribute('aria-label')) el.setAttribute('aria-label', text);
       el.removeAttribute('title');
-      return t;
+      tipRemovedTitle = true;
     }
-    return el.dataset.szTip || '';
   }
 
   function initTooltips() {
     document.addEventListener('mouseover', (e) => {
-      const target = e.target?.closest?.('[title], [data-sz-tip]');
+      const raw = e.target;
+      if (!(raw instanceof Element)) { hideTooltip(); return; }
+      if (raw.tagName === 'CANVAS') { hideTooltip(); return; }
+      const target = raw.closest('[title], [data-sz-tip]');
       if (!target) { hideTooltip(); return; }
-      const text = promoteTitle(target);
-      if (!text || target === tipTarget) return;
+      const text = readTipText(target);
+      if (!text) { hideTooltip(); return; }
+      if (target === tipTarget) return;
       hideTooltip();
       tipTarget = target;
-      promoteTitle(target);
       tipTimer = setTimeout(() => {
-        if (tipTarget === target && document.body.contains(target)) showTooltip(target, text);
+        tipTimer = null;
+        if (tipTarget === target && document.body.contains(target)) {
+          suppressNativeTitle(target, text);
+          showTooltip(target, text);
+        }
       }, 260);
-    }, true);
+    }, { capture: true, passive: true });
     document.addEventListener('focusin', (e) => {
-      const target = e.target?.closest?.('[title], [data-sz-tip]');
+      const raw = e.target;
+      if (!(raw instanceof Element)) return;
+      const target = raw.closest('[title], [data-sz-tip]');
       if (!target || !target.matches?.(':focus-visible')) return;
-      const text = promoteTitle(target);
+      const text = readTipText(target);
       if (!text) return;
       hideTooltip();
       tipTarget = target;
-      promoteTitle(target);
+      suppressNativeTitle(target, text);
       showTooltip(target, text);
-    }, true);
-    ['mouseout', 'pointerdown', 'wheel', 'scroll', 'blur'].forEach((evt) => {
-      document.addEventListener(evt, (e) => {
-        if (evt === 'mouseout') {
-          const from = e.target?.closest?.('[data-sz-tip], [title]');
-          if (from && !from.contains(e.relatedTarget)) hideTooltip();
-          return;
-        }
-        hideTooltip();
-      }, true);
+    }, { capture: true, passive: true });
+    document.addEventListener('mouseout', (e) => {
+      if (!tipTarget && !tipTimer) return;
+      const rel = e.relatedTarget;
+      if (tipTarget && rel instanceof Node && tipTarget.contains(rel)) return;
+      hideTooltip();
+    }, { capture: true, passive: true });
+    ['pointerdown', 'wheel', 'scroll', 'blur'].forEach((evt) => {
+      document.addEventListener(evt, hideTooltip, { capture: true, passive: true });
     });
   }
 
@@ -1045,13 +1071,38 @@
   }
 
   /* ==================== GLOBAL DISMISS & AUTO-SCAN ==================== */
+  const ENHANCE_SELECTOR =
+    'select:not([data-sz-select="1"]):not([data-native="true"]):not([multiple]),' +
+    'input[type="range"]:not([data-sz-range="1"]),' +
+    'input[type="number"]:not([data-sz-num="1"]),' +
+    'input[type="search"]:not([data-sz-search="1"]),' +
+    '.sz-disclosure:not([data-sz-disc="1"])';
+  const SKIP_SUBTREE_SELECTOR =
+    '.sz-select-menu,.sz-tooltip,.sz-ctx-menu,.sz-cp,.wb-edge-layer,.wb-collab-bar,.wb-follow-banner,#reaction-layer,#analog-clock-root,#chat-messages,.toast-container';
+  let isScanning = false;
+
+  function enhanceElement(el) {
+    const tag = el.tagName;
+    if (tag === 'SELECT') enhanceSelect(el);
+    else if (tag === 'INPUT') {
+      const t = el.type;
+      if (t === 'range') enhanceRange(el);
+      else if (t === 'number') enhanceNumber(el);
+      else if (t === 'search') enhanceSearch(el);
+    } else if (el.classList?.contains('sz-disclosure')) {
+      bindDisclosures(el.parentNode || document);
+    }
+  }
+
   function scan(root = document) {
-    if (!root || !root.querySelectorAll) return;
-    root.querySelectorAll('select').forEach(enhanceSelect);
-    root.querySelectorAll('input[type="range"]').forEach(enhanceRange);
-    root.querySelectorAll('input[type="number"]').forEach(enhanceNumber);
-    root.querySelectorAll('input[type="search"]').forEach(enhanceSearch);
-    bindDisclosures(root);
+    if (!root || !root.querySelectorAll || isScanning) return;
+    isScanning = true;
+    try {
+      const list = root.querySelectorAll(ENHANCE_SELECTOR);
+      for (let i = 0; i < list.length; i++) enhanceElement(list[i]);
+    } finally {
+      isScanning = false;
+    }
   }
 
   function init() {
@@ -1059,18 +1110,52 @@
     initTooltips();
     initContextMenus();
 
-    // Auto-enhance dynamically created selects/sliders/numbers/searches (Chess, Whiteboard inline text, etc.)
-    const mo = new MutationObserver((muts) => {
-      for (const m of muts) {
-        for (const node of m.addedNodes) {
-          if (!(node instanceof Element)) continue;
-          if (node.matches?.('select')) enhanceSelect(node);
-          if (node.matches?.('input[type="range"]')) enhanceRange(node);
-          if (node.matches?.('input[type="number"]')) enhanceNumber(node);
-          if (node.matches?.('input[type="search"]')) enhanceSearch(node);
-          if (node.matches?.('.sz-disclosure')) bindDisclosures(node.parentNode || document);
-          scan(node);
+    // Auto-enhance dynamically created controls in one batched microtask, skipping high-churn non-form chrome
+    const pendingNodes = new Set();
+    let flushQueued = false;
+    const flushPending = () => {
+      flushQueued = false;
+      if (!pendingNodes.size || isScanning) { pendingNodes.clear(); return; }
+      isScanning = true;
+      try {
+        for (const node of pendingNodes) {
+          if (!node.isConnected) continue;
+          const tag = node.tagName;
+          if (tag === 'SELECT' || tag === 'INPUT' || node.classList?.contains('sz-disclosure')) {
+            enhanceElement(node);
+          }
+          if (node.firstElementChild) {
+            const list = node.querySelectorAll(ENHANCE_SELECTOR);
+            for (let i = 0; i < list.length; i++) enhanceElement(list[i]);
+          }
         }
+      } finally {
+        pendingNodes.clear();
+        isScanning = false;
+      }
+    };
+
+    const mo = new MutationObserver((muts) => {
+      if (isScanning) return;
+      for (let i = 0; i < muts.length; i++) {
+        const m = muts[i];
+        const target = m.target;
+        if (target instanceof Element && target.closest(SKIP_SUBTREE_SELECTOR)) continue;
+        const added = m.addedNodes;
+        for (let j = 0; j < added.length; j++) {
+          const node = added[j];
+          if (node.nodeType !== 1) continue;
+          const tag = node.tagName;
+          if (!node.firstElementChild && tag !== 'SELECT' && tag !== 'INPUT' && !node.classList?.contains('sz-disclosure')) {
+            continue;
+          }
+          if (node.matches?.(SKIP_SUBTREE_SELECTOR)) continue;
+          pendingNodes.add(node);
+        }
+      }
+      if (pendingNodes.size && !flushQueued) {
+        flushQueued = true;
+        queueMicrotask(flushPending);
       }
     });
     mo.observe(document.body, { childList: true, subtree: true });

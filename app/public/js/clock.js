@@ -623,15 +623,30 @@
       const minDeg = minVal * 6;
       const hrDeg = hrVal * 30;
 
-      this._hourEl.setAttribute('transform', `rotate(${hrDeg.toFixed(2)} 100 100)`);
-      this._minEl.setAttribute('transform', `rotate(${minDeg.toFixed(2)} 100 100)`);
+      const hrStr = hrDeg.toFixed(2);
+      if (force || hrStr !== this._lastHrDeg) {
+        this._lastHrDeg = hrStr;
+        this._hourEl.setAttribute('transform', `rotate(${hrStr} 100 100)`);
+      }
+      const minStr = minDeg.toFixed(2);
+      if (force || minStr !== this._lastMinDeg) {
+        this._lastMinDeg = minStr;
+        this._minEl.setAttribute('transform', `rotate(${minStr} 100 100)`);
+      }
       if (this._secEl && this.secondMap[this.style]) {
-        this._secEl.setAttribute('transform', `rotate(${secDeg.toFixed(2)} 100 100)`);
+        const secStr = secDeg.toFixed(2);
+        if (force || secStr !== this._lastSecDeg) {
+          this._lastSecDeg = secStr;
+          this._secEl.setAttribute('transform', `rotate(${secStr} 100 100)`);
+        }
       }
 
-      // Accessible live readout tooltip
-      const pad = (n) => String(n).padStart(2, '0');
-      this.card.setAttribute('aria-label', `Clock ${pad(now.getHours())}:${pad(m)}:${pad(s)} — drag to move`);
+      // Accessible live readout updated at most once per second (never at 60fps!)
+      if (force || s !== this._lastAriaSec) {
+        this._lastAriaSec = s;
+        const pad = (n) => String(n).padStart(2, '0');
+        this.card.setAttribute('aria-label', `Clock ${pad(now.getHours())}:${pad(m)}:${pad(s)} — drag to move`);
+      }
     }
 
     _stopClockLoop() {
@@ -641,19 +656,32 @@
 
     _restartClockLoop() {
       this._stopClockLoop();
-      if (!this.visible) return;
+      if (!this.visible || document.hidden) return;
+      if (!this._onVisBound) {
+        this._onVisBound = () => {
+          if (document.hidden) this._stopClockLoop();
+          else if (this.visible) this._restartClockLoop();
+        };
+        document.addEventListener('visibilitychange', this._onVisBound);
+      }
       this._lastSecTick = -1;
+      this._lastAriaSec = -1;
       this._updateHands(true);
 
-      if (this.sweepMap[this.style]) {
-        const frame = () => {
-          if (!this.visible) return;
-          this._updateHands(true);
+      const showSec = Boolean(this.secondMap[this.style]);
+      if (this.sweepMap[this.style] && showSec) {
+        let lastFrameTs = 0;
+        const frame = (ts) => {
+          if (!this.visible || document.hidden) { this._rafId = null; return; }
+          if (ts - lastFrameTs >= 32) {
+            lastFrameTs = ts;
+            this._updateHands(true);
+          }
           this._rafId = requestAnimationFrame(frame);
         };
         this._rafId = requestAnimationFrame(frame);
       } else {
-        this._tickTimer = setInterval(() => this._updateHands(false), 120);
+        this._tickTimer = setInterval(() => this._updateHands(false), showSec ? 250 : 1000);
       }
     }
 
@@ -689,6 +717,10 @@
     destroy() {
       this._stopClockLoop();
       window.removeEventListener('resize', this._onResizeBound);
+      if (this._onVisBound) {
+        document.removeEventListener('visibilitychange', this._onVisBound);
+        this._onVisBound = null;
+      }
     }
   }
 
