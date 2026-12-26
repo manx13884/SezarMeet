@@ -31,16 +31,18 @@
 
   const PALETTE = [
     '#f5f7fa', // Crisp Chalk White
-    '#181c24', // Deep Ink Black
-    '#2f7df6', // Pen 1 Blue
+    '#181c24', // Deep Ink Black (Pen 1 Light)
+    '#dc2626', // Vibrant Red (Pen 2)
+    '#16a34a', // Vibrant Green (Pen 3)
+    '#2f7df6', // Royal Blue
     '#38bdf8', // Electric Cyan
-    '#5fa846', // Pen 3 Green
     '#fbbf24', // Warm Amber
     '#fb923c', // Vivid Orange
-    '#e53935', // Pen 2 Red
     '#e11d48', // Crimson
     '#c084fc', // Soft Violet
   ];
+
+  const PEER_COLORS = ['#0ea5e9', '#f97316', '#a855f7', '#ec4899', '#10b981', '#eab308', '#6366f1', '#f43f5e'];
 
   const STICKY_COLORS = ['#fef08a', '#bbf7d0', '#bae6fd', '#fbcfe8', '#ddd6fe'];
   const FONT_FAMILIES = [
@@ -54,8 +56,11 @@
   const CURSOR_STYLES = ['fountain', 'pencil', 'dot', 'ring', 'crosshair', 'system'];
   const SMOOTH_MODES = ['smooth', 'ultra', 'raw'];
   const GRID_MODES = ['dots', 'lines', 'none'];
-  const LASER_LIFETIME = 0.85; // seconds (InkZero exact)
-  const MAX_DC_BYTES = 14000;
+  const LASER_LIFETIME = 0.9; // seconds
+  const MAX_DC_BYTES = 12000;
+  const MAX_IMAGE_DATA_URL_BYTES = 320000;
+  const PEER_CURSOR_TTL_MS = 6000;
+  const PEER_VIEW_TTL_MS = 18000;
   const CHALK_WHITE = '#f5f7fa';
   const INK_BLACK = '#181c24';
 
@@ -76,11 +81,23 @@
     pan: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 9l-3 3 3 3"/><path d="M9 5l3-3 3 3"/><path d="M15 19l-3 3-3-3"/><path d="M19 9l3 3-3 3"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>',
     undo: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
     redo: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>',
+    sun: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+    moon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+    grid: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>',
+    gridDots: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="6" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="18" cy="6" r="1.8"/><circle cx="6" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18" cy="12" r="1.8"/><circle cx="6" cy="18" r="1.8"/><circle cx="12" cy="18" r="1.8"/><circle cx="18" cy="18" r="1.8"/></svg>',
+    gridOff: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="4" y1="20" x2="20" y2="4"/></svg>',
     more: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>',
     exportPng: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
     clear: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>',
     lock: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
   };
+
+  function peerColorFor(id) {
+    const s = String(id || 'peer');
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return PEER_COLORS[h % PEER_COLORS.length];
+  }
 
   function uid() {
     if (global.crypto?.randomUUID) return crypto.randomUUID().slice(0, 12);
@@ -526,11 +543,11 @@
       this.spotlightMode = false;
       this.focusMode = false;
 
-      // 3 independent pen slots (exact InkZero palette; Pen 1 smart-inverts #181c24 <-> #f5f7fa on B)
+      // 3 independent pen slots (all default to M = 4.2px; Pen 1 smart-inverts #181c24 <-> #f5f7fa on B)
       this.pens = [
-        { color: '#181c24', sizeIdx: 1 }, // Pen 1: Deep Ink Black (S) -> auto Chalk White in Dark mode
-        { color: '#2f7df6', sizeIdx: 1 }, // Pen 2: Royal Blue (S)
-        { color: '#e53935', sizeIdx: 1 }, // Pen 3: Crimson Red (S)
+        { color: '#181c24', sizeIdx: 2 }, // Pen 1: Black (Light) / White (Dark), M
+        { color: '#dc2626', sizeIdx: 2 }, // Pen 2: Vibrant Red, M
+        { color: '#16a34a', sizeIdx: 2 }, // Pen 3: Vibrant Green, M
       ];
       this.activePen = 0;
       this.hlColor = HL_COLORS[0];
@@ -563,7 +580,7 @@
       this.smoothPressure = 1;
       this.prevFilt = { x: 0, y: 0 };
       this.prevMid = { x: 0, y: 0 };
-      this.prevRad = 1.3;
+      this.prevRad = 2.1;
       this.latestRaw = { x: 0, y: 0 };
       this.prevRawVel = { x: 0, y: 0 };
       this.wetVel = { x: 0, y: 0 };
@@ -572,7 +589,11 @@
       this.lastSampleTs = 0;
       this.shapeStart = { x: 0, y: 0 };
       this.lastEphemeralTs = 0;
+      this.lastCursorTxTs = 0;
+      this.lastViewTxTs = 0;
       this.cursorScreen = null;
+      this._cursorHint = '';
+      this._confirmOpen = false;
       this.panStart = null;
       this.partialEraseBefore = null;
       this.partialEraseChanged = false;
@@ -589,11 +610,16 @@
       this.dragMoved = false;
       this.activeTextEditor = null;
 
-      // Remote & animated overlays
+      // Remote & animated overlays + live cursor/viewport presence
       this.remotePreviews = new Map();
+      this.remotePeers = new Map(); // id -> { id, name, color, page, x, y, tx, ty, vx, vy, zoom, lastCursorTs, lastViewTs }
+      this.followingPeerId = '';
+      this.incomingImages = new Map(); // id -> { page, x, y, w, h, total, chunks, received }
       this.localLaser = [];
       this.remoteLasers = new Map();
       this.imageCache = new Map(); // id -> HTMLImageElement
+      this._lastCollabRenderKey = '';
+      this._lastEdgeRenderTs = 0;
 
       // Rendering caches
       this.staticCanvas = document.createElement('canvas');
@@ -724,6 +750,12 @@
 
       toolbar.appendChild(this._actionBtn('Undo (Ctrl+Z)', ICONS.undo, () => this.undo()));
       toolbar.appendChild(this._actionBtn('Redo (Ctrl+Y)', ICONS.redo, () => this.redo()));
+      toolbar.appendChild(this._sep());
+      this.themeBtn = this._actionBtn('Board theme: Light/Dark (B)', ICONS.moon, () => this.toggleTheme(true));
+      this.gridBtn = this._actionBtn('Grid: Dots / Lines / None (G)', ICONS.gridDots, () => this.cycleGrid());
+      this.gridBtn.classList.add('wb-text-btn');
+      toolbar.append(this.themeBtn, this.gridBtn);
+      toolbar.appendChild(this._sep());
       toolbar.appendChild(this._actionBtn('Export PNG locally', ICONS.exportPng, () => this.exportPng()));
       toolbar.appendChild(this._actionBtn('Clear board', ICONS.clear, () => this.clearWithConfirm()));
 
@@ -793,6 +825,14 @@
       this.statusChip.innerHTML = ICONS.lock;
       this.statusChip.appendChild(this.statusChipText);
 
+      // Collaborative presence bar (top-right) + off-screen directional edge pills + Follow banner
+      this.collabBar = document.createElement('div');
+      this.collabBar.className = 'wb-collab-bar hidden';
+      this.edgeLayer = document.createElement('div');
+      this.edgeLayer.className = 'wb-edge-layer';
+      this.followBanner = document.createElement('div');
+      this.followBanner.className = 'wb-follow-banner hidden';
+
       // Focus exit pill (shown only when Tab focus mode is active)
       this.focusExitBtn = document.createElement('button');
       this.focusExitBtn.type = 'button';
@@ -812,6 +852,9 @@
         this.popovers.sticky,
         this.popovers.more,
         this.canvas,
+        this.edgeLayer,
+        this.collabBar,
+        this.followBanner,
         this.fileInput,
         zoomBadge,
         pageBar,
@@ -1019,6 +1062,16 @@
       this.erSizeBtns?.forEach(({ idx, b }) => b.classList.toggle('active', idx === this.eraserSizeIdx));
 
       this.container.dataset.theme = this.theme;
+      if (this.themeBtn) {
+        this.themeBtn.innerHTML = this.theme === 'dark' ? ICONS.sun : ICONS.moon;
+        this.themeBtn.title = this.theme === 'dark' ? 'Switch board to Light (B)' : 'Switch board to Dark (B)';
+      }
+      if (this.gridBtn) {
+        const ico = this.grid === 'dots' ? ICONS.gridDots : this.grid === 'lines' ? ICONS.grid : ICONS.gridOff;
+        const lbl = this.grid === 'dots' ? 'Dots' : this.grid === 'lines' ? 'Lines' : 'Off';
+        this.gridBtn.innerHTML = `${ico}<span>${lbl}</span>`;
+        this.gridBtn.title = `Grid: ${lbl} — click to cycle (G)`;
+      }
       this.pageLabel.textContent = `${this.activePage + 1} / ${this.pages.length}`;
       this.prevPageBtn.disabled = this.activePage <= 0;
       this.nextPageBtn.disabled = this.activePage >= this.pages.length - 1;
@@ -1045,11 +1098,51 @@
 
     _updateCanvasCursor() {
       if (!this.canvas) return;
+      this.canvas.classList.remove('cursor-grab-obj', 'cursor-move-obj', 'cursor-resize-obj');
+      if (this._cursorHint) this.canvas.classList.add(this._cursorHint);
       if (this.tool === 'pan' || this.spaceHeld) this.canvas.style.cursor = 'grab';
       else if (this.tool === 'text') this.canvas.style.cursor = 'text';
       else if (this.tool === 'select') this.canvas.style.cursor = 'default';
       else if (this.cursorStyle === 'system') this.canvas.style.cursor = 'crosshair';
       else this.canvas.style.cursor = 'none';
+    }
+
+    _updateSelectHoverCursor(w) {
+      let hint = '';
+      if (this.dragMode === 'resize-obj') {
+        hint = 'cursor-resize-obj';
+      } else if (this.dragMode === 'move-sel') {
+        hint = 'cursor-move-obj';
+      } else if (this.tool === 'select' && w) {
+        if (this.selectedIds.size === 1) {
+          const id = Array.from(this.selectedIds)[0];
+          const obj = this.items.find((x) => x.id === id);
+          if (obj && (obj.type === 'text' || obj.type === 'sticky' || obj.type === 'image')) {
+            const b = computeStrokeBounds(obj);
+            const hr = 12 / this.zoom;
+            if (Math.abs(w.x - b.x1) <= hr && Math.abs(w.y - b.y1) <= hr) {
+              hint = 'cursor-resize-obj';
+            }
+          }
+        }
+        if (!hint && this.selectedIds.size > 0 && this._pointInSelectionBox(w)) {
+          hint = 'cursor-grab-obj';
+        }
+        if (!hint) {
+          const pad = 6 / this.zoom;
+          for (let i = this.items.length - 1; i >= 0; i--) {
+            const b = computeStrokeBounds(this.items[i]);
+            if (w.x >= b.x0 - pad && w.x <= b.x1 + pad && w.y >= b.y0 - pad && w.y <= b.y1 + pad) {
+              hint = 'cursor-grab-obj';
+              break;
+            }
+          }
+        }
+      }
+      if (hint !== this._cursorHint) {
+        this._cursorHint = hint;
+        this._updateCanvasCursor();
+      }
     }
 
     _toast(msg, type = '') { this.onToast(msg, type); }
@@ -1073,6 +1166,7 @@
     setTool(t) {
       this._finishTextEditor();
       this.tool = t;
+      this._cursorHint = '';
       if (t !== 'select' && t !== 'lasso') this.selectedIds.clear();
       this._syncToolbarUI();
       this.dirty = true;
@@ -1119,7 +1213,7 @@
       this.grid = GRID_MODES[i];
       this.staticDirty = true;
       this.dirty = true;
-      this._syncMenuLabels();
+      this._syncToolbarUI();
       this._toast(`Grid: ${this.grid}`);
     }
 
@@ -1146,7 +1240,197 @@
       this.zoomBadge.classList.toggle('hidden', this.focusMode);
       this.pageBar.classList.toggle('hidden', this.focusMode);
       this.statusChip.classList.toggle('hidden', this.focusMode);
+      this.collabBar?.classList.toggle('hidden', this.focusMode || this.remotePeers.size === 0);
+      this.edgeLayer?.classList.toggle('hidden', this.focusMode);
+      this.followBanner?.classList.toggle('hidden', this.focusMode || !this.followingPeerId);
       this.focusExitBtn.classList.toggle('hidden', !this.focusMode);
+    }
+
+    /* ==================== COLLABORATIVE PRESENCE & VIEWPORT SYNC ==================== */
+    _viewportCenterWorld() {
+      const rect = this.canvas?.getBoundingClientRect();
+      const w = rect?.width || 800;
+      const h = rect?.height || 600;
+      return this.screenToWorld(w * 0.5, h * 0.5);
+    }
+
+    _broadcastView(force = false) {
+      const now = performance.now();
+      if (!force && now - this.lastViewTxTs < 180) return;
+      this.lastViewTxTs = now;
+      const c = this._viewportCenterWorld();
+      this.onSend({ t: 'wb:view', page: this.activePage, cx: r1(c.x), cy: r1(c.y), zoom: r2(this.zoom), name: this.getLocalName() }, false);
+    }
+
+    bringEveryoneHere() {
+      const c = this._viewportCenterWorld();
+      this.onSend({ t: 'wb:bring', page: this.activePage, cx: r1(c.x), cy: r1(c.y), zoom: r2(this.zoom), name: this.getLocalName() }, true);
+      this._toast('Brought participants to your view.', 'ok');
+    }
+
+    jumpToPeer(peerId, follow = false) {
+      const peer = this.remotePeers.get(peerId);
+      if (!peer) return;
+      if (peer.page !== this.activePage && peer.page >= 0 && peer.page < this.pages.length) {
+        this._saveViewToPage();
+        this.activePage = peer.page;
+        this._loadViewFromPage();
+      }
+      const rect = this.canvas.getBoundingClientRect();
+      const targetX = typeof peer.tx === 'number' && (Date.now() - peer.lastCursorTs < PEER_CURSOR_TTL_MS) ? peer.tx : peer.vx;
+      const targetY = typeof peer.ty === 'number' && (Date.now() - peer.lastCursorTs < PEER_CURSOR_TTL_MS) ? peer.ty : peer.vy;
+      if (typeof targetX === 'number' && typeof targetY === 'number') {
+        const z = clamp(peer.zoom || this.zoom, 0.25, 4.0);
+        if (follow) this.zoom = z;
+        this.panX = rect.width * 0.5 - targetX * this.zoom;
+        this.panY = rect.height * 0.5 - targetY * this.zoom;
+        this._updateZoomLabel();
+        this.staticDirty = true;
+        this.dirty = true;
+      }
+      if (follow) {
+        this.followingPeerId = this.followingPeerId === peerId ? '' : peerId;
+      }
+      this._lastCollabRenderKey = '';
+      this._updateCollabBar();
+      this._updateFollowBanner();
+      this._renderEdgeIndicators();
+    }
+
+    _stopFollowing() {
+      if (!this.followingPeerId) return;
+      this.followingPeerId = '';
+      this._lastCollabRenderKey = '';
+      this._updateCollabBar();
+      this._updateFollowBanner();
+    }
+
+    _updateCollabBar() {
+      if (!this.collabBar) return;
+      const now = Date.now();
+      const active = [];
+      for (const [id, p] of this.remotePeers.entries()) {
+        if (now - Math.max(p.lastCursorTs || 0, p.lastViewTs || 0) > PEER_VIEW_TTL_MS) {
+          this.remotePeers.delete(id);
+          if (this.followingPeerId === id) this.followingPeerId = '';
+          continue;
+        }
+        active.push(p);
+      }
+      const key = `${this.followingPeerId}|${this.activePage}|${active.map((p) => `${p.id}:${p.name}:${p.page}`).join(',')}`;
+      if (key === this._lastCollabRenderKey) return;
+      this._lastCollabRenderKey = key;
+
+      if (!active.length || this.focusMode) {
+        this.collabBar.classList.add('hidden');
+        this.collabBar.innerHTML = '';
+        this._updateFollowBanner();
+        return;
+      }
+      this.collabBar.classList.remove('hidden');
+      this.collabBar.innerHTML = '';
+      for (const p of active) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = `wb-collab-pill${this.followingPeerId === p.id ? ' following' : ''}`;
+        pill.title = this.followingPeerId === p.id ? `Stop following ${p.name}` : `Jump to & follow ${p.name}`;
+        const dot = document.createElement('span');
+        dot.className = 'wb-collab-dot';
+        dot.style.background = p.color;
+        dot.textContent = (p.name || '?').trim().charAt(0).toUpperCase();
+        const nm = document.createElement('span');
+        const pageTag = p.page !== this.activePage ? ` · P${p.page + 1}` : '';
+        nm.textContent = `${p.name || 'Peer'}${pageTag}`;
+        pill.append(dot, nm);
+        pill.addEventListener('click', () => this.jumpToPeer(p.id, true));
+        this.collabBar.appendChild(pill);
+      }
+      const bring = document.createElement('button');
+      bring.type = 'button';
+      bring.className = 'wb-bring-btn';
+      bring.textContent = 'Bring all';
+      bring.title = 'Bring everyone to your current view';
+      bring.addEventListener('click', () => this.bringEveryoneHere());
+      this.collabBar.appendChild(bring);
+      this._updateFollowBanner();
+    }
+
+    _updateFollowBanner() {
+      if (!this.followBanner) return;
+      const peer = this.followingPeerId ? this.remotePeers.get(this.followingPeerId) : null;
+      if (!peer || this.focusMode) {
+        this.followBanner.classList.add('hidden');
+        this.followBanner.innerHTML = '';
+        return;
+      }
+      this.followBanner.classList.remove('hidden');
+      this.followBanner.innerHTML = '';
+      const txt = document.createElement('span');
+      txt.textContent = `Following ${peer.name || 'Peer'}`;
+      const stop = document.createElement('button');
+      stop.type = 'button';
+      stop.textContent = 'Stop';
+      stop.addEventListener('click', () => this._stopFollowing());
+      this.followBanner.append(txt, stop);
+    }
+
+    _renderEdgeIndicators() {
+      if (!this.edgeLayer || this.focusMode) return;
+      const rect = this.canvas?.getBoundingClientRect();
+      if (!rect || rect.width < 40 || rect.height < 40) return;
+      const now = Date.now();
+      const w = rect.width, h = rect.height;
+      const cx = w * 0.5, cy = h * 0.5;
+      const padX = 56, padY = 58;
+      this.edgeLayer.innerHTML = '';
+      for (const peer of this.remotePeers.values()) {
+        if (now - Math.max(peer.lastCursorTs || 0, peer.lastViewTs || 0) > PEER_VIEW_TTL_MS) continue;
+        const onOtherPage = peer.page !== this.activePage;
+        const wx = (now - (peer.lastCursorTs || 0) < PEER_CURSOR_TTL_MS && typeof peer.x === 'number') ? peer.x : peer.vx;
+        const wy = (now - (peer.lastCursorTs || 0) < PEER_CURSOR_TTL_MS && typeof peer.y === 'number') ? peer.y : peer.vy;
+        if (!onOtherPage && (typeof wx !== 'number' || typeof wy !== 'number')) continue;
+
+        const sx = (typeof wx === 'number' ? wx : 0) * this.zoom + this.panX;
+        const sy = (typeof wy === 'number' ? wy : 0) * this.zoom + this.panY;
+        const offScreen = onOtherPage || sx < 12 || sx > w - 12 || sy < 40 || sy > h - 18;
+        if (!offScreen) continue;
+
+        let ex = cx, ey = cy, arrow = '→';
+        if (onOtherPage) {
+          ex = w - 72;
+          ey = Math.min(h - 68, 86);
+          arrow = `P${peer.page + 1}`;
+        } else {
+          const dx = sx - cx;
+          const dy = sy - cy;
+          const maxRx = Math.max(20, cx - padX);
+          const maxRy = Math.max(20, cy - padY);
+          const tx = Math.abs(dx) > 0.01 ? maxRx / Math.abs(dx) : Infinity;
+          const ty = Math.abs(dy) > 0.01 ? maxRy / Math.abs(dy) : Infinity;
+          const t = Math.min(tx, ty);
+          ex = clamp(cx + dx * t, padX, w - padX);
+          ey = clamp(cy + dy * t, padY, h - padY);
+          const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+          if (ang > -22.5 && ang <= 22.5) arrow = '→';
+          else if (ang > 22.5 && ang <= 67.5) arrow = '↘';
+          else if (ang > 67.5 && ang <= 112.5) arrow = '↓';
+          else if (ang > 112.5 && ang <= 157.5) arrow = '↙';
+          else if (ang > -67.5 && ang <= -22.5) arrow = '↗';
+          else if (ang > -112.5 && ang <= -67.5) arrow = '↑';
+          else if (ang > -157.5 && ang <= -112.5) arrow = '↖';
+          else arrow = '←';
+        }
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'wb-edge-pill';
+        pill.style.left = `${Math.round(ex)}px`;
+        pill.style.top = `${Math.round(ey)}px`;
+        pill.style.background = peer.color;
+        pill.textContent = onOtherPage ? `${arrow} · ${peer.name || 'Peer'}` : `${arrow} ${peer.name || 'Peer'}`;
+        pill.title = `Click to jump to ${peer.name || 'Peer'}`;
+        pill.addEventListener('click', () => this.jumpToPeer(peer.id, false));
+        this.edgeLayer.appendChild(pill);
+      }
     }
 
     /* ==================== MULTI-PAGE SLIDES ==================== */
@@ -1172,8 +1456,15 @@
       this._finishTextEditor();
       this._saveViewToPage();
       this.activePage = idx;
+      if (broadcast) this._stopFollowing();
       this._loadViewFromPage();
-      if (broadcast) this.onSend({ t: 'wb:page', op: 'switch', index: idx }, true);
+      if (broadcast) {
+        this.onSend({ t: 'wb:page', op: 'switch', index: idx }, true);
+        this._broadcastView(true);
+      }
+      this._lastCollabRenderKey = '';
+      this._updateCollabBar();
+      this._renderEdgeIndicators();
     }
 
     addPage(broadcast = true) {
@@ -1182,8 +1473,12 @@
       const np = this._createPage();
       this.pages.push(np);
       this.activePage = this.pages.length - 1;
+      if (broadcast) this._stopFollowing();
       this._loadViewFromPage();
-      if (broadcast) this.onSend({ t: 'wb:page', op: 'add', id: np.id, index: this.activePage }, true);
+      if (broadcast) {
+        this.onSend({ t: 'wb:page', op: 'add', id: np.id, index: this.activePage }, true);
+        this._broadcastView(true);
+      }
       this._toast(`New page ${this.activePage + 1} / ${this.pages.length}`, 'ok');
     }
 
@@ -1201,9 +1496,14 @@
       };
       this.pages.splice(this.activePage + 1, 0, copy);
       this.activePage += 1;
+      if (broadcast) this._stopFollowing();
       this._loadViewFromPage();
       if (broadcast) {
         this.onSend({ t: 'wb:page', op: 'dup', id: copy.id, index: this.activePage, items: copy.items.filter((i) => i.type !== 'image') }, true);
+        for (const it of copy.items) {
+          if (it.type === 'image') this._sendImageChunked(this.activePage, it);
+        }
+        this._broadcastView(true);
       }
       this._toast(`Duplicated page ${this.activePage + 1} / ${this.pages.length}`, 'ok');
     }
@@ -1215,7 +1515,10 @@
       this.pages.splice(idx, 1);
       if (this.activePage >= this.pages.length) this.activePage = this.pages.length - 1;
       this._loadViewFromPage();
-      if (broadcast) this.onSend({ t: 'wb:page', op: 'del', index: idx }, true);
+      if (broadcast) {
+        this.onSend({ t: 'wb:page', op: 'del', index: idx }, true);
+        this._broadcastView(true);
+      }
       this._toast(`Deleted page (${this.activePage + 1} / ${this.pages.length})`);
     }
 
@@ -1231,6 +1534,7 @@
     }
 
     adjustZoom(factor, sx, sy) {
+      this._stopFollowing();
       const rect = this.canvas.getBoundingClientRect();
       const cx = sx !== undefined ? sx : rect.width * 0.5;
       const cy = sy !== undefined ? sy : rect.height * 0.5;
@@ -1242,16 +1546,20 @@
       this._updateZoomLabel();
       this.staticDirty = true;
       this.dirty = true;
+      this._broadcastView();
     }
 
     resetView() {
+      this._stopFollowing();
       this.zoom = 1; this.panX = 0; this.panY = 0;
       this._updateZoomLabel();
       this.staticDirty = true;
       this.dirty = true;
+      this._broadcastView(true);
     }
 
     fitToContent() {
+      this._stopFollowing();
       if (!this.items.length) return this.resetView();
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (const it of this.items) {
@@ -1271,6 +1579,7 @@
       this._updateZoomLabel();
       this.staticDirty = true;
       this.dirty = true;
+      this._broadcastView(true);
     }
 
     _updateZoomLabel() {
@@ -1286,7 +1595,11 @@
       this.canvas.addEventListener('pointermove', (e) => this._onPointerMove(e));
       this.canvas.addEventListener('pointerup', (e) => this._onPointerUp(e));
       this.canvas.addEventListener('pointercancel', (e) => this._onPointerUp(e));
-      this.canvas.addEventListener('pointerleave', () => { this.cursorScreen = null; this.dirty = true; });
+      this.canvas.addEventListener('pointerleave', () => {
+        this.cursorScreen = null;
+        if (this._cursorHint) { this._cursorHint = ''; this._updateCanvasCursor(); }
+        this.dirty = true;
+      });
       this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
       this.canvas.addEventListener('dblclick', (e) => this._onDblClick(e));
       this.canvas.addEventListener('wheel', (e) => this._onWheel(e), { passive: false });
@@ -1468,11 +1781,22 @@
       this.cursorScreen = { x: sx, y: sy };
 
       if (this.isPanning && this.panStart) {
+        this._stopFollowing();
         this.panX = this.panStart.px + (sx - this.panStart.sx);
         this.panY = this.panStart.py + (sy - this.panStart.sy);
         this.staticDirty = true;
         this.dirty = true;
+        this._broadcastView();
         return;
+      }
+
+      const hoverW = this.screenToWorld(sx, sy);
+      this._updateSelectHoverCursor(hoverW);
+
+      const nowMs = performance.now();
+      if (nowMs - this.lastCursorTxTs > 90) {
+        this.lastCursorTxTs = nowMs;
+        this.onSend({ t: 'wb:cursor', page: this.activePage, x: r1(hoverW.x), y: r1(hoverW.y), name: this.getLocalName() }, false);
       }
 
       if (this.spotlightMode || this.cursorStyle !== 'system') {
@@ -1504,10 +1828,10 @@
         if (this.tool === 'laser') {
           const now = performance.now() / 1000;
           const last = this.localLaser[this.localLaser.length - 1];
-          if (!last || (w.x - last.x) ** 2 + (w.y - last.y) ** 2 > (1.5 / this.zoom) ** 2) {
+          if (!last || (w.x - last.x) ** 2 + (w.y - last.y) ** 2 > (2.0 / this.zoom) ** 2) {
             this.localLaser.push({ x: w.x, y: w.y, t: now });
           }
-          if (now - this.lastEphemeralTs > 0.04) {
+          if (now - this.lastEphemeralTs > 0.032) {
             this.lastEphemeralTs = now;
             this.onSend({ t: 'wb:laser', page: this.activePage, x: r1(w.x), y: r1(w.y), name: this.getLocalName() }, false);
           }
@@ -1614,6 +1938,7 @@
         this.isPanning = false;
         this.panStart = null;
         this._updateCanvasCursor();
+        this._broadcastView(true);
         return;
       }
       if (this.isErasing) {
@@ -1623,6 +1948,8 @@
       }
       if (this.dragMode) {
         this._endDrag();
+        const { sx, sy } = this._localCoords(e);
+        this._updateSelectHoverCursor(this.screenToWorld(sx, sy));
         return;
       }
       if (!this.isDrawing) return;
@@ -1679,58 +2006,59 @@
 
     _isShapeTool(t) { return t === 'line' || t === 'arrow' || t === 'rect' || t === 'ellipse'; }
 
-    /* ==================== KEYBOARD SHORTCUTS & PASTE ==================== */
+    /* ==================== KEYBOARD SHORTCUTS (LAYOUT-INDEPENDENT via e.code) & PASTE ==================== */
     _handleKeyDown(e) {
       if (this.container.classList.contains('hidden')) return;
       const ae = document.activeElement;
       if (ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName)) return;
 
-      if (e.code === 'Space' && !e.repeat) {
+      const code = e.code || '';
+      if (code === 'Space' && !e.repeat) {
         this.spaceHeld = true;
         this._updateCanvasCursor();
         return;
       }
-      const k = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && k === 'd' && this.selectedIds.size > 0) {
+      if ((e.ctrlKey || e.metaKey) && code === 'KeyD' && this.selectedIds.size > 0) {
         e.preventDefault(); this._duplicateSelection(); return;
       }
-      if ((e.ctrlKey || e.metaKey) && k === 'n') {
+      if ((e.ctrlKey || e.metaKey) && code === 'KeyN') {
         e.preventDefault(); this.addPage(); return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Delete') {
+      if ((e.ctrlKey || e.metaKey) && (code === 'Delete' || e.key === 'Delete')) {
         e.preventDefault(); this.clearWithConfirm(); return;
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedIds.size > 0) {
+      if ((code === 'Delete' || code === 'Backspace' || e.key === 'Delete' || e.key === 'Backspace') && this.selectedIds.size > 0) {
         e.preventDefault(); this._deleteSelected(); return;
       }
-      if (e.key === 'Escape') { this._closePopovers(); this.selectedIds.clear(); this.dirty = true; return; }
-      if (e.key === 'Tab') { e.preventDefault(); this.toggleFocusMode(); return; }
-      if (e.key === 'PageUp') { e.preventDefault(); this.switchPage(this.activePage - 1); return; }
-      if (e.key === 'PageDown') { e.preventDefault(); this.switchPage(this.activePage + 1); return; }
+      if (code === 'Escape' || e.key === 'Escape') { this._closePopovers(); this.selectedIds.clear(); this._stopFollowing(); this.dirty = true; return; }
+      if (code === 'Tab' || e.key === 'Tab') { e.preventDefault(); this.toggleFocusMode(); return; }
+      if (code === 'PageUp' || e.key === 'PageUp') { e.preventDefault(); this.switchPage(this.activePage - 1); return; }
+      if (code === 'PageDown' || e.key === 'PageDown') { e.preventDefault(); this.switchPage(this.activePage + 1); return; }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-      if (e.key === '1' || e.key === '2' || e.key === '3') this.selectPenSlot(Number(e.key) - 1, false);
-      else if (k === 'k') this._togglePopover('pen');
-      else if (k === '[') this.setSizeIdx(this.pens[this.activePen].sizeIdx - 1);
-      else if (k === ']') this.setSizeIdx(this.pens[this.activePen].sizeIdx + 1);
-      else if (k === 'h') this.setTool('highlighter');
-      else if (k === 'l') this.setTool('line');
-      else if (k === 'a') this.setTool('arrow');
-      else if (k === 'r') this.setTool('rect');
-      else if (k === 'c') this.setTool('ellipse');
-      else if (k === 'd') { this.dashedMode = !this.dashedMode; this._syncToolbarUI(); }
-      else if (k === 't') this.setTool('text');
-      else if (k === 'n') this.setTool('sticky');
-      else if (k === 's') this.setTool('lasso');
-      else if (k === 'e') this.setTool('eraser');
-      else if (k === 'x') this.setTool('laser');
-      else if (k === 'b') this.toggleTheme(true);
-      else if (k === 'g') this.cycleGrid();
-      else if (k === 'p') { this.pressureEnabled = !this.pressureEnabled; this._syncMenuLabels(); this._updateStatusChip(); }
-      else if (k === 'q') this.cycleSmooth();
-      else if (k === 'm') this.cycleCursor();
-      else if (k === 'f') this.fitToContent();
-      else if (e.key === '0') this.resetView();
+      if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3') this.selectPenSlot(Number(code.slice(5)) - 1, false);
+      else if (code === 'KeyK') this._togglePopover('pen');
+      else if (code === 'BracketLeft') this.setSizeIdx(this.pens[this.activePen].sizeIdx - 1);
+      else if (code === 'BracketRight') this.setSizeIdx(this.pens[this.activePen].sizeIdx + 1);
+      else if (code === 'KeyH') this.setTool('highlighter');
+      else if (code === 'KeyL') this.setTool('line');
+      else if (code === 'KeyA') this.setTool('arrow');
+      else if (code === 'KeyR') this.setTool('rect');
+      else if (code === 'KeyC') this.setTool('ellipse');
+      else if (code === 'KeyD') { this.dashedMode = !this.dashedMode; this._syncToolbarUI(); }
+      else if (code === 'KeyT') this.setTool('text');
+      else if (code === 'KeyN') this.setTool('sticky');
+      else if (code === 'KeyV') this.setTool('select');
+      else if (code === 'KeyS') this.setTool('lasso');
+      else if (code === 'KeyE') this.setTool('eraser');
+      else if (code === 'KeyX') this.setTool('laser');
+      else if (code === 'KeyB') this.toggleTheme(true);
+      else if (code === 'KeyG') this.cycleGrid();
+      else if (code === 'KeyP') { this.pressureEnabled = !this.pressureEnabled; this._syncMenuLabels(); this._updateStatusChip(); }
+      else if (code === 'KeyQ') this.cycleSmooth();
+      else if (code === 'KeyM') this.cycleCursor();
+      else if (code === 'KeyF') this.fitToContent();
+      else if (code === 'Digit0') this.resetView();
     }
 
     _handleKeyUp(e) {
@@ -1775,26 +2103,32 @@
       reader.onload = () => {
         const img = new Image();
         img.onload = () => {
-          const maxDim = 960;
-          let tw = img.width, th = img.height;
-          if (tw > maxDim || th > maxDim) {
-            const scale = maxDim / Math.max(tw, th);
-            tw = Math.round(tw * scale); th = Math.round(th * scale);
-          }
+          const attempts = [
+            { maxDim: 1280, q: 0.82 },
+            { maxDim: 1024, q: 0.70 },
+            { maxDim: 800, q: 0.58 },
+          ];
           const off = document.createElement('canvas');
-          off.width = tw; off.height = th;
-          off.getContext('2d').drawImage(img, 0, 0, tw, th);
-          let dataUrl = off.toDataURL('image/jpeg', 0.72);
-          if (dataUrl.length > 52000) {
-            const scale2 = 640 / Math.max(tw, th);
-            off.width = Math.max(1, Math.round(tw * scale2));
-            off.height = Math.max(1, Math.round(th * scale2));
-            off.getContext('2d').drawImage(img, 0, 0, off.width, off.height);
-            dataUrl = off.toDataURL('image/jpeg', 0.6);
+          let dataUrl = '';
+          let tw = img.width, th = img.height;
+          for (const step of attempts) {
+            tw = img.width; th = img.height;
+            if (tw > step.maxDim || th > step.maxDim) {
+              const sc = step.maxDim / Math.max(tw, th);
+              tw = Math.max(1, Math.round(tw * sc));
+              th = Math.max(1, Math.round(th * sc));
+            }
+            off.width = tw; off.height = th;
+            const octx = off.getContext('2d');
+            octx.fillStyle = this.theme === 'dark' ? '#0f131a' : '#ffffff';
+            octx.fillRect(0, 0, tw, th);
+            octx.drawImage(img, 0, 0, tw, th);
+            dataUrl = off.toDataURL('image/jpeg', step.q);
+            if (dataUrl.length <= MAX_IMAGE_DATA_URL_BYTES) break;
           }
           const rect = this.canvas.getBoundingClientRect();
-          const dispW = Math.min(420, tw);
-          const dispH = Math.round(dispW * (th / tw));
+          const dispW = Math.min(480, img.width);
+          const dispH = Math.max(32, Math.round(dispW * (img.height / Math.max(1, img.width))));
           const c = this.screenToWorld(rect.width * 0.5, rect.height * 0.5);
           const item = {
             id: uid(), type: 'image',
@@ -1803,10 +2137,11 @@
           };
           this._addItem(item);
           this._pushUndo({ op: 'add', items: [cloneItem(item)] });
-          if (dataUrl.length < 48000) {
-            this.onSend({ t: 'wb:add', page: this.activePage, item }, true);
+          if (dataUrl.length <= MAX_IMAGE_DATA_URL_BYTES) {
+            this._sendImageChunked(this.activePage, item);
+            this._toast('Image shared with participants (E2EE).', 'ok');
           } else {
-            this._toast('Image inserted locally (too large to sync over data channel).');
+            this._toast('Image too large to sync; inserted locally.', 'err');
           }
           this.staticDirty = true;
           this.dirty = true;
@@ -1814,6 +2149,34 @@
         img.src = reader.result;
       };
       reader.readAsDataURL(file);
+    }
+
+    _sendImageChunked(pageIdx, item, dest = undefined) {
+      if (!item || !item.dataUrl) return;
+      const str = item.dataUrl;
+      if (str.length <= MAX_DC_BYTES - 512) {
+        this.onSend({ t: 'wb:add', page: pageIdx, item }, true, dest);
+        return;
+      }
+      const chunkLen = MAX_DC_BYTES - 400;
+      const chunks = [];
+      for (let i = 0; i < str.length; i += chunkLen) chunks.push(str.slice(i, i + chunkLen));
+      this.onSend({
+        t: 'wb:img-start',
+        page: pageIdx,
+        id: item.id,
+        x: item.x, y: item.y, w: item.w, h: item.h,
+        total: chunks.length,
+      }, true, dest);
+      const sendBatch = (idx) => {
+        const end = Math.min(chunks.length, idx + 3);
+        for (let k = idx; k < end; k++) {
+          this.onSend({ t: 'wb:img-chunk', page: pageIdx, id: item.id, i: k, d: chunks[k] }, true, dest);
+        }
+        if (end < chunks.length) setTimeout(() => sendBatch(end), 12);
+        else this.onSend({ t: 'wb:img-end', page: pageIdx, id: item.id }, true, dest);
+      };
+      sendBatch(0);
     }
 
     /* ==================== ERASER (STROKE + PARTIAL SPLIT) ==================== */
@@ -2027,7 +2390,10 @@
         const before = Array.from(this.dragStartSnapshots.values());
         const after = this.items.filter((it) => this.dragStartSnapshots.has(it.id)).map(cloneItem);
         this._pushUndo({ op: 'modify', before, after });
-        for (const it of after) this.onSend({ t: 'wb:update', page: this.activePage, item: it }, true);
+        for (const it of after) {
+          if (it.type === 'image') this.onSend({ t: 'wb:update', page: this.activePage, item: { ...it, dataUrl: undefined } }, true);
+          else this.onSend({ t: 'wb:update', page: this.activePage, item: it }, true);
+        }
       }
       this.dragMode = null;
       this.dragResizeTarget = null;
@@ -2062,7 +2428,8 @@
       this.selectedIds = new Set(added.map((x) => x.id));
       for (const it of added) {
         this._addItem(it);
-        this.onSend({ t: 'wb:add', page: this.activePage, item: it }, true);
+        if (it.type === 'image') this._sendImageChunked(this.activePage, it);
+        else this.onSend({ t: 'wb:add', page: this.activePage, item: it }, true);
       }
       this._pushUndo({ op: 'add', items: added.map(cloneItem) });
       this.staticDirty = true;
@@ -2228,7 +2595,8 @@
       } else if (act.op === 'del') {
         for (const it of act.items) {
           this._addItem(cloneItem(it));
-          this.onSend({ t: 'wb:add', page: this.activePage, item: it }, true);
+          if (it.type === 'image') this._sendImageChunked(this.activePage, it);
+          else this.onSend({ t: 'wb:add', page: this.activePage, item: it }, true);
         }
       } else if (act.op === 'clear') {
         this.items = act.items.map(cloneItem);
@@ -2237,7 +2605,11 @@
         for (const b of act.before) {
           const idx = this.items.findIndex((x) => x.id === b.id);
           if (idx >= 0) this.items[idx] = cloneItem(b);
-          this.onSend({ t: 'wb:update', page: this.activePage, item: b }, true);
+          if (b.type === 'image') {
+            this.onSend({ t: 'wb:update', page: this.activePage, item: { ...b, dataUrl: undefined } }, true);
+          } else {
+            this.onSend({ t: 'wb:update', page: this.activePage, item: b }, true);
+          }
         }
       } else if (act.op === 'replaceAll') {
         this.items = act.before.map(cloneItem);
@@ -2255,7 +2627,8 @@
       if (act.op === 'add') {
         for (const it of act.items) {
           this._addItem(cloneItem(it));
-          this.onSend({ t: 'wb:add', page: this.activePage, item: it }, true);
+          if (it.type === 'image') this._sendImageChunked(this.activePage, it);
+          else this.onSend({ t: 'wb:add', page: this.activePage, item: it }, true);
         }
       } else if (act.op === 'del') {
         const ids = new Set(act.items.map((x) => x.id));
@@ -2268,7 +2641,11 @@
         for (const a of act.after) {
           const idx = this.items.findIndex((x) => x.id === a.id);
           if (idx >= 0) this.items[idx] = cloneItem(a);
-          this.onSend({ t: 'wb:update', page: this.activePage, item: a }, true);
+          if (a.type === 'image') {
+            this.onSend({ t: 'wb:update', page: this.activePage, item: { ...a, dataUrl: undefined } }, true);
+          } else {
+            this.onSend({ t: 'wb:update', page: this.activePage, item: a }, true);
+          }
         }
       } else if (act.op === 'replaceAll') {
         this.items = act.after.map(cloneItem);
@@ -2279,9 +2656,26 @@
       this.dirty = true;
     }
 
-    clearWithConfirm() {
-      if (!this.items.length) return;
-      if (!global.confirm('Clear the entire whiteboard for all participants?')) return;
+    async clearWithConfirm() {
+      if (!this.items.length || this._confirmOpen) return;
+      this._confirmOpen = true;
+      let ok = false;
+      try {
+        if (typeof global.SezarConfirm === 'function') {
+          ok = await global.SezarConfirm({
+            title: 'Clear Whiteboard',
+            message: 'Clear this page for all participants?',
+            okText: 'Clear Page',
+            cancelText: 'Cancel',
+            danger: true,
+          });
+        } else {
+          ok = global.confirm('Clear this page for all participants?');
+        }
+      } finally {
+        this._confirmOpen = false;
+      }
+      if (!ok || !this.items.length) return;
       const before = this.items.map(cloneItem);
       this.items = [];
       this.selectedIds.clear();
@@ -2319,10 +2713,14 @@
       }, true, dest);
       this.pages.forEach((pg, pi) => {
         if (!pg.items.length) return;
-        // Send items in small E2EE DataChannel batches so SCTP never drops big snapshots
         let batch = [];
         let bytes = 0;
+        const images = [];
         for (const it of pg.items) {
+          if (it.type === 'image' && it.dataUrl) {
+            images.push(it);
+            continue;
+          }
           const s = JSON.stringify(it).length;
           if (batch.length && bytes + s > MAX_DC_BYTES) {
             this.onSend({ t: 'wb:snapshot', page: pi, items: batch }, true, dest);
@@ -2332,7 +2730,24 @@
           bytes += s;
         }
         if (batch.length) this.onSend({ t: 'wb:snapshot', page: pi, items: batch }, true, dest);
+        for (const imgItem of images) this._sendImageChunked(pi, imgItem, dest);
       });
+    }
+
+    _upsertRemotePeer(senderId, name) {
+      const id = senderId || 'peer';
+      let p = this.remotePeers.get(id);
+      if (!p) {
+        p = {
+          id, name: name || 'Peer', color: peerColorFor(id), page: this.activePage,
+          x: undefined, y: undefined, tx: undefined, ty: undefined,
+          vx: undefined, vy: undefined, zoom: 1, lastCursorTs: 0, lastViewTs: 0,
+        };
+        this.remotePeers.set(id, p);
+      } else if (name) {
+        p.name = name;
+      }
+      return p;
     }
 
     handleMessage(msg, senderId) {
@@ -2355,6 +2770,39 @@
             this._syncToolbarUI();
           }
           break;
+        case 'wb:img-start':
+          if (msg.id && typeof msg.total === 'number' && msg.total > 0 && msg.total <= 40) {
+            this.incomingImages.set(msg.id, {
+              page: pi, x: msg.x || 0, y: msg.y || 0, w: msg.w || 320, h: msg.h || 200,
+              total: msg.total, chunks: new Array(msg.total), received: 0,
+            });
+          }
+          break;
+        case 'wb:img-chunk': {
+          const rec = msg.id ? this.incomingImages.get(msg.id) : null;
+          if (rec && typeof msg.i === 'number' && msg.i >= 0 && msg.i < rec.total && typeof msg.d === 'string') {
+            if (rec.chunks[msg.i] === undefined) rec.received += 1;
+            rec.chunks[msg.i] = msg.d;
+          }
+          break;
+        }
+        case 'wb:img-end': {
+          const rec = msg.id ? this.incomingImages.get(msg.id) : null;
+          if (rec) {
+            this.incomingImages.delete(msg.id);
+            if (rec.received === rec.total) {
+              const dataUrl = rec.chunks.join('');
+              if (dataUrl.startsWith('data:image/')) {
+                const pg = ensurePage(rec.page);
+                if (!pg.items.some((x) => x.id === msg.id)) {
+                  pg.items.push({ id: msg.id, type: 'image', x: rec.x, y: rec.y, w: rec.w, h: rec.h, dataUrl });
+                  if (rec.page === this.activePage) { this.staticDirty = true; this.dirty = true; }
+                }
+              }
+            }
+          }
+          break;
+        }
         case 'wb:del':
           if (typeof msg.id === 'string') {
             const pg = ensurePage(pi);
@@ -2376,8 +2824,15 @@
           if (msg.item && msg.item.id) {
             const pg = ensurePage(pi);
             const idx = pg.items.findIndex((x) => x.id === msg.item.id);
-            if (idx >= 0) pg.items[idx] = msg.item;
-            else pg.items.push(msg.item);
+            if (idx >= 0) {
+              // Preserve existing image dataUrl when receiving position/size-only updates
+              const merged = (pg.items[idx].type === 'image' && !msg.item.dataUrl && pg.items[idx].dataUrl)
+                ? { ...pg.items[idx], ...msg.item, dataUrl: pg.items[idx].dataUrl }
+                : msg.item;
+              pg.items[idx] = merged;
+            } else if (msg.item.type !== 'image' || msg.item.dataUrl) {
+              pg.items.push(msg.item);
+            }
             if (pi === this.activePage) { this.staticDirty = true; this.dirty = true; }
           }
           break;
@@ -2387,6 +2842,64 @@
             this.dirty = true;
           }
           break;
+        case 'wb:cursor':
+          if (typeof msg.x === 'number' && typeof msg.y === 'number') {
+            const peer = this._upsertRemotePeer(senderId, msg.name);
+            peer.page = pi;
+            peer.tx = msg.x; peer.ty = msg.y;
+            if (typeof peer.x !== 'number') { peer.x = msg.x; peer.y = msg.y; }
+            peer.lastCursorTs = Date.now();
+            this._updateCollabBar();
+            this.dirty = true;
+          }
+          break;
+        case 'wb:view':
+          if (typeof msg.cx === 'number' && typeof msg.cy === 'number') {
+            const peer = this._upsertRemotePeer(senderId, msg.name);
+            peer.page = pi;
+            peer.vx = msg.cx; peer.vy = msg.cy;
+            peer.zoom = clamp(Number(msg.zoom) || 1, 0.25, 5.0);
+            peer.lastViewTs = Date.now();
+            if (this.followingPeerId === peer.id) {
+              if (peer.page !== this.activePage && peer.page >= 0 && peer.page < this.pages.length) {
+                this._saveViewToPage();
+                this.activePage = peer.page;
+                this._loadViewFromPage();
+              }
+              const rect = this.canvas.getBoundingClientRect();
+              this.zoom = peer.zoom;
+              this.panX = rect.width * 0.5 - peer.vx * this.zoom;
+              this.panY = rect.height * 0.5 - peer.vy * this.zoom;
+              this._updateZoomLabel();
+              this.staticDirty = true;
+            }
+            this._updateCollabBar();
+            this.dirty = true;
+          }
+          break;
+        case 'wb:bring':
+          if (typeof msg.cx === 'number' && typeof msg.cy === 'number') {
+            const peer = this._upsertRemotePeer(senderId, msg.name);
+            peer.page = pi;
+            peer.vx = msg.cx; peer.vy = msg.cy;
+            peer.zoom = clamp(Number(msg.zoom) || 1, 0.25, 5.0);
+            peer.lastViewTs = Date.now();
+            if (pi !== this.activePage && pi >= 0 && pi < this.pages.length) {
+              this._saveViewToPage();
+              this.activePage = pi;
+              this._loadViewFromPage();
+            }
+            const rect = this.canvas.getBoundingClientRect();
+            this.zoom = peer.zoom;
+            this.panX = rect.width * 0.5 - msg.cx * this.zoom;
+            this.panY = rect.height * 0.5 - msg.cy * this.zoom;
+            this._updateZoomLabel();
+            this.staticDirty = true;
+            this.dirty = true;
+            this._toast(`Jumped to ${msg.name || 'presenter'}'s view`);
+            this._updateCollabBar();
+          }
+          break;
         case 'wb:laser':
           if (typeof msg.x === 'number' && typeof msg.y === 'number' && pi === this.activePage) {
             const key = senderId || 'peer';
@@ -2394,6 +2907,19 @@
             let trail = this.remoteLasers.get(key);
             if (!trail) { trail = { name: msg.name || '', pts: [] }; this.remoteLasers.set(key, trail); }
             trail.name = msg.name || trail.name;
+            const prev = trail.pts[trail.pts.length - 1];
+            if (prev && now - prev.t < 0.25) {
+              const dist = Math.hypot(msg.x - prev.x, msg.y - prev.y);
+              const steps = clamp(Math.floor(dist / 16), 0, 4);
+              for (let s = 1; s < steps; s++) {
+                const f = s / steps;
+                trail.pts.push({
+                  x: prev.x + (msg.x - prev.x) * f,
+                  y: prev.y + (msg.y - prev.y) * f,
+                  t: prev.t + (now - prev.t) * f,
+                });
+              }
+            }
             trail.pts.push({ x: msg.x, y: msg.y, t: now });
             this.dirty = true;
           }
@@ -2473,18 +2999,121 @@
       }
     }
 
-    /* ==================== EXPORT PNG / SVG / NATIVE .INKZ ==================== */
+    /* ==================== EXPORT PNG (2.5x HIGH-RES VECTOR) / SVG / NATIVE .INKZ ==================== */
     exportPng() {
-      this._rebuildStatic();
+      const rect = this.canvas.getBoundingClientRect();
+      let wx0 = 0, wy0 = 0, worldW = Math.max(800, rect.width || 800), worldH = Math.max(500, rect.height || 500);
+      if (this.items.length) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const it of this.items) {
+          const b = computeStrokeBounds(it);
+          if (b.x0 < x0) x0 = b.x0; if (b.y0 < y0) y0 = b.y0;
+          if (b.x1 > x1) x1 = b.x1; if (b.y1 > y1) y1 = b.y1;
+        }
+        if (isFinite(x0)) {
+          const pad = 48;
+          wx0 = x0 - pad; wy0 = y0 - pad;
+          worldW = Math.max(640, x1 - x0 + pad * 2);
+          worldH = Math.max(400, y1 - y0 + pad * 2);
+          // Also include the visible screen if user drew inside it nicely
+          const vW = rect.width / this.zoom, vH = rect.height / this.zoom;
+          if (worldW < vW && worldH < vH) {
+            const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5;
+            worldW = Math.max(worldW, Math.min(vW, 1280));
+            worldH = Math.max(worldH, Math.min(vH, 720));
+            wx0 = cx - worldW * 0.5;
+            wy0 = cy - worldH * 0.5;
+          }
+        }
+      } else {
+        wx0 = -this.panX / this.zoom;
+        wy0 = -this.panY / this.zoom;
+        worldW = Math.max(960, rect.width / this.zoom);
+        worldH = Math.max(540, rect.height / this.zoom);
+      }
+
+      // Render crisp vectors at 2.5x scale (capped at 4096px max edge for memory safety)
+      const maxEdge = 4096;
+      const scale = clamp(Math.min(2.5, maxEdge / Math.max(worldW, worldH)), 1.0, 3.0);
+      const pw = Math.round(worldW * scale);
+      const ph = Math.round(worldH * scale);
+
       const out = document.createElement('canvas');
-      out.width = this.staticCanvas.width;
-      out.height = this.staticCanvas.height;
-      out.getContext('2d').drawImage(this.staticCanvas, 0, 0);
+      out.width = pw;
+      out.height = ph;
+      const ctx = out.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+
+      // Background
+      ctx.fillStyle = this.theme === 'dark' ? '#0f131a' : '#f8fafc';
+      ctx.fillRect(0, 0, pw, ph);
+
+      // Subtle high-DPI grid
+      const step = 26;
+      if (this.grid !== 'none') {
+        const startX = Math.floor(wx0 / step) * step;
+        const startY = Math.floor(wy0 / step) * step;
+        ctx.save();
+        ctx.setTransform(scale, 0, 0, scale, -wx0 * scale, -wy0 * scale);
+        if (this.grid === 'dots') {
+          ctx.fillStyle = this.theme === 'dark' ? 'rgba(148,163,184,0.20)' : 'rgba(100,116,139,0.22)';
+          for (let gx = startX; gx < wx0 + worldW; gx += step) {
+            for (let gy = startY; gy < wy0 + worldH; gy += step) ctx.fillRect(gx - 0.7, gy - 0.7, 1.4, 1.4);
+          }
+        } else {
+          ctx.strokeStyle = this.theme === 'dark' ? 'rgba(148,163,184,0.12)' : 'rgba(100,116,139,0.14)';
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          for (let gx = startX; gx < wx0 + worldW; gx += step) { ctx.moveTo(gx, wy0); ctx.lineTo(gx, wy0 + worldH); }
+          for (let gy = startY; gy < wy0 + worldH; gy += step) { ctx.moveTo(wx0, gy); ctx.lineTo(wx0 + worldW, gy); }
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      const hiMask = document.createElement('canvas');
+      hiMask.width = pw; hiMask.height = ph;
+      const hmctx = hiMask.getContext('2d');
+
+      ctx.save();
+      ctx.setTransform(scale, 0, 0, scale, -wx0 * scale, -wy0 * scale);
+      for (const it of this.items) { if (it.type === 'image') this._drawImage(ctx, it); }
+      for (const it of this.items) {
+        if (it.type !== 'highlighter' || !it.pts?.length) continue;
+        hmctx.save();
+        hmctx.setTransform(1, 0, 0, 1, 0, 0);
+        hmctx.clearRect(0, 0, pw, ph);
+        hmctx.setTransform(scale, 0, 0, scale, -wx0 * scale, -wy0 * scale);
+        hmctx.strokeStyle = it.color; hmctx.fillStyle = it.color;
+        hmctx.lineCap = 'round'; hmctx.lineJoin = 'round';
+        const hw = (it.width || 7) * 3.5;
+        hmctx.lineWidth = hw;
+        if (it.pts.length === 1) {
+          hmctx.beginPath(); hmctx.arc(it.pts[0][0], it.pts[0][1], hw * 0.5, 0, Math.PI * 2); hmctx.fill();
+        } else {
+          hmctx.beginPath(); hmctx.moveTo(it.pts[0][0], it.pts[0][1]);
+          for (let i = 1; i < it.pts.length; i++) hmctx.lineTo(it.pts[i][0], it.pts[i][1]);
+          hmctx.stroke();
+        }
+        hmctx.restore();
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 0.34;
+        ctx.drawImage(hiMask, 0, 0);
+        ctx.restore();
+      }
+      ctx.setTransform(scale, 0, 0, scale, -wx0 * scale, -wy0 * scale);
+      for (const it of this.items) { if (it.pts && it.type !== 'highlighter') this._drawStroke(ctx, it); }
+      for (const it of this.items) { if (it.type === 'sticky') this._drawSticky(ctx, it); }
+      for (const it of this.items) { if (it.type === 'text') this._drawText(ctx, it); }
+      ctx.restore();
+
       const a = document.createElement('a');
       a.href = out.toDataURL('image/png');
-      a.download = `sezar-inkzero-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
+      a.download = `sezar-inkzero-${pw}x${ph}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
       a.click();
-      this._toast('Whiteboard exported locally as PNG.', 'ok');
+      this._toast(`Exported high-res PNG (${pw}×${ph}).`, 'ok');
     }
 
     exportSvg() {
@@ -2546,10 +3175,11 @@
       }
     }
 
-    /* ==================== RENDERING LOOP (DUAL-LAYER CACHE + UNION-MASKED HL/LASER) ==================== */
+    /* ==================== RENDERING LOOP (DUAL-LAYER CACHE + UNION-MASKED HL/LASER + CURSORS) ==================== */
     _startLoop() {
       const tick = () => {
         const now = performance.now() / 1000;
+        const nowMs = Date.now();
         if (this.localLaser.length) {
           this.localLaser = this.localLaser.filter((p) => now - p.t <= LASER_LIFETIME);
           this.dirty = true;
@@ -2559,6 +3189,20 @@
           if (!trail.pts.length) this.remoteLasers.delete(k);
           this.dirty = true;
         }
+        // Smoothly interpolate remote cursor positions & prune stale peers
+        let peerDirty = false;
+        for (const p of this.remotePeers.values()) {
+          if (typeof p.tx === 'number' && typeof p.x === 'number') {
+            const dx = p.tx - p.x, dy = p.ty - p.y;
+            if (Math.abs(dx) > 0.3 || Math.abs(dy) > 0.3) {
+              p.x += dx * 0.28;
+              p.y += dy * 0.28;
+              peerDirty = true;
+            }
+          }
+        }
+        if (peerDirty) this.dirty = true;
+
         if (this.staticDirty) {
           this._rebuildStatic();
           this.staticDirty = false;
@@ -2567,6 +3211,11 @@
         if (this.dirty) {
           this._renderComposite(now);
           this.dirty = false;
+        }
+        if (nowMs - this._lastEdgeRenderTs > 120) {
+          this._lastEdgeRenderTs = nowMs;
+          this._updateCollabBar();
+          this._renderEdgeIndicators();
         }
         this.rafId = requestAnimationFrame(tick);
       };
@@ -2619,6 +3268,7 @@
       for (const it of this.items) { if (it.type === 'text') this._drawText(ctx, it); }
 
       ctx.restore();
+      this.container.dataset.itemCount = String(this.items.length);
     }
 
     _drawMaskedHighlighter(it, targetCtx = this.staticCtx, alpha = 0.34) {
@@ -2890,9 +3540,10 @@
 
       ctx.restore();
 
-      // Screen-space overlays: Spotlight + Custom Stylus Cursor + Eraser Radius Ring
+      // Screen-space overlays: Remote live cursors + Spotlight + Custom Stylus Cursor + Eraser Ring
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this._drawRemoteCursors(ctx, w, h);
       if (this.spotlightMode && this.cursorScreen) {
         ctx.fillStyle = 'rgba(6, 10, 16, 0.58)';
         ctx.beginPath();
@@ -2906,46 +3557,146 @@
       ctx.restore();
     }
 
+    _drawRemoteCursors(ctx, w, h) {
+      const nowMs = Date.now();
+      for (const peer of this.remotePeers.values()) {
+        if (peer.page !== this.activePage) continue;
+        if (nowMs - (peer.lastCursorTs || 0) > PEER_CURSOR_TTL_MS) continue;
+        if (typeof peer.x !== 'number' || typeof peer.y !== 'number') continue;
+        const sx = peer.x * this.zoom + this.panX;
+        const sy = peer.y * this.zoom + this.panY;
+        if (sx < -20 || sx > w + 20 || sy < -20 || sy > h + 20) continue;
+
+        ctx.save();
+        ctx.translate(sx, sy);
+        // Pointer arrow
+        ctx.fillStyle = peer.color;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, 14);
+        ctx.lineTo(4.2, 10.6);
+        ctx.lineTo(10.8, 10.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Name pill flag
+        const label = String(peer.name || 'Peer').slice(0, 18);
+        ctx.font = '600 10.5px Inter, system-ui, sans-serif';
+        const tw = ctx.measureText(label).width;
+        const bx = 9, by = 13, bh = 17, bw = tw + 11;
+        ctx.fillStyle = peer.color;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 999);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        ctx.fillText(label, bx + 5.5, by + bh * 0.5 + 0.5);
+        ctx.restore();
+      }
+    }
+
+    _smoothLaserCurve(pts, now) {
+      const alive = [];
+      for (let i = 0; i < pts.length; i++) {
+        const l = clamp(1 - Math.max(0, now - pts[i].t) / LASER_LIFETIME, 0, 1);
+        if (l > 0.015) alive.push({ x: pts[i].x, y: pts[i].y, l });
+      }
+      if (alive.length <= 2) return alive;
+      // Quadratic midpoint spline subdivision for silky curve with zero jagged elbows
+      const out = [{ x: alive[0].x, y: alive[0].y, l: alive[0].l }];
+      for (let i = 1; i < alive.length - 1; i++) {
+        const p0 = out[out.length - 1];
+        const cp = alive[i];
+        const nx = (cp.x + alive[i + 1].x) * 0.5;
+        const ny = (cp.y + alive[i + 1].y) * 0.5;
+        const nl = (cp.l + alive[i + 1].l) * 0.5;
+        const dist = Math.hypot(nx - p0.x, ny - p0.y) * this.zoom;
+        const steps = clamp(Math.ceil(dist / 5), 2, 8);
+        for (let k = 1; k <= steps; k++) {
+          const t = k / steps;
+          const it = 1 - t;
+          out.push({
+            x: it * it * p0.x + 2 * it * t * cp.x + t * t * nx,
+            y: it * it * p0.y + 2 * it * t * cp.y + t * t * ny,
+            l: it * it * p0.l + 2 * it * t * cp.l + t * t * nl,
+          });
+        }
+      }
+      out.push(alive[alive.length - 1]);
+      return out;
+    }
+
+    _drawRibbonMask(targetCtx, curve, color, maxHalfPx, alpha) {
+      const mctx = this.maskCtx;
+      const dpr = this.dpr;
+      const mw = this.maskCanvas.width;
+      const mh = this.maskCanvas.height;
+      mctx.save();
+      mctx.setTransform(1, 0, 0, 1, 0, 0);
+      mctx.clearRect(0, 0, mw, mh);
+      mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      mctx.translate(this.panX, this.panY);
+      mctx.scale(this.zoom, this.zoom);
+      mctx.fillStyle = color;
+      mctx.strokeStyle = color;
+      mctx.lineCap = 'round';
+      mctx.lineJoin = 'round';
+
+      if (curve.length === 1) {
+        const p = curve[0];
+        const r = Math.max(0.6, (maxHalfPx * Math.pow(p.l, 0.7)) / this.zoom);
+        mctx.beginPath(); mctx.arc(p.x, p.y, r, 0, Math.PI * 2); mctx.fill();
+      } else {
+        // Opaque union inside maskCanvas eliminates ALL segment-joint darkening / dots!
+        for (let i = 1; i < curve.length; i++) {
+          const a = curve[i - 1], b = curve[i];
+          const avgL = (a.l + b.l) * 0.5;
+          mctx.lineWidth = Math.max(0.8, (maxHalfPx * 2 * Math.pow(avgL, 0.72)) / this.zoom);
+          mctx.beginPath();
+          mctx.moveTo(a.x, a.y);
+          mctx.lineTo(b.x, b.y);
+          mctx.stroke();
+        }
+      }
+      mctx.restore();
+
+      targetCtx.save();
+      targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+      targetCtx.globalAlpha = alpha;
+      targetCtx.drawImage(this.maskCanvas, 0, 0);
+      targetCtx.restore();
+    }
+
     _drawLaserTrail(ctx, pts, now, label) {
       if (!pts || !pts.length) return;
-      const calcLife = (t) => clamp(1 - Math.max(0, now - t) / LASER_LIFETIME, 0, 1);
-      const sm = [];
-      if (pts.length === 1) {
-        const l = calcLife(pts[0].t);
-        if (l > 0.01) sm.push({ x: pts[0].x, y: pts[0].y, l });
-      } else {
-        for (let i = 0; i < pts.length; i++) sm.push({ x: pts[i].x, y: pts[i].y, l: calcLife(pts[i].t) });
-      }
-      if (!sm.length) return;
+      const curve = this._smoothLaserCurve(pts, now);
+      if (!curve.length) return;
 
+      // 3-layer seamless neon ribbon composited via maskCanvas (zero overlapping dots!)
+      this._drawRibbonMask(ctx, curve, '#ff1f3d', 8.5, 0.24);
+      this._drawRibbonMask(ctx, curve, '#ff4d61', 4.6, 0.55);
+      this._drawRibbonMask(ctx, curve, '#fff5f5', 2.0, 0.96);
+
+      const head = curve[curve.length - 1];
       ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      // Pass A: outer glow
-      for (let i = 1; i < sm.length; i++) {
-        const a = sm[i - 1], b = sm[i];
-        const l = Math.max(a.l, b.l);
-        if (l <= 0.01) continue;
-        ctx.strokeStyle = `rgba(255, 41, 56, ${(0.44 * l).toFixed(3)})`;
-        ctx.lineWidth = (14 * l) / this.zoom;
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-      }
-      // Pass B: bright inner core
-      for (let i = 1; i < sm.length; i++) {
-        const a = sm[i - 1], b = sm[i];
-        const l = Math.max(a.l, b.l);
-        if (l <= 0.01) continue;
-        ctx.strokeStyle = `rgba(255, 235, 230, ${(0.96 * l).toFixed(3)})`;
-        ctx.lineWidth = (4.8 * l) / this.zoom;
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-      }
-      const head = sm[sm.length - 1];
-      ctx.fillStyle = '#fff1f2';
-      ctx.beginPath(); ctx.arc(head.x, head.y, (5.5 * head.l) / this.zoom, 0, Math.PI * 2); ctx.fill();
+      const haloR = (13 * Math.pow(head.l, 0.6)) / this.zoom;
+      const grad = ctx.createRadialGradient(head.x, head.y, 0, head.x, head.y, haloR);
+      grad.addColorStop(0, `rgba(255, 255, 255, ${head.l.toFixed(3)})`);
+      grad.addColorStop(0.28, `rgba(255, 55, 72, ${(0.82 * head.l).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(255, 31, 61, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(head.x, head.y, haloR, 0, Math.PI * 2);
+      ctx.fill();
       if (label) {
-        ctx.font = `600 ${11 / this.zoom}px system-ui, sans-serif`;
+        ctx.font = `600 ${11 / this.zoom}px Inter, system-ui, sans-serif`;
         ctx.fillStyle = '#ef4444';
-        ctx.fillText(label, head.x + 10 / this.zoom, head.y - 8 / this.zoom);
+        ctx.fillText(label, head.x + 12 / this.zoom, head.y - 8 / this.zoom);
       }
       ctx.restore();
     }

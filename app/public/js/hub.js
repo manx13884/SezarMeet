@@ -239,16 +239,16 @@
         acts.className = 'hub-row-actions';
         const audioBtn = document.createElement('button');
         audioBtn.type = 'button';
-        audioBtn.className = 'btn btn-secondary btn-xs-icon';
-        audioBtn.title = `Audio call ${peer.displayName}`;
-        audioBtn.textContent = '📞';
+        audioBtn.className = 'btn btn-secondary call-ico-btn';
+        audioBtn.title = `Voice call ${peer.displayName}`;
+        audioBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
         audioBtn.addEventListener('click', () => this.startDirectCall(peer, false));
 
         const videoBtn = document.createElement('button');
         videoBtn.type = 'button';
-        videoBtn.className = 'btn btn-primary btn-xs-icon';
+        videoBtn.className = 'btn btn-primary call-ico-btn';
         videoBtn.title = `Video call ${peer.displayName}`;
-        videoBtn.textContent = '📹';
+        videoBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>';
         videoBtn.addEventListener('click', () => this.startDirectCall(peer, true));
 
         acts.append(audioBtn, videoBtn);
@@ -376,16 +376,31 @@
     _showIncomingCall(call, keyEnvelope) {
       this.incomingCall = call;
       this.incomingKeyEnvelope = keyEnvelope;
+      const isVideo = Boolean(call.video);
       const modeTag = (call.transportMode || 'auto').toUpperCase();
       const engTag = call.engine === 'turn' ? 'TURN' : 'LiveKit';
       $('ring-avatar').textContent = (call.callerName || '?').charAt(0).toUpperCase();
       $('ring-caller').textContent = `${call.callerName}`;
+      const badge = $('ring-kind-badge');
+      if (badge) badge.textContent = isVideo ? 'Video Call' : 'Voice Call';
       $('ring-sub').textContent = call.isGroupInvite
-        ? `Inviting you to live call (${engTag} · ${modeTag} · E2EE)`
-        : `Incoming ${call.video ? 'video' : 'audio'} call (${engTag} · ${modeTag} · E2EE)`;
+        ? `Group invite · ${engTag} · ${modeTag}`
+        : `${engTag} · ${modeTag} · E2EE`;
+
+      // Match Element/Matrix UX: show ONLY the matching call answer button (mic/cam still toggleable inside!)
+      const audioBtn = $('ring-accept-audio-btn');
+      const videoBtn = $('ring-accept-video-btn');
+      if (audioBtn) {
+        audioBtn.classList.toggle('hidden', isVideo);
+        audioBtn.textContent = 'Answer Voice';
+      }
+      if (videoBtn) {
+        videoBtn.classList.toggle('hidden', !isVideo);
+        videoBtn.textContent = 'Answer Video';
+      }
       $('ring-overlay')?.classList.remove('hidden');
       startRinging();
-      this.opts.onNotify?.('Incoming SezarMeet call', `${call.callerName} is calling you…`);
+      this.opts.onNotify?.(isVideo ? 'Incoming video call' : 'Incoming voice call', `${call.callerName} is calling…`);
     }
 
     _hideIncoming() {
@@ -655,7 +670,10 @@
           delBtn.className = 'link-btn danger-link';
           delBtn.textContent = 'Delete';
           delBtn.addEventListener('click', async () => {
-            if (!confirm(`Delete user @${u.username}?`)) return;
+            const ok = global.SezarConfirm
+              ? await global.SezarConfirm({ title: 'Delete User', message: `Delete account @${u.username}?`, okText: 'Delete', danger: true })
+              : global.confirm(`Delete user @${u.username}?`);
+            if (!ok) return;
             const r = await this.opts.api(`/api/admin/users/${encodeURIComponent(u.id)}`, {
               method: 'DELETE',
               authorization: `Bearer ${this.opts.getSessionToken()}`,

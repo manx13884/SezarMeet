@@ -256,7 +256,9 @@
         }
         const stream = await navigator.mediaDevices.getDisplayMedia({
           video: true,
-          audio: opts.audio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
+          selfBrowserSurface: 'exclude',
+          systemAudio: 'include',
+          audio: opts.audio ? { echoCancellation: true, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false } : false,
         });
         const vt = stream.getVideoTracks()[0];
         if (!vt) throw new Error('No screen video track selected.');

@@ -8,6 +8,7 @@
   <title>SezarMeet | Webinar E2EE</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2314b8a6' stroke-width='2'%3E%3Crect x='3' y='11' width='18' height='11' rx='2'/%3E%3Cpath d='M7 11V7a5 5 0 0 1 10 0v4'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/styles.css" />
+  <script src="/js/theme.js"></script>
 </head>
 <body>
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
@@ -24,12 +25,17 @@
         </div>
         <div>
           <h1 id="server-brand-title">SezarMeet</h1>
-          <div class="brand-sub">Webinar E2EE · Low latency · Max <span id="lobby-max-users">4</span> participants</div>
+          <div class="brand-sub">E2EE Webinar · Max <span id="lobby-max-users">4</span></div>
         </div>
       </div>
       <div class="lobby-header-actions">
-        <button id="lobby-dm-btn" type="button" class="btn btn-secondary btn-xs hidden" title="Encrypted direct messages">
+        <button id="lobby-dm-btn" type="button" class="btn btn-secondary btn-xs hidden" title="Messages">
           Messages
+        </button>
+        <button type="button" class="icon-btn sm theme-toggle-btn" data-theme-toggle title="Theme">
+          <svg class="ico-sys" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <svg class="ico-sun" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="ico-moon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
         </button>
         <button id="lobby-settings-btn" type="button" class="icon-btn sm" title="Settings">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -85,8 +91,8 @@
         </div>
 
         <div class="lobby-hint-row">
-          <span id="transport-summary-chip" class="tiny-chip">Transport: Auto (UDP Direct)</span>
-          <span class="tiny-chip">Keys auto-generated · AES-256-GCM</span>
+          <span id="transport-summary-chip" class="tiny-chip">Auto (UDP Direct)</span>
+          <span class="tiny-chip">AES-256-GCM</span>
         </div>
       </section>
 
@@ -94,47 +100,46 @@
       <section class="panel join-panel" aria-label="Authentication and join">
         <div id="auth-tabs" class="seg-tabs hidden">
           <button id="tab-account" type="button" class="seg-tab active">Account</button>
-          <button id="tab-guest" type="button" class="seg-tab">Guest / Invite</button>
+          <button id="tab-guest" type="button" class="seg-tab">Guest</button>
         </div>
 
         <div id="lobby-error" class="error-banner hidden" role="alert"></div>
 
-        <!-- Step 0: First-Run Admin Setup (shown automatically ONLY when server has 0 users) -->
+        <!-- Step 0: First-Run Admin Setup -->
         <form id="setup-admin-form" class="join-form hidden">
-          <div class="setup-banner">First-time setup: enter your server verification code once to create the Administrator account directly from this client.</div>
+          <div class="setup-banner">First-time setup: enter your server code to create the admin account.</div>
           <div class="field">
-            <label for="setup-pairing-code">Server verification code</label>
+            <label for="setup-pairing-code">Verification code</label>
             <input id="setup-pairing-code" class="input mono" type="text" placeholder="XXXXX-XXXXX" required autocomplete="off" />
           </div>
           <div class="field-row">
             <div class="field">
-              <label for="setup-username">Admin username</label>
+              <label for="setup-username">Username</label>
               <input id="setup-username" class="input mono" type="text" placeholder="admin" required autocomplete="username" />
             </div>
             <div class="field">
               <label for="setup-display-name">Display name</label>
-              <input id="setup-display-name" class="input" type="text" maxlength="40" placeholder="Administrator" required />
+              <input id="setup-display-name" class="input" type="text" maxlength="40" placeholder="Admin" required />
             </div>
           </div>
           <div class="field">
-            <label for="setup-password">Password (min. 8 chars)</label>
-            <input id="setup-password" class="input mono" type="password" minlength="8" placeholder="Strong password" required autocomplete="new-password" />
+            <label for="setup-password">Password</label>
+            <input id="setup-password" class="input mono" type="password" minlength="8" placeholder="Min. 8 chars" required autocomplete="new-password" />
           </div>
-          <button id="setup-admin-submit-btn" type="submit" class="btn btn-primary">Create Admin &amp; Sign In</button>
+          <button id="setup-admin-submit-btn" type="submit" class="btn btn-primary">Create Admin</button>
         </form>
 
-        <!-- Step A: Legacy Pairing (kept hidden unless explicitly needed) -->
+        <!-- Step A: Legacy Pairing -->
         <form id="pair-form" class="join-form hidden">
           <div class="form-section-title">Verify Server</div>
-          <p class="muted-text">Enter the verification code provided by your server administrator.</p>
           <div class="field">
             <label for="pair-code-input">Verification code</label>
             <input id="pair-code-input" class="input mono" type="text" placeholder="XXXXX-XXXXX" required autocomplete="off" />
           </div>
-          <button id="pair-submit-btn" type="submit" class="btn btn-primary">Verify Server</button>
+          <button id="pair-submit-btn" type="submit" class="btn btn-primary">Verify</button>
         </form>
 
-        <!-- Step B: Registered Account Login (Username + Password only — no pairing code needed!) -->
+        <!-- Step B: Registered Account Login -->
         <form id="login-form" class="join-form hidden">
           <div class="form-section-title">Sign In</div>
           <div class="field">
@@ -148,7 +153,7 @@
           <button id="login-submit-btn" type="submit" class="btn btn-primary">Sign In</button>
         </form>
 
-        <!-- Step C: Active Join Form (used by signed-in users OR guest/invite mode) -->
+        <!-- Step C: Active Join Form -->
         <form id="join-form" class="join-form">
           <div id="signed-in-bar" class="signed-in-bar hidden">
             <div>
@@ -161,52 +166,51 @@
             </div>
           </div>
 
-          <!-- Contacts (1:1 ringing calls with automatic E2EE!) & Group Webinar Rooms -->
           <div id="signed-in-hub" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
             <div class="hub-section">
               <div class="hub-head">
-                <span>Contacts · Direct E2EE Call</span>
+                <span>Contacts</span>
                 <button id="hub-refresh-btn" type="button" class="link-btn">Refresh</button>
               </div>
-              <div id="contacts-list" class="hub-list"><div class="chat-empty">No other users yet.</div></div>
+              <div id="contacts-list" class="hub-list"><div class="chat-empty">No users yet.</div></div>
             </div>
             <div class="hub-section">
               <div class="hub-head">
-                <span>Group Webinar Rooms</span>
-                <button id="open-new-group-btn" type="button" class="link-btn">+ New Group</button>
+                <span>Groups</span>
+                <button id="open-new-group-btn" type="button" class="link-btn">+ New</button>
               </div>
-              <div id="groups-list" class="hub-list"><div class="chat-empty">No group rooms yet.</div></div>
+              <div id="groups-list" class="hub-list"><div class="chat-empty">No groups yet.</div></div>
             </div>
           </div>
 
           <div class="field-row" id="guest-name-room-row">
             <div class="field" id="join-name-field">
-              <label for="join-name">Display name</label>
-              <input id="join-name" class="input" type="text" maxlength="40" placeholder="e.g. Alex" required autocomplete="name" />
+              <label for="join-name">Name</label>
+              <input id="join-name" class="input" type="text" maxlength="40" placeholder="Alex" required autocomplete="name" />
             </div>
             <div class="field">
-              <label for="join-room">Room ID</label>
+              <label for="join-room">Room</label>
               <input id="join-room" class="input mono" type="text" maxlength="48" placeholder="team-room" required />
             </div>
           </div>
 
           <div id="guest-access-fields" class="hidden">
             <div id="invite-badge" class="invite-ok-bar hidden">
-              <span id="invite-badge-text">Valid invite link loaded</span>
+              <span id="invite-badge-text">Invite loaded</span>
               <button id="clear-invite-btn" type="button" class="link-btn">Clear</button>
             </div>
             <div class="field" id="join-password-field">
-              <label for="join-password">Room password (if no invite link)</label>
-              <input id="join-password" class="input mono" type="password" placeholder="Guest or host password" autocomplete="current-password" />
+              <label for="join-password">Password</label>
+              <input id="join-password" class="input mono" type="password" placeholder="Room password" autocomplete="current-password" />
             </div>
           </div>
 
           <details class="adv-details">
-            <summary>Advanced: E2EE key (auto-generated)</summary>
+            <summary>E2EE Key</summary>
             <div class="field" style="margin-top:6px;">
               <label for="join-e2ee-key">
-                <span>Room E2EE key</span>
-                <button id="gen-key-btn" type="button" class="link-btn">Rotate key</button>
+                <span>Room key</span>
+                <button id="gen-key-btn" type="button" class="link-btn">Rotate</button>
               </label>
               <div class="input-group">
                 <input id="join-e2ee-key" class="input mono" type="password" autocomplete="off" />
@@ -224,23 +228,23 @@
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
             </svg>
-            <span>E2EE key stays strictly in the <code>#k=</code> URL fragment and is <strong>never</strong> sent to the server. Audio, video, screen/audio share, whiteboard, and chat are encrypted with AES-256-GCM.</span>
+            <span>Zero-knowledge E2EE · Key stays in <code>#k=</code> only.</span>
           </div>
 
           <div class="field" id="engine-picker-field">
             <label for="engine-picker">
-              <span>Call engine</span>
+              <span>Engine</span>
               <span id="engine-status-hint" class="tiny-mono"></span>
             </label>
             <div id="engine-picker" class="seg-tabs">
-              <button id="engine-livekit-btn" type="button" class="seg-tab active">LiveKit SFU</button>
-              <button id="engine-turn-btn" type="button" class="seg-tab">TURN / TURNS</button>
+              <button id="engine-livekit-btn" type="button" class="seg-tab active">LiveKit</button>
+              <button id="engine-turn-btn" type="button" class="seg-tab">TURN</button>
             </div>
           </div>
 
           <div class="invite-row">
-            <button id="join-submit-btn" type="submit" class="btn btn-primary grow">Join Webinar</button>
-            <button id="lobby-copy-invite-btn" type="button" class="btn btn-secondary">Copy Invite</button>
+            <button id="join-submit-btn" type="submit" class="btn btn-primary grow">Join</button>
+            <button id="lobby-copy-invite-btn" type="button" class="btn btn-secondary">Invite</button>
           </div>
         </form>
       </section>
@@ -347,22 +351,38 @@
     </div>
 
     <footer class="dock">
-      <button id="dock-mic-btn" type="button" class="dock-btn active" title="Mic (hold Space when muted for Push-to-Talk)">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-          <line x1="12" y1="19" x2="12" y2="22" />
-        </svg>
-        <span class="dock-label">Mic</span>
-      </button>
+      <div class="dock-split-wrap" id="dock-mic-wrap">
+        <div class="dock-split active" id="dock-mic-split">
+          <button id="dock-mic-btn" type="button" class="dock-split-main" title="Mic (hold Space when muted for PTT)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+            <span class="dock-label">Mic</span>
+          </button>
+          <button id="dock-mic-menu-btn" type="button" class="dock-split-caret" title="Select microphone &amp; speaker" aria-expanded="false">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="18 15 12 9 6 15"/></svg>
+          </button>
+        </div>
+        <div id="dock-mic-popover" class="device-popover hidden" role="menu"></div>
+      </div>
 
-      <button id="dock-cam-btn" type="button" class="dock-btn active" title="Camera">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M23 7l-7 5 7 5V7z" />
-          <rect x="1" y="5" width="15" height="14" rx="2" />
-        </svg>
-        <span class="dock-label">Cam</span>
-      </button>
+      <div class="dock-split-wrap" id="dock-cam-wrap">
+        <div class="dock-split active" id="dock-cam-split">
+          <button id="dock-cam-btn" type="button" class="dock-split-main" title="Camera">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M23 7l-7 5 7 5V7z" />
+              <rect x="1" y="5" width="15" height="14" rx="2" />
+            </svg>
+            <span class="dock-label">Cam</span>
+          </button>
+          <button id="dock-cam-menu-btn" type="button" class="dock-split-caret" title="Select camera" aria-expanded="false">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="18 15 12 9 6 15"/></svg>
+          </button>
+        </div>
+        <div id="dock-cam-popover" class="device-popover hidden" role="menu"></div>
+      </div>
 
       <button id="dock-screen-btn" type="button" class="dock-btn" title="Share screen or single window">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -451,7 +471,15 @@
         <button data-close-modal="settings-modal" type="button" class="wb-btn">×</button>
       </div>
       <div class="field">
-        <label for="setting-transport">Connection / Transport mode</label>
+        <label>Appearance</label>
+        <div class="seg-tabs" style="grid-template-columns:repeat(3,1fr);">
+          <button type="button" class="seg-tab" data-theme-mode="system">System</button>
+          <button type="button" class="seg-tab" data-theme-mode="light">Light</button>
+          <button type="button" class="seg-tab" data-theme-mode="dark">Dark</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="setting-transport">Transport</label>
         <select id="setting-transport" class="select">
           <option value="">Server default</option>
           <option value="auto">Auto (Direct UDP — lowest latency)</option>
@@ -630,12 +658,13 @@
   <div id="ring-overlay" class="ring-overlay hidden" role="dialog" aria-modal="true">
     <div class="ring-card">
       <div id="ring-avatar" class="ring-avatar">?</div>
+      <span id="ring-kind-badge" class="ring-kind-badge">Video Call</span>
       <strong id="ring-caller" style="font-size:16px;">Incoming call</strong>
-      <span id="ring-sub" class="muted-text">Encrypted 1:1 call</span>
+      <span id="ring-sub" class="muted-text">E2EE</span>
       <div class="ring-actions">
         <button id="ring-decline-btn" type="button" class="btn btn-danger grow">Decline</button>
-        <button id="ring-accept-audio-btn" type="button" class="btn btn-secondary grow">Audio</button>
-        <button id="ring-accept-video-btn" type="button" class="btn btn-primary grow">Video</button>
+        <button id="ring-accept-audio-btn" type="button" class="btn btn-primary grow">Answer</button>
+        <button id="ring-accept-video-btn" type="button" class="btn btn-primary grow">Answer</button>
       </div>
     </div>
   </div>

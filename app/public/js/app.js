@@ -56,6 +56,9 @@
 
     micOn: true,
     camOn: true,
+    selectedMicId: '',
+    selectedCamId: '',
+    selectedSpeakerId: '',
     screenOn: false,
     audioShareTrack: null,
     audioShareOn: false,
@@ -612,9 +615,20 @@
       updateTransportChip();
       toast('Transport mode saved (applies on next join).', 'ok');
     });
-    $('room-mic-select').addEventListener('change', (e) => { if (state.room && e.target.value) state.room.switchActiveDevice('audioinput', e.target.value).catch(() => {}); });
-    $('room-cam-select').addEventListener('change', (e) => { if (state.room && e.target.value) state.room.switchActiveDevice('videoinput', e.target.value).catch(() => {}); });
-    $('room-speaker-select').addEventListener('change', (e) => { if (state.room && e.target.value) state.room.switchActiveDevice('audiooutput', e.target.value).catch(() => {}); });
+    $('room-mic-select').addEventListener('change', (e) => {
+      state.selectedMicId = e.target.value || '';
+      if ($('lobby-mic-select')) $('lobby-mic-select').value = state.selectedMicId;
+      if (state.room && state.selectedMicId) state.room.switchActiveDevice('audioinput', state.selectedMicId).catch(() => {});
+    });
+    $('room-cam-select').addEventListener('change', (e) => {
+      state.selectedCamId = e.target.value || '';
+      if ($('lobby-cam-select')) $('lobby-cam-select').value = state.selectedCamId;
+      if (state.room && state.selectedCamId) state.room.switchActiveDevice('videoinput', state.selectedCamId).catch(() => {});
+    });
+    $('room-speaker-select').addEventListener('change', (e) => {
+      state.selectedSpeakerId = e.target.value || '';
+      if (state.room && state.selectedSpeakerId) state.room.switchActiveDevice('audiooutput', state.selectedSpeakerId).catch(() => {});
+    });
 
     $('change-pw-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -695,6 +709,8 @@
       if (!isAccount) localStorage.setItem(LS_NAME, name);
       const selectedMic = $('lobby-mic-select').value || undefined;
       const selectedCam = $('lobby-cam-select').value || undefined;
+      state.selectedMicId = selectedMic || '';
+      state.selectedCamId = selectedCam || '';
       stopLobbyPreview();
 
       const savedEffMode = Transport.resolveEffectiveMode(state.transportOverride, data.transport);
@@ -1047,10 +1063,17 @@
       return toast('Audio sharing is not supported in this browser.', 'err');
     }
     try {
-      // Request display media with raw audio (no AEC/NS/AGC so system audio isn't gated and mic isn't ducked)
+      // Exclude current tab/app surface and engage AEC3 to suppress remote call loopback without gating music
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: true,
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: false,
+          autoGainControl: false,
+          suppressLocalAudioPlayback: false,
+        },
+        selfBrowserSurface: 'exclude',
+        systemAudio: 'include',
       });
       stream.getVideoTracks().forEach((vt) => vt.stop());
       const audioTrack = stream.getAudioTracks()[0];
@@ -1162,7 +1185,12 @@
     actions.appendChild(pinBtn);
     if (state.role === 'host' && state.hostToken && !isLocal) {
       const kb = document.createElement('button'); kb.type = 'button'; kb.className = 'mini-badge muted'; kb.textContent = '×';
-      kb.addEventListener('click', () => { if (confirm(`Remove ${p.name || 'participant'}?`)) hostAction('/api/host/kick', { identity: p.identity }); });
+      kb.addEventListener('click', async () => {
+        const ok = window.SezarConfirm
+          ? await window.SezarConfirm({ title: 'Remove Participant', message: `Remove ${p.name || 'participant'} from this room?`, okText: 'Remove', danger: true })
+          : confirm(`Remove ${p.name || 'participant'}?`);
+        if (ok) hostAction('/api/host/kick', { identity: p.identity });
+      });
       actions.appendChild(kb);
     }
     tile.appendChild(actions);
@@ -1242,11 +1270,110 @@
     return data;
   }
 
+  function closeDevicePopovers() {
+    $('dock-mic-popover')?.classList.add('hidden');
+    $('dock-cam-popover')?.classList.add('hidden');
+    $('dock-mic-menu-btn')?.setAttribute('aria-expanded', 'false');
+    $('dock-cam-menu-btn')?.setAttribute('aria-expanded', 'false');
+  }
+
+  async function renderDevicePopover(kind) {
+    const popId = kind === 'mic' ? 'dock-mic-popover' : 'dock-cam-popover';
+    const pop = $(popId);
+    if (!pop) return;
+    pop.innerHTML = '';
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      const e = document.createElement('div');
+      e.className = 'device-group-title';
+      e.textContent = 'Unavailable';
+      pop.appendChild(e);
+      return;
+    }
+    const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+    const addGroup = (title, devKind, fallback, selectedId, onPick) => {
+      const head = document.createElement('div');
+      head.className = 'device-group-title';
+      head.textContent = title;
+      pop.appendChild(head);
+      const list = devices.filter((d) => d.kind === devKind);
+      const items = list.length ? list : [{ deviceId: '', label: fallback }];
+      const curId = selectedId || (items[0]?.deviceId || '');
+      items.forEach((d, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isSel = d.deviceId === curId || (!selectedId && idx === 0);
+        btn.className = `device-item${isSel ? ' selected' : ''}`;
+        const radio = document.createElement('span');
+        radio.className = 'device-radio';
+        const lbl = document.createElement('span');
+        lbl.className = 'device-item-label';
+        lbl.textContent = d.label || `${fallback} ${idx + 1}`;
+        btn.append(radio, lbl);
+        btn.addEventListener('click', async () => {
+          await onPick(d.deviceId, lbl.textContent);
+          closeDevicePopovers();
+        });
+        pop.appendChild(btn);
+      });
+    };
+
+    if (kind === 'mic') {
+      addGroup('Microphone', 'audioinput', 'Default microphone', state.selectedMicId, async (id) => {
+        state.selectedMicId = id;
+        if ($('room-mic-select')) $('room-mic-select').value = id;
+        if ($('lobby-mic-select')) $('lobby-mic-select').value = id;
+        if (state.room && id) { try { await state.room.switchActiveDevice('audioinput', id); } catch {} }
+      });
+      const sep = document.createElement('div');
+      sep.className = 'device-group-sep';
+      pop.appendChild(sep);
+      addGroup('Speaker', 'audiooutput', 'Default speaker', state.selectedSpeakerId, async (id) => {
+        state.selectedSpeakerId = id;
+        if ($('room-speaker-select')) $('room-speaker-select').value = id;
+        if (state.room && id) { try { await state.room.switchActiveDevice('audiooutput', id); } catch {} }
+      });
+    } else {
+      addGroup('Camera', 'videoinput', 'Default camera', state.selectedCamId, async (id) => {
+        state.selectedCamId = id;
+        if ($('room-cam-select')) $('room-cam-select').value = id;
+        if ($('lobby-cam-select')) $('lobby-cam-select').value = id;
+        if (state.room && id) { try { await state.room.switchActiveDevice('videoinput', id); } catch {} }
+      });
+    }
+  }
+
+  function bindDevicePopovers() {
+    const toggle = async (kind) => {
+      const pop = $(kind === 'mic' ? 'dock-mic-popover' : 'dock-cam-popover');
+      const btn = $(kind === 'mic' ? 'dock-mic-menu-btn' : 'dock-cam-menu-btn');
+      if (!pop) return;
+      const open = pop.classList.contains('hidden');
+      closeDevicePopovers();
+      if (open) {
+        await renderDevicePopover(kind);
+        pop.classList.remove('hidden');
+        btn?.setAttribute('aria-expanded', 'true');
+      }
+    };
+    $('dock-mic-menu-btn')?.addEventListener('click', (e) => { e.stopPropagation(); toggle('mic'); });
+    $('dock-cam-menu-btn')?.addEventListener('click', (e) => { e.stopPropagation(); toggle('cam'); });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest?.('.dock-split-wrap')) closeDevicePopovers();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape') closeDevicePopovers();
+    });
+  }
+
   function syncDockUI() {
     $('dock-mic-btn').classList.toggle('active', state.micOn);
     $('dock-mic-btn').classList.toggle('off', !state.micOn);
+    $('dock-mic-split')?.classList.toggle('active', state.micOn);
+    $('dock-mic-split')?.classList.toggle('off', !state.micOn);
     $('dock-cam-btn').classList.toggle('active', state.camOn);
     $('dock-cam-btn').classList.toggle('off', !state.camOn);
+    $('dock-cam-split')?.classList.toggle('active', state.camOn);
+    $('dock-cam-split')?.classList.toggle('off', !state.camOn);
     $('dock-screen-btn').classList.toggle('active', state.screenOn);
     $('dock-audio-share-btn').classList.toggle('active', state.audioShareOn);
     $('dock-wb-btn').classList.toggle('active', state.wbOpen);
@@ -1269,13 +1396,21 @@
       try { await state.room.localParticipant.setCameraEnabled(state.camOn); } catch { state.camOn = !state.camOn; }
       syncDockUI(); renderAllParticipants();
     });
+    bindDevicePopovers();
     $('dock-screen-btn').addEventListener('click', async () => {
       if (!state.room) return;
       const next = !state.screenOn;
       try {
         await state.room.localParticipant.setScreenShareEnabled(next, {
-          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: false,
+            autoGainControl: false,
+            suppressLocalAudioPlayback: false,
+          },
           contentHint: 'detail',
+          selfBrowserSurface: 'exclude',
+          systemAudio: 'include',
         });
         if (next && state.micOn) {
           try { await state.room.localParticipant.setMicrophoneEnabled(true); } catch {}
@@ -1398,9 +1533,9 @@
         e.preventDefault(); state.pttActive = true;
         try { await state.room.localParticipant.setMicrophoneEnabled(true); } catch {}
         toast('Push-to-Talk active');
-      } else if (state.wbOpen && state.whiteboard && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      } else if (state.wbOpen && state.whiteboard && (e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
         e.preventDefault(); if (e.shiftKey) state.whiteboard.redo(); else state.whiteboard.undo();
-      } else if (state.wbOpen && state.whiteboard && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      } else if (state.wbOpen && state.whiteboard && (e.ctrlKey || e.metaKey) && e.code === 'KeyY') {
         e.preventDefault(); state.whiteboard.redo();
       }
     });
@@ -1581,6 +1716,7 @@
     if (state.e2eeCtx) { state.e2eeCtx.cleanup(); state.e2eeCtx = null; }
     if (state.audioShareTrack) { try { state.audioShareTrack.stop(); } catch {} state.audioShareTrack = null; }
     Transport.clearCandidateFilter();
+    closeDevicePopovers();
     $('audio-container').innerHTML = '';
     clearScreenShare();
   }

@@ -1152,9 +1152,10 @@ def suite_auth_admin_cli(r: SuiteRunner, cluster: TestCluster) -> None:
                 http_req("POST", f"{base}/api/admin/users/{ldata['user']['id']}/reset-password",
                          {"newPassword": "BobPass123!"}, headers={"Authorization": f"Bearer {tok}"})
 
-                # Delete tempuser via UI confirm dialog
-                alice._dialog_reply = True  # type: ignore[attr-defined]
+                # Delete tempuser via custom themed confirm modal
                 alice.locator("#admin-users-tbody tr", has_text="@tempuser").locator("button:has-text('Delete')").click()
+                wait_vis(alice, ".confirm-backdrop button.btn-danger", timeout=3000)
+                alice.click(".confirm-backdrop button.btn-danger")
                 wait_until(lambda: alice.locator("#admin-users-tbody tr", has_text="@tempuser").count() == 0, 6.0, "tempuser deleted")
                 alice.click("#admin-modal [data-close-modal='admin-modal']")
 
@@ -1587,11 +1588,35 @@ def suite_whiteboard(r: SuiteRunner, cluster: TestCluster) -> None:
                 alice.keyboard.press("Escape")
                 drag_on_canvas(alice, 180, 120, 180, 280)
 
-                # Export PNG download
+                # Direct toolbar Grid & Theme buttons + layout-independent Persian e.code shortcut (KeyR with Persian 'ق')
+                grid_btn = alice.locator("#whiteboard-panel button.wb-text-btn")
+                assert "Dots" in grid_btn.inner_text(), grid_btn.inner_text()
+                grid_btn.click()
+                assert "Lines" in grid_btn.inner_text(), grid_btn.inner_text()
+                grid_btn.click()
+                assert "Off" in grid_btn.inner_text(), grid_btn.inner_text()
+                grid_btn.click()
+                assert "Dots" in grid_btn.inner_text(), grid_btn.inner_text()
+
+                alice.evaluate("() => document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', key: 'ق', bubbles: true }))")
+                assert alice.locator("#whiteboard-panel .wb-btn[title='Rectangle (R)']").evaluate("el => el.classList.contains('active')"), "Persian KeyR shortcut failed"
+
+                # Verify remote cursor collab pill appeared on Alice when Bob moves pointer
+                bbox_b = bob.locator("#whiteboard-panel canvas").bounding_box()
+                assert bbox_b
+                bob.mouse.move(bbox_b["x"] + 200, bbox_b["y"] + 160)
+                bob.wait_for_timeout(140)
+                bob.mouse.move(bbox_b["x"] + 260, bbox_b["y"] + 190)
+                wait_vis(alice, "#whiteboard-panel .wb-collab-bar:not(.hidden) .wb-collab-pill", timeout=5000)
+
+                # Export PNG download (high-res vector >= 1280px wide)
                 with alice.expect_download(timeout=5000) as dl_info:
                     alice.click("#whiteboard-panel .wb-btn[title='Export PNG locally']")
                 dl = dl_info.value
                 assert dl.suggested_filename.lower().endswith(".png"), dl.suggested_filename
+                from PIL import Image as _PILImage
+                with _PILImage.open(dl.path()) as exported:
+                    assert exported.width >= 1500 and exported.height >= 900, f"PNG export not high-res: {exported.size}"
 
                 # Export SVG & native binary .inkz v3 download
                 alice.click("#whiteboard-panel .wb-btn[title='More options (Theme, Grid, Pen, .inkz, SVG)']")
@@ -1606,11 +1631,13 @@ def suite_whiteboard(r: SuiteRunner, cluster: TestCluster) -> None:
                 raw_inkz = Path(inkz_path).read_bytes()
                 assert raw_inkz[:4] == b"INKZ" and int.from_bytes(raw_inkz[4:8], "little") == 3, f"Bad .inkz header: {raw_inkz[:8]!r}"
 
-                # Clear board (with confirm)
-                alice._dialog_reply = True  # type: ignore[attr-defined]
+                # Clear board via custom themed confirm modal (cancel keeps ink, confirm clears both peers)
                 alice.click("#whiteboard-panel .wb-btn[title='Clear board']")
-                wait_until(lambda: canvas_ink_pixels(alice) == 0, 5.0, "alice board cleared")
-                wait_until(lambda: canvas_ink_pixels(bob) == 0, 8.0, "bob board cleared")
+                wait_vis(alice, ".confirm-backdrop .confirm-card", timeout=3000)
+                save_shot(r.cfg, alice, "e2e_v33_clear_confirm.png")
+                alice.click(".confirm-backdrop button.btn-danger")
+                wait_until(lambda: alice.locator("#whiteboard-panel").get_attribute("data-item-count") == "0", 5.0, "alice board cleared")
+                wait_until(lambda: bob.locator("#whiteboard-panel").get_attribute("data-item-count") == "0", 8.0, "bob board cleared")
 
                 leave_room_clean(alice)
                 leave_room_clean(bob)
