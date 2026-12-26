@@ -191,7 +191,7 @@
           </div>
           <div class="chess-top-group">
             <button type="button" class="wb-btn" data-act="flip" title="Flip board">⇅</button>
-            <button type="button" class="wb-btn active" data-act="sound" title="Toggle sounds">🔊</button>
+            <button type="button" class="wb-btn active" data-act="sound" title="Toggle sounds"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></button>
             <button type="button" class="btn btn-secondary btn-xs" data-act="new" title="Start new game">New</button>
           </div>
         </div>
@@ -245,7 +245,9 @@
       this.els.soundBtn.addEventListener('click', () => {
         this.soundOn = !this.soundOn;
         this.els.soundBtn.classList.toggle('active', this.soundOn);
-        this.els.soundBtn.textContent = this.soundOn ? '🔊' : '🔇';
+        this.els.soundBtn.innerHTML = this.soundOn
+          ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>'
+          : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
       });
       wrap.querySelector('[data-act="new"]').addEventListener('click', () => {
         this.resetGame(true, false);

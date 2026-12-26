@@ -447,12 +447,23 @@ function registerIpcHandlers() {
   ipcMain.handle('window:is-maximized', () => Boolean(mainWindow?.isMaximized()));
   ipcMain.handle('window:close', () => mainWindow?.close());
 
+  ipcMain.handle('window:set-content-protection', (_ev, enabled) => {
+    try {
+      if (mainWindow && typeof mainWindow.setContentProtection === 'function') {
+        mainWindow.setContentProtection(Boolean(enabled));
+        return true;
+      }
+    } catch {}
+    return false;
+  });
+
   ipcMain.handle('app:info', () => ({
     version: app.getVersion(),
     platform: process.platform,
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     supportsLoopbackAudio: process.platform === 'win32',
+    mediaSourceId: (() => { try { return mainWindow?.getMediaSourceId?.() || ''; } catch { return ''; } })(),
   }));
 
   ipcMain.handle('prefs:get', () => loadPrefs());

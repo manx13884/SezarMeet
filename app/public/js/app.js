@@ -73,6 +73,12 @@
     whiteboard: null,
     chess: null,
     clock: null,
+    chat: null,
+    hadRemotePeer: false,
+    endingCall: false,
+    autoEndTimer: null,
+    peekSelfShare: false,
+    veilDismissed: false,
     statsTimer: null,
     sessionTimer: null,
     sessionStartedAt: 0,
@@ -888,9 +894,28 @@
     });
   }
 
+  function ensureChat() {
+    if (state.chat || !window.SezarFeatures?.Chat) return state.chat;
+    state.chat = new window.SezarFeatures.Chat({
+      onSend: (msg, reliable) => sendData(msg, reliable),
+      getLocalId: () => state.room?.localParticipant?.identity || 'self',
+      getLocalName: () => state.displayName || 'You',
+      onToast: (m, t) => toast(m, t),
+      onCopy: (t) => copyText(t),
+    });
+    return state.chat;
+  }
+
   /* ==================== LIVEKIT EVENTS ==================== */
   function wireLiveKitRoom(room) {
+    state.endingCall = false;
+    state.hadRemotePeer = room.remoteParticipants.size > 0;
+    clearTimeout(state.autoEndTimer);
+    ensureChat();
+
     room.on(LK.RoomEvent.ParticipantConnected, (p) => {
+      state.hadRemotePeer = true;
+      clearTimeout(state.autoEndTimer);
       toast(`${p.name || 'Participant'} joined.`, 'ok');
       renderAllParticipants();
       if (shouldSendSnapshot()) {
@@ -913,6 +938,18 @@
       if (state.activeScreenOwner === p.identity) clearScreenShare();
       updateDesktopAudioPill();
       renderAllParticipants();
+      // Auto-close room if <3 participants were in the call and the other peer left/dropped
+      if (state.hadRemotePeer && state.room && state.room.remoteParticipants.size === 0 && !state.endingCall) {
+        clearTimeout(state.autoEndTimer);
+        state.autoEndTimer = setTimeout(() => {
+          if (state.room && state.room.remoteParticipants.size === 0 && !state.endingCall) {
+            state.endingCall = true;
+            window.SezarFeatures?.SFX?.playCallEnd?.();
+            leaveRoom(true);
+            toast('Call ended — the other participant left.');
+          }
+        }, 1500);
+      }
     });
 
     room.on(LK.RoomEvent.TrackSubscribed, (track, pub, participant) => {
@@ -960,6 +997,7 @@
         state.screenOn = false;
         if (state.activeScreenOwner === room.localParticipant.identity) clearScreenShare();
         syncDockUI();
+        updateSelfShareShieldUI();
       }
       renderAllParticipants();
     });
@@ -976,9 +1014,17 @@
         const msg = JSON.parse(decoder.decode(payload));
         const senderId = participant?.identity || '';
         const senderName = participant?.name || 'Member';
-        if (msg.t === 'chat') {
-          appendChatMessage({ sender: senderName, text: String(msg.text || '').slice(0, 1000), ts: msg.ts || Date.now(), self: false });
-          if (!state.chatOpen) { state.unreadChat += 1; updateChatBadge(); }
+        if (msg.t === 'call:end') {
+          if (state.room && !state.endingCall && (1 + state.room.remoteParticipants.size <= 2)) {
+            state.endingCall = true;
+            clearTimeout(state.autoEndTimer);
+            window.SezarFeatures?.SFX?.playCallEnd?.();
+            leaveRoom(true);
+            toast('Call ended — the other participant hung up.');
+          }
+        } else if (msg.t === 'chat' || (msg.t && msg.t.startsWith('chat:'))) {
+          ensureChat()?.handleIncoming(msg, senderId, senderName);
+          if (msg.t === 'chat' && !state.chatOpen) { state.unreadChat += 1; updateChatBadge(); }
         } else if (msg.t === 'hand') {
           if (msg.raised) { state.raisedHands.add(senderId); toast(`${senderName} raised their hand.`); }
           else state.raisedHands.delete(senderId);
@@ -1012,7 +1058,7 @@
     });
 
     room.on(LK.RoomEvent.Disconnected, () => {
-      if (state.room) { leaveRoom(false); toast('Disconnected from session.'); }
+      if (state.room && !state.endingCall) { leaveRoom(false); toast('Disconnected from session.'); }
     });
   }
 
@@ -1021,6 +1067,7 @@
   }
 
   function showReaction(emoji, name) {
+    window.SezarFeatures?.SFX?.playReaction?.(emoji);
     const layer = $('reaction-layer');
     const el = document.createElement('div');
     el.className = 'reaction-float';
@@ -1208,17 +1255,79 @@
     return tile;
   }
 
+  function syncScreenSharePrefsUI() {
+    const sp = window.SezarFeatures?.ScreenPrefs;
+    const sfx = window.SezarFeatures?.SFX;
+    if (!sp) return;
+    const q = sp.getQuality();
+    const sh = sp.getShield();
+    document.querySelectorAll('[data-screen-quality]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.screenQuality === q);
+    });
+    document.querySelectorAll('[data-shield-mode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.shieldMode === sh.mode);
+    });
+    document.querySelectorAll('[data-shield-quick]').forEach((b) => {
+      const m = b.dataset.shieldQuick;
+      b.classList.toggle('active', (m === 'off' && !sh.enabled) || (sh.enabled && m === sh.mode));
+    });
+    if ($('setting-shield-enabled')) $('setting-shield-enabled').checked = sh.enabled;
+    if ($('setting-sfx-enabled') && sfx) $('setting-sfx-enabled').checked = sfx.isEnabled();
+    if ($('react-sfx-toggle') && sfx) $('react-sfx-toggle').classList.toggle('active', sfx.isEnabled());
+  }
+
+  function updateSelfShareShieldUI() {
+    const sp = window.SezarFeatures?.ScreenPrefs;
+    const localId = state.room?.localParticipant?.identity || '';
+    const isSelfShare = Boolean(state.activeScreenTrack && state.activeScreenOwner && state.activeScreenOwner === localId);
+    const sh = sp ? sp.getShield() : { enabled: true, mode: 'blur' };
+
+    $('screenshare-self-controls')?.classList.toggle('hidden', !isSelfShare);
+    const shieldEl = $('screenshare-shield');
+    if (shieldEl) {
+      const showPanelShield = isSelfShare && sh.enabled && !state.peekSelfShare;
+      shieldEl.classList.toggle('hidden', !showPanelShield);
+      shieldEl.classList.toggle('mode-blur', sh.mode === 'blur');
+      shieldEl.classList.toggle('mode-brand', sh.mode === 'brand');
+      if ($('shield-sub')) {
+        $('shield-sub').textContent = sh.mode === 'brand'
+          ? 'Sharing your screen · SezarMEET cover active'
+          : 'Sharing your screen · Blur mirror shield active';
+      }
+      if ($('shield-peek-btn')) {
+        $('shield-peek-btn').textContent = state.peekSelfShare ? 'Hide preview' : 'Peek preview';
+      }
+    }
+
+    // Background anti-mirror veil when user shares screen & switches focus away from SezarMeet
+    const veil = $('self-share-veil');
+    if (veil) {
+      const unfocused = !document.hasFocus() || document.hidden;
+      const showVeil = state.screenOn && sh.enabled && unfocused && !state.veilDismissed;
+      veil.classList.toggle('hidden', !showVeil);
+      veil.classList.toggle('mode-blur', sh.mode === 'blur');
+      veil.classList.toggle('mode-brand', sh.mode === 'brand');
+    }
+    syncScreenSharePrefsUI();
+  }
+
   function showScreenShare(track, participant) {
     state.activeScreenTrack = track; state.activeScreenOwner = participant.identity;
+    state.peekSelfShare = false;
     track.attach($('screenshare-video'));
-    $('screenshare-label').textContent = `${participant.name || 'Participant'}'s screen`;
+    const isSelf = participant.identity === state.room?.localParticipant?.identity;
+    $('screenshare-label').textContent = isSelf ? 'Your screen' : `${participant.name || 'Participant'}'s screen`;
     updateStageMode();
+    updateSelfShareShieldUI();
   }
 
   function clearScreenShare() {
     if (state.activeScreenTrack) { try { state.activeScreenTrack.detach($('screenshare-video')); } catch {} }
     state.activeScreenTrack = null; state.activeScreenOwner = '';
-    $('screenshare-video').srcObject = null; updateStageMode();
+    state.peekSelfShare = false; state.veilDismissed = false;
+    $('screenshare-video').srcObject = null;
+    updateStageMode();
+    updateSelfShareShieldUI();
   }
 
   function updateStageMode() {
@@ -1238,18 +1347,6 @@
     } else {
       stage.classList.add('mode-grid');
     }
-  }
-
-  function appendChatMessage({ sender, text, ts, self }) {
-    const list = $('chat-messages');
-    const empty = list.querySelector('.chat-empty'); if (empty) empty.remove();
-    const box = document.createElement('div'); box.className = `chat-msg${self ? ' self' : ''}`;
-    const meta = document.createElement('div'); meta.className = 'chat-msg-meta';
-    const s = document.createElement('strong'); s.textContent = sender;
-    const t = document.createElement('span'); t.textContent = formatTime(ts);
-    meta.append(s, t);
-    const body = document.createElement('div'); body.className = 'chat-msg-text'; body.dir = 'auto'; body.textContent = text;
-    box.append(meta, body); list.appendChild(box); list.scrollTop = list.scrollHeight;
   }
 
   function updateChatBadge() {
@@ -1273,15 +1370,76 @@
   function closeDevicePopovers() {
     $('dock-mic-popover')?.classList.add('hidden');
     $('dock-cam-popover')?.classList.add('hidden');
+    $('dock-screen-popover')?.classList.add('hidden');
     $('dock-mic-menu-btn')?.setAttribute('aria-expanded', 'false');
     $('dock-cam-menu-btn')?.setAttribute('aria-expanded', 'false');
+    $('dock-screen-menu-btn')?.setAttribute('aria-expanded', 'false');
   }
 
   async function renderDevicePopover(kind) {
-    const popId = kind === 'mic' ? 'dock-mic-popover' : 'dock-cam-popover';
+    const popId = kind === 'mic' ? 'dock-mic-popover' : kind === 'screen' ? 'dock-screen-popover' : 'dock-cam-popover';
     const pop = $(popId);
     if (!pop) return;
     pop.innerHTML = '';
+
+    if (kind === 'screen') {
+      const sp = window.SezarFeatures?.ScreenPrefs;
+      if (!sp) return;
+      const qHead = document.createElement('div');
+      qHead.className = 'device-group-title';
+      qHead.textContent = 'Stream Quality';
+      pop.appendChild(qHead);
+      const qWrap = document.createElement('div');
+      sp.buildQualityOptions(qWrap, async (id) => {
+        const p = sp.setQuality(id);
+        syncScreenSharePrefsUI();
+        if (state.screenOn && state.room) await sp.applyToRoom(state.room, id);
+        toast(`Screen share quality: ${p.label} (${p.short})`, 'ok');
+        closeDevicePopovers();
+      });
+      pop.appendChild(qWrap);
+
+      const sep = document.createElement('div');
+      sep.className = 'device-group-sep';
+      pop.appendChild(sep);
+
+      const sHead = document.createElement('div');
+      sHead.className = 'device-group-title';
+      sHead.textContent = 'Self-Share Mirror Shield';
+      pop.appendChild(sHead);
+      const sh = sp.getShield();
+      [
+        { key: 'off', label: 'Off', desc: 'Show raw preview' },
+        { key: 'blur', label: 'Blur', desc: 'Frosted anti-mirror blur' },
+        { key: 'brand', label: 'SezarMEET', desc: 'Branded privacy cover' },
+      ].forEach((opt) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isSel = (opt.key === 'off' && !sh.enabled) || (sh.enabled && sh.mode === opt.key);
+        btn.className = `device-item${isSel ? ' selected' : ''}`;
+        const radio = document.createElement('span');
+        radio.className = 'device-radio';
+        const lbl = document.createElement('span');
+        lbl.className = 'device-item-label';
+        const st = document.createElement('strong');
+        st.textContent = opt.label;
+        const sub = document.createElement('span');
+        sub.className = 'device-sub';
+        sub.textContent = ` · ${opt.desc}`;
+        lbl.append(st, sub);
+        btn.append(radio, lbl);
+        btn.addEventListener('click', () => {
+          if (opt.key === 'off') sp.setShield({ enabled: false });
+          else sp.setShield({ enabled: true, mode: opt.key });
+          state.peekSelfShare = false;
+          updateSelfShareShieldUI();
+          closeDevicePopovers();
+        });
+        pop.appendChild(btn);
+      });
+      return;
+    }
+
     if (!navigator.mediaDevices?.enumerateDevices) {
       const e = document.createElement('div');
       e.className = 'device-group-title';
@@ -1344,8 +1502,8 @@
 
   function bindDevicePopovers() {
     const toggle = async (kind) => {
-      const pop = $(kind === 'mic' ? 'dock-mic-popover' : 'dock-cam-popover');
-      const btn = $(kind === 'mic' ? 'dock-mic-menu-btn' : 'dock-cam-menu-btn');
+      const pop = $(kind === 'mic' ? 'dock-mic-popover' : kind === 'screen' ? 'dock-screen-popover' : 'dock-cam-popover');
+      const btn = $(kind === 'mic' ? 'dock-mic-menu-btn' : kind === 'screen' ? 'dock-screen-menu-btn' : 'dock-cam-menu-btn');
       if (!pop) return;
       const open = pop.classList.contains('hidden');
       closeDevicePopovers();
@@ -1357,12 +1515,84 @@
     };
     $('dock-mic-menu-btn')?.addEventListener('click', (e) => { e.stopPropagation(); toggle('mic'); });
     $('dock-cam-menu-btn')?.addEventListener('click', (e) => { e.stopPropagation(); toggle('cam'); });
+    $('dock-screen-menu-btn')?.addEventListener('click', (e) => { e.stopPropagation(); toggle('screen'); });
     document.addEventListener('click', (e) => {
       if (!e.target.closest?.('.dock-split-wrap')) closeDevicePopovers();
     });
     document.addEventListener('keydown', (e) => {
       if (e.code === 'Escape') closeDevicePopovers();
     });
+  }
+
+  function bindScreenAndSoundPrefs() {
+    const sp = window.SezarFeatures?.ScreenPrefs;
+    const sfx = window.SezarFeatures?.SFX;
+    document.querySelectorAll('[data-screen-quality]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!sp) return;
+        const p = sp.setQuality(btn.dataset.screenQuality);
+        syncScreenSharePrefsUI();
+        if (state.screenOn && state.room) await sp.applyToRoom(state.room, p.id);
+        toast(`Screen share quality: ${p.label} (${p.short})`, 'ok');
+      });
+    });
+    document.querySelectorAll('[data-shield-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sp?.setShield({ mode: btn.dataset.shieldMode });
+        state.peekSelfShare = false;
+        updateSelfShareShieldUI();
+      });
+    });
+    document.querySelectorAll('[data-shield-quick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const m = btn.dataset.shieldQuick;
+        if (m === 'off') sp?.setShield({ enabled: false });
+        else sp?.setShield({ enabled: true, mode: m });
+        state.peekSelfShare = false;
+        updateSelfShareShieldUI();
+      });
+    });
+    $('setting-shield-enabled')?.addEventListener('change', (e) => {
+      sp?.setShield({ enabled: Boolean(e.target.checked) });
+      state.peekSelfShare = false;
+      updateSelfShareShieldUI();
+    });
+    $('shield-peek-btn')?.addEventListener('click', () => {
+      state.peekSelfShare = !state.peekSelfShare;
+      updateSelfShareShieldUI();
+    });
+    $('self-share-veil')?.addEventListener('click', () => {
+      state.veilDismissed = true;
+      updateSelfShareShieldUI();
+    });
+    window.addEventListener('blur', () => { state.veilDismissed = false; updateSelfShareShieldUI(); });
+    window.addEventListener('focus', () => updateSelfShareShieldUI());
+    document.addEventListener('visibilitychange', () => updateSelfShareShieldUI());
+    window.addEventListener('pagehide', () => {
+      const r = state.room;
+      if (!r) return;
+      try {
+        if (!state.endingCall && r.remoteParticipants?.size >= 1 && (1 + r.remoteParticipants.size <= 2)) {
+          state.endingCall = true;
+          r.localParticipant?.publishData?.(encoder.encode(JSON.stringify({ t: 'call:end', reason: 'tab_closed', by: state.displayName })), { reliable: true });
+        }
+      } catch {}
+      try { r.disconnect(); } catch {}
+    });
+
+    $('setting-sfx-enabled')?.addEventListener('change', (e) => {
+      sfx?.setEnabled(Boolean(e.target.checked));
+      syncScreenSharePrefsUI();
+    });
+    $('react-sfx-toggle')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!sfx) return;
+      const next = !sfx.isEnabled();
+      sfx.setEnabled(next);
+      syncScreenSharePrefsUI();
+      toast(next ? 'Reaction sounds ON' : 'Reaction sounds OFF');
+    });
+    syncScreenSharePrefsUI();
   }
 
   function syncDockUI() {
@@ -1375,6 +1605,7 @@
     $('dock-cam-split')?.classList.toggle('active', state.camOn);
     $('dock-cam-split')?.classList.toggle('off', !state.camOn);
     $('dock-screen-btn').classList.toggle('active', state.screenOn);
+    $('dock-screen-split')?.classList.toggle('active', state.screenOn);
     $('dock-audio-share-btn').classList.toggle('active', state.audioShareOn);
     $('dock-wb-btn').classList.toggle('active', state.wbOpen);
     $('dock-chess-btn')?.classList.toggle('active', state.chessOpen);
@@ -1384,6 +1615,8 @@
   }
 
   function bindRoomEvents() {
+    ensureChat();
+    bindScreenAndSoundPrefs();
     $('dock-mic-btn').addEventListener('click', async () => {
       if (!state.room) return;
       state.micOn = !state.micOn;
@@ -1400,8 +1633,12 @@
     $('dock-screen-btn').addEventListener('click', async () => {
       if (!state.room) return;
       const next = !state.screenOn;
+      const sp = window.SezarFeatures?.ScreenPrefs;
+      const preset = sp?.getPreset?.() || { id: 'medium', width: 1920, height: 1080, frameRate: 30, maxBitrate: 2_000_000 };
       try {
         await state.room.localParticipant.setScreenShareEnabled(next, {
+          quality: preset.id,
+          resolution: { width: preset.width, height: preset.height, frameRate: preset.frameRate },
           audio: {
             echoCancellation: true,
             noiseSuppression: false,
@@ -1412,13 +1649,17 @@
           selfBrowserSurface: 'exclude',
           systemAudio: 'include',
         });
-        if (next && state.micOn) {
-          try { await state.room.localParticipant.setMicrophoneEnabled(true); } catch {}
+        if (next) {
+          await sp?.applyToRoom?.(state.room, preset.id);
+          if (state.micOn) {
+            try { await state.room.localParticipant.setMicrophoneEnabled(true); } catch {}
+          }
         }
         state.screenOn = next;
         if (next && (state.wbOpen || state.chessOpen)) { state.wbOpen = false; state.chessOpen = false; updateStageMode(); }
       } catch (err) { if (err?.name !== 'NotAllowedError') toast('Screen share failed.', 'err'); }
       syncDockUI();
+      updateSelfShareShieldUI();
     });
     $('dock-audio-share-btn').addEventListener('click', toggleAudioShare);
     $('desktop-audio-volume').addEventListener('input', (e) => {
@@ -1486,14 +1727,6 @@
       syncDockUI();
     });
     $('chat-close-btn').addEventListener('click', () => { state.chatOpen = false; $('chat-drawer').classList.add('hidden'); syncDockUI(); });
-    $('chat-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const text = $('chat-input').value.trim(); if (!text) return;
-      $('chat-input').value = '';
-      const ts = Date.now();
-      appendChatMessage({ sender: 'You', text, ts, self: true });
-      await sendData({ t: 'chat', text, ts }, true);
-    });
 
     $('e2ee-badge-btn').addEventListener('click', () => openModal('security-modal'));
     $('stats-pill-btn').addEventListener('click', () => openModal('stats-modal'));
@@ -1709,15 +1942,21 @@
   }
 
   function cleanupSession() {
+    clearTimeout(state.autoEndTimer); state.autoEndTimer = null;
     if (state.statsTimer) { clearInterval(state.statsTimer); state.statsTimer = null; }
     if (state.sessionTimer) { clearInterval(state.sessionTimer); state.sessionTimer = null; }
     if (state.whiteboard) { state.whiteboard.destroy(); state.whiteboard = null; }
     if (state.chess) { state.chess.destroy(); state.chess = null; }
     if (state.e2eeCtx) { state.e2eeCtx.cleanup(); state.e2eeCtx = null; }
     if (state.audioShareTrack) { try { state.audioShareTrack.stop(); } catch {} state.audioShareTrack = null; }
+    state.hadRemotePeer = false;
+    state.screenOn = false;
+    state.peekSelfShare = false;
+    state.veilDismissed = false;
     Transport.clearCandidateFilter();
     closeDevicePopovers();
     $('audio-container').innerHTML = '';
+    $('self-share-veil')?.classList.add('hidden');
     clearScreenShare();
   }
 
@@ -1725,13 +1964,24 @@
     if ($('calling-overlay') && !$('calling-overlay').classList.contains('hidden')) {
       try { state.hub?.cancelOutgoing(); } catch {}
     }
-    const r = state.room; state.room = null;
+    const r = state.room;
+    if (r && disconnect && !state.endingCall && r.remoteParticipants?.size >= 1 && (1 + r.remoteParticipants.size <= 2)) {
+      state.endingCall = true;
+      try {
+        await sendData({ t: 'call:end', reason: 'peer_left', by: state.displayName }, true);
+        await new Promise((resolve) => setTimeout(resolve, 110));
+      } catch {}
+    }
+    state.room = null;
     if (r && disconnect) { try { await r.disconnect(); } catch {} }
     cleanupSession();
+    state.endingCall = false;
     state.effectiveTransportMode = Transport.resolveEffectiveMode(state.transportOverride, state.config.transport);
     $('room-screen').classList.add('hidden');
     $('lobby-screen').classList.remove('hidden');
-    $('chat-messages').innerHTML = '<div class="chat-empty">Room messages are encrypted in-browser and never stored on the server.</div>';
+    state.unreadChat = 0; updateChatBadge();
+    if (state.chat) state.chat.reset();
+    else $('chat-messages').innerHTML = '<div class="chat-empty">Room messages are encrypted in-browser and never stored on the server.</div>';
     $('chat-drawer').classList.add('hidden');
     $('participants-drawer').classList.add('hidden');
     $('desktop-audio-pill').classList.add('hidden');

@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   windowToggleMaximize: () => ipcRenderer.invoke('window:toggle-maximize'),
   windowIsMaximized: () => ipcRenderer.invoke('window:is-maximized'),
   windowClose: () => ipcRenderer.invoke('window:close'),
+  setContentProtection: (enabled) => ipcRenderer.invoke('window:set-content-protection', Boolean(enabled)),
   onMaximizeChanged: (cb) => ipcRenderer.on('window:maximize-changed', (_ev, max) => cb(Boolean(max))),
 
   getAppInfo: () => ipcRenderer.invoke('app:info'),

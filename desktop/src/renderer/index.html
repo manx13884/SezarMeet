@@ -348,7 +348,22 @@
           <div id="focus-area" class="focus-area">
             <div id="screenshare-panel" class="screenshare-wrap hidden">
               <video id="screenshare-video" autoplay playsinline></video>
-              <div id="screenshare-label" class="screenshare-label">Screen share</div>
+              <div id="screenshare-shield" class="screenshare-shield hidden">
+                <div class="shield-card">
+                  <div class="shield-logo">Sezar<span>MEET</span></div>
+                  <div id="shield-sub" class="shield-sub">Sharing your screen · Mirror shield active</div>
+                  <button id="shield-peek-btn" type="button" class="btn btn-secondary btn-xs">Peek preview</button>
+                </div>
+              </div>
+              <div class="screenshare-bar">
+                <div id="screenshare-label" class="screenshare-label">Screen share</div>
+                <div id="screenshare-self-controls" class="screenshare-self-controls hidden">
+                  <span class="shield-chip-label">Mirror shield:</span>
+                  <button type="button" class="shield-chip" data-shield-quick="off">Off</button>
+                  <button type="button" class="shield-chip" data-shield-quick="blur">Blur</button>
+                  <button type="button" class="shield-chip" data-shield-quick="brand">SezarMEET</button>
+                </div>
+              </div>
             </div>
             <div id="whiteboard-panel" class="wb-slot hidden"></div>
             <div id="chess-panel" class="chess-slot hidden"></div>
@@ -370,14 +385,34 @@
         <aside id="chat-drawer" class="side-drawer hidden" aria-label="Room E2EE chat">
           <div class="drawer-header">
             <span>Room Chat (E2EE)</span>
-            <button id="chat-close-btn" type="button" class="wb-btn">×</button>
+            <div class="drawer-header-actions">
+              <button id="chat-search-toggle" type="button" class="wb-btn" title="Search messages">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              </button>
+              <button id="chat-close-btn" type="button" class="wb-btn">×</button>
+            </div>
           </div>
-          <div id="chat-messages" class="chat-messages">
-            <div class="chat-empty">Room messages are encrypted locally and never stored on the server.</div>
+          <div id="chat-search-bar" class="chat-search-bar hidden">
+            <input id="chat-search-input" class="input" type="search" placeholder="Search chat…" dir="auto" autocomplete="off" />
+          </div>
+          <div class="chat-list-wrap">
+            <div id="chat-messages" class="chat-messages">
+              <div class="chat-empty">Room messages are encrypted locally and never stored on the server.</div>
+            </div>
+            <button id="chat-scroll-btn" type="button" class="chat-scroll-btn hidden">↓ Latest</button>
+          </div>
+          <div id="chat-typing-bar" class="chat-typing-bar hidden"></div>
+          <div id="chat-compose-banner" class="chat-compose-banner hidden">
+            <span id="chat-compose-text" class="chat-compose-text"></span>
+            <button id="chat-compose-cancel" type="button" class="wb-btn" title="Cancel">×</button>
           </div>
           <form id="chat-form" class="chat-form">
-            <input id="chat-input" class="input" type="text" maxlength="1000" placeholder="Type a message…" autocomplete="off" dir="auto" />
-            <button type="submit" class="btn btn-primary btn-xs">Send</button>
+            <div class="chat-emoji-wrap">
+              <button id="chat-emoji-btn" type="button" class="wb-btn chat-emoji-trigger" title="Emoji">☺</button>
+              <div id="chat-emoji-popover" class="chat-emoji-popover hidden"></div>
+            </div>
+            <textarea id="chat-input" class="input chat-textarea" rows="1" maxlength="1500" placeholder="Message…" title="Enter to send · Shift+Enter for new line" autocomplete="off" dir="auto"></textarea>
+            <button type="submit" class="btn btn-primary btn-xs chat-send-btn">Send</button>
           </form>
         </aside>
       </div>
@@ -416,14 +451,22 @@
           <div id="dock-cam-popover" class="device-popover hidden" role="menu"></div>
         </div>
 
-        <button id="dock-screen-btn" type="button" class="dock-btn" title="Share screen or single window">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="2" y="3" width="20" height="14" rx="2" />
-            <line x1="8" y1="21" x2="16" y2="21" />
-            <line x1="12" y1="17" x2="12" y2="21" />
-          </svg>
-          <span class="dock-label">Share</span>
-        </button>
+        <div class="dock-split-wrap" id="dock-screen-wrap">
+          <div class="dock-split" id="dock-screen-split">
+            <button id="dock-screen-btn" type="button" class="dock-split-main" title="Share screen or single window">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="2" y="3" width="20" height="14" rx="2" />
+                <line x1="8" y1="21" x2="16" y2="21" />
+                <line x1="12" y1="17" x2="12" y2="21" />
+              </svg>
+              <span class="dock-label">Share</span>
+            </button>
+            <button id="dock-screen-menu-btn" type="button" class="dock-split-caret" title="Screen share quality &amp; privacy shield" aria-expanded="false">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="18 15 12 9 6 15"/></svg>
+            </button>
+          </div>
+          <div id="dock-screen-popover" class="device-popover hidden" role="menu"></div>
+        </div>
 
         <button id="dock-audio-share-btn" type="button" class="dock-btn" title="Share desktop audio only (independent, no video)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -448,7 +491,7 @@
           <span id="chess-active-dot" class="dock-dot hidden"></span>
         </button>
 
-        <button id="dock-clock-btn" type="button" class="dock-btn" title="Physical analog wall clock (3 styles · drag &amp; resize)">
+        <button id="dock-clock-btn" type="button" class="dock-btn" title="Analog wall clock (6 styles · drag &amp; resize)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="9" />
             <polyline points="12 7 12 12 15.5 14" />
@@ -469,7 +512,12 @@
             <button type="button" data-react="👏">👏</button>
             <button type="button" data-react="❤️">❤️</button>
             <button type="button" data-react="😂">😂</button>
+            <button type="button" data-react="🎉">🎉</button>
+            <button type="button" data-react="🔥">🔥</button>
             <button type="button" data-react="❓">❓</button>
+            <button id="react-sfx-toggle" type="button" class="react-sfx-btn active" title="Toggle reaction sounds">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+            </button>
           </div>
         </div>
 
@@ -493,6 +541,15 @@
     </div>
   </div>
 
+  <!-- Full-app anti-infinity-mirror privacy veil when sharing screen in background -->
+  <div id="self-share-veil" class="self-share-veil hidden" aria-hidden="true">
+    <div class="self-share-veil-card">
+      <div class="shield-logo lg">Sezar<span>MEET</span></div>
+      <p>Screen share active — mirror shield protected</p>
+      <span class="muted-text">Click anywhere or focus window to return</span>
+    </div>
+  </div>
+
   <div id="audio-container" class="hidden"></div>
 
   <!-- ==================== MODALS ==================== -->
@@ -503,74 +560,109 @@
         <h3>Share Screen or Single Window</h3>
         <button data-close-modal="screen-picker-modal" type="button" class="wb-btn">×</button>
       </div>
-      <div class="picker-toolbar">
-        <div class="seg-tabs" style="width:240px;">
-          <button id="picker-tab-screens" type="button" class="seg-tab active">Screens</button>
-          <button id="picker-tab-windows" type="button" class="seg-tab">Windows</button>
+        <div class="picker-toolbar">
+          <div class="seg-tabs" style="width:200px;">
+            <button id="picker-tab-screens" type="button" class="seg-tab active">Screens</button>
+            <button id="picker-tab-windows" type="button" class="seg-tab">Windows</button>
+          </div>
+          <div class="seg-tabs" style="width:210px;" title="Screen share stream quality">
+            <button type="button" class="seg-tab" data-screen-quality="low">Low</button>
+            <button type="button" class="seg-tab" data-screen-quality="medium">Med</button>
+            <button type="button" class="seg-tab" data-screen-quality="high">High</button>
+          </div>
+          <label class="check-row" id="picker-audio-row" style="margin:0;">
+            <input id="picker-share-audio" type="checkbox" checked />
+            <span id="picker-audio-label">Include desktop audio</span>
+          </label>
         </div>
-        <label class="check-row" id="picker-audio-row" style="margin:0;">
-          <input id="picker-share-audio" type="checkbox" checked />
-          <span id="picker-audio-label">Include desktop audio</span>
-        </label>
-      </div>
-      <div class="picker-scroll">
-        <div id="picker-screens-label" class="picker-section-label hidden">Entire Screens</div>
-        <div id="picker-screens-grid" class="source-grid"></div>
-        <div id="picker-windows-label" class="picker-section-label hidden">Application Windows</div>
-        <div id="picker-windows-grid" class="source-grid hidden"></div>
+        <div class="picker-scroll">
+          <div id="picker-screens-label" class="picker-section-label hidden">Entire Screens</div>
+          <div id="picker-screens-grid" class="source-grid"></div>
+          <div id="picker-windows-label" class="picker-section-label hidden">Application Windows</div>
+          <div id="picker-windows-grid" class="source-grid hidden"></div>
+        </div>
       </div>
     </div>
-  </div>
 
-  <!-- Settings Modal -->
-  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal">
-      <div class="modal-header">
-        <h3>Settings</h3>
-        <button data-close-modal="settings-modal" type="button" class="wb-btn">×</button>
-      </div>
-      <div class="field">
-        <label>Appearance</label>
-        <div class="seg-tabs" style="grid-template-columns:repeat(3,1fr);">
-          <button type="button" class="seg-tab" data-theme-mode="system">System</button>
-          <button type="button" class="seg-tab" data-theme-mode="light">Light</button>
-          <button type="button" class="seg-tab" data-theme-mode="dark">Dark</button>
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal">
+        <div class="modal-header">
+          <h3>Settings</h3>
+          <button data-close-modal="settings-modal" type="button" class="wb-btn">×</button>
         </div>
-      </div>
-      <div class="field">
-        <label for="setting-server-url">Server URL</label>
-        <div class="input-group">
-          <input id="setting-server-url" class="input mono" type="text" placeholder="https://webinar.example.com" />
-          <button id="save-server-url-btn" type="button" class="btn btn-secondary btn-xs">Save</button>
+        <div class="field">
+          <label>Appearance</label>
+          <div class="seg-tabs" style="grid-template-columns:repeat(3,1fr);">
+            <button type="button" class="seg-tab" data-theme-mode="system">System</button>
+            <button type="button" class="seg-tab" data-theme-mode="light">Light</button>
+            <button type="button" class="seg-tab" data-theme-mode="dark">Dark</button>
+          </div>
         </div>
-        <span class="field-note">Changing server URL signs out current session and clears device pairing.</span>
-      </div>
-      <div class="field">
-        <label for="setting-transport">Connection / Transport mode</label>
-        <select id="setting-transport" class="select">
-          <option value="">Server default</option>
-          <option value="auto">Auto (Direct UDP — lowest latency)</option>
-          <option value="tcp">TCP Only (ICE/TCP or TURN TCP)</option>
-          <option value="tls">TLS / DTLS (TURNS 18901 or 443)</option>
-        </select>
-        <span id="setting-transport-note" class="field-note"></span>
-      </div>
-      <div class="field">
-        <label for="room-mic-select">Microphone</label>
-        <select id="room-mic-select" class="select"></select>
-      </div>
-      <div class="field">
-        <label for="room-cam-select">Camera</label>
-        <select id="room-cam-select" class="select"></select>
-      </div>
-      <div class="field">
-        <label for="room-speaker-select">Speakers / Output</label>
-        <select id="room-speaker-select" class="select"></select>
-      </div>
-      <label class="check-row">
-        <input id="setting-min-tray" type="checkbox" />
-        <span>Minimize to system tray when closing window</span>
-      </label>
+        <div class="field">
+          <label for="setting-server-url">Server URL</label>
+          <div class="input-group">
+            <input id="setting-server-url" class="input mono" type="text" placeholder="https://webinar.example.com" />
+            <button id="save-server-url-btn" type="button" class="btn btn-secondary btn-xs">Save</button>
+          </div>
+          <span class="field-note">Changing server URL signs out current session and clears device pairing.</span>
+        </div>
+        <div class="field">
+          <label for="setting-transport">Connection / Transport mode</label>
+          <select id="setting-transport" class="select">
+            <option value="">Server default</option>
+            <option value="auto">Auto (Direct UDP — lowest latency)</option>
+            <option value="tcp">TCP Only (ICE/TCP or TURN TCP)</option>
+            <option value="tls">TLS / DTLS (TURNS 18901 or 443)</option>
+          </select>
+          <span id="setting-transport-note" class="field-note"></span>
+        </div>
+        <div class="field">
+          <label for="room-mic-select">Microphone</label>
+          <select id="room-mic-select" class="select"></select>
+        </div>
+        <div class="field">
+          <label for="room-cam-select">Camera</label>
+          <select id="room-cam-select" class="select"></select>
+        </div>
+        <div class="field">
+          <label for="room-speaker-select">Speakers / Output</label>
+          <select id="room-speaker-select" class="select"></select>
+        </div>
+        <div class="sub-box">
+          <div class="form-section-title">Screen Share &amp; Sounds</div>
+          <div class="field">
+            <label>Stream quality</label>
+            <div class="seg-tabs" style="grid-template-columns:repeat(3,1fr);">
+              <button type="button" class="seg-tab" data-screen-quality="low">Low</button>
+              <button type="button" class="seg-tab" data-screen-quality="medium">Medium</button>
+              <button type="button" class="seg-tab" data-screen-quality="high">High</button>
+            </div>
+          </div>
+          <label class="check-row">
+            <input id="setting-shield-enabled" type="checkbox" checked />
+            <span>Hide recursive mirror when sharing own screen</span>
+          </label>
+          <div class="field">
+            <label>Mirror cover style</label>
+            <div class="seg-tabs" style="grid-template-columns:repeat(2,1fr);">
+              <button type="button" class="seg-tab" data-shield-mode="blur">Blur</button>
+              <button type="button" class="seg-tab" data-shield-mode="brand">SezarMEET</button>
+            </div>
+          </div>
+          <label class="check-row">
+            <input id="setting-shield-os" type="checkbox" />
+            <span>Hide app window from OS capture (Windows 10/11)</span>
+          </label>
+          <label class="check-row">
+            <input id="setting-sfx-enabled" type="checkbox" checked />
+            <span>Reaction &amp; message sound effects</span>
+          </label>
+        </div>
+        <label class="check-row">
+          <input id="setting-min-tray" type="checkbox" />
+          <span>Minimize to system tray when closing window</span>
+        </label>
       <form id="change-pw-form" class="sub-box hidden">
         <div class="form-section-title">Change Password</div>
         <input id="cp-current" class="input mono" type="password" placeholder="Current password" required />
@@ -751,6 +843,7 @@
 
   <script src="/vendor/livekit-client.umd.js"></script>
   <script src="/vendor/chess.umd.js"></script>
+  <script src="/shared/js/features.js"></script>
   <script src="/shared/js/e2ee.js"></script>
   <script src="/shared/js/transport.js"></script>
   <script src="/shared/js/turn-room.js"></script>

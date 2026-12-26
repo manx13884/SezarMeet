@@ -1697,8 +1697,11 @@ def suite_chess(r: SuiteRunner, cluster: TestCluster) -> None:
                 alice.click("#chess-panel [data-act='flip']")
                 alice.click("#chess-panel [data-act='flip']")
                 alice.click("#chess-panel [data-act='sound']")
-                assert "🔇" in alice.locator("#chess-panel [data-act='sound']").inner_text()
+                snd_btn = alice.locator("#chess-panel [data-act='sound']")
+                assert "active" not in (snd_btn.get_attribute("class") or ""), "Expected sound button inactive after mute"
+                assert snd_btn.locator("svg line").count() == 2, "Expected muted SVG icon with slash lines"
                 alice.click("#chess-panel [data-act='sound']")
+                assert "active" in (snd_btn.get_attribute("class") or ""), "Expected sound button active after unmute"
 
                 # Alice sits White -> Bob's dock shows active dot before Bob opens chess
                 alice.click("#chess-panel button:has-text('Play White')")

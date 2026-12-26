@@ -254,8 +254,14 @@
           }
           return;
         }
+        const preset = global.SezarFeatures?.ScreenPrefs?.getPreset?.(opts.quality) || { width: 1920, height: 1080, frameRate: 30, maxBitrate: 1_800_000 };
+        self._screenQualityPreset = preset;
         const stream = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
+          video: {
+            width: { ideal: preset.width, max: preset.width },
+            height: { ideal: preset.height, max: preset.height },
+            frameRate: { ideal: preset.frameRate, max: preset.frameRate },
+          },
           selfBrowserSurface: 'exclude',
           systemAudio: 'include',
           audio: opts.audio ? { echoCancellation: true, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false } : false,
@@ -298,9 +304,10 @@
         const isRelay = this.transportMode === 'tcp' || this.transportMode === 'tls';
         if (sender.track.kind === 'video') {
           if (source === LK().Track.Source.ScreenShare) {
-            params.encodings[0].maxBitrate = isRelay ? 1_100_000 : 1_600_000;
-            params.encodings[0].maxFramerate = 15;
-            params.degradationPreference = 'maintain-resolution';
+            const p = this._screenQualityPreset || global.SezarFeatures?.ScreenPrefs?.getPreset?.() || { maxBitrate: 1_800_000, frameRate: 30, id: 'medium' };
+            params.encodings[0].maxBitrate = isRelay ? Math.min(p.maxBitrate, 2_200_000) : p.maxBitrate;
+            params.encodings[0].maxFramerate = p.frameRate;
+            params.degradationPreference = p.id === 'low' ? 'maintain-resolution' : 'balanced';
           } else {
             params.encodings[0].maxBitrate = isRelay ? 550_000 : 850_000;
             params.encodings[0].maxFramerate = isRelay ? 20 : 24;
