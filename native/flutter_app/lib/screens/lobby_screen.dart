@@ -14,6 +14,7 @@ import '../widgets/sezar_icon.dart';
 import '../widgets/sezar_select.dart';
 import '../widgets/sezar_titlebar.dart';
 import '../widgets/sezar_toast.dart';
+import 'room_screen.dart';
 
 class LobbyUser {
   final String id;
@@ -129,7 +130,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
   IncomingCallData? _incomingCall;
   String? _outgoingCallId;
   String? _outgoingTargetName;
+  String? _outgoingRoom;
+  String? _outgoingRoomKey;
+  String _outgoingEngine = 'livekit';
+  String _outgoingTransportMode = 'auto';
   bool _outgoingVideo = false;
+  RoomSessionConfig? _activeRoom;
 
   String get _cipherLabel => _keySize == 128 ? 'AES-128-GCM' : 'AES-256-GCM';
   String get _effectiveTransport => _transportForced ? _transportDefault : (_transportOverride.isNotEmpty ? _transportOverride : _transportDefault);
@@ -295,11 +301,23 @@ class _LobbyScreenState extends State<LobbyScreen> {
         }
       case 'call:accepted':
         if (_outgoingCallId == ev['callId']) {
-          showSezarToast(context, '${ev['byName'] ?? 'User'} answered — syncing room (${ev['engine']})…', kind: SezarToastKind.ok);
+          final room = _outgoingRoom ?? ev['room']?.toString() ?? 'team-room';
+          final eng = ev['engine']?.toString() ?? _outgoingEngine;
+          final tmode = ev['transportMode']?.toString() ?? _outgoingTransportMode;
+          final key = _outgoingRoomKey ?? '';
+          final vid = _outgoingVideo;
           setState(() {
             _outgoingCallId = null;
             _outgoingTargetName = null;
+            _outgoingRoom = null;
           });
+          _enterRoom(
+            roomId: room,
+            engine: eng,
+            transportMode: tmode,
+            roomKey: key,
+            video: vid,
+          );
         }
     }
   }
@@ -430,6 +448,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
     setState(() {
       _outgoingCallId = res['data']['call']['id']?.toString();
       _outgoingTargetName = peer.displayName;
+      _outgoingRoom = res['data']['call']['room']?.toString();
+      _outgoingRoomKey = res['data']['roomKey']?.toString();
+      _outgoingEngine = _engine;
+      _outgoingTransportMode = _effectiveTransport;
       _outgoingVideo = video;
     });
   }
@@ -459,10 +481,64 @@ class _LobbyScreenState extends State<LobbyScreen> {
       setState(() {
         _outgoingCallId = (calls.first as Map)['callId']?.toString();
         _outgoingTargetName = group.name;
+        _outgoingRoom = res['data']['room']?.toString();
+        _outgoingRoomKey = res['data']['roomKey']?.toString();
+        _outgoingEngine = res['data']['engine']?.toString() ?? group.engine;
+        _outgoingTransportMode = res['data']['transportMode']?.toString() ?? group.transportMode;
         _outgoingVideo = video;
       });
     }
     showSezarToast(context, 'Ringing ${calls.length} member(s)…', kind: SezarToastKind.ok);
+  }
+
+  Future<void> _enterRoom({
+    required String roomId,
+    required String engine,
+    required String transportMode,
+    required String roomKey,
+    bool video = false,
+  }) async {
+    final displayName = _user?.displayName ?? (_guestNameCtrl.text.trim().isNotEmpty ? _guestNameCtrl.text.trim() : 'Guest');
+    var effectiveKey = roomKey;
+    if (effectiveKey.isEmpty) {
+      final kRes = await _bridge.call('crypto.gen_passphrase');
+      if (kRes['ok'] == true) effectiveKey = kRes['data']['passphrase']?.toString() ?? '';
+    }
+    final res = await _bridge.call('media.connect', {
+      'room': roomId,
+      'name': displayName,
+      'engine': engine,
+      'transportMode': transportMode,
+      'passphrase': effectiveKey,
+      'mic': _micOn,
+      'cam': video || _camOn,
+    });
+    if (!mounted) return;
+    if (res['ok'] != true) {
+      showSezarToast(context, res['error']?.toString() ?? 'Could not connect to room.', kind: SezarToastKind.err);
+      return;
+    }
+    final d = (res['data'] as Map).cast<String, dynamic>();
+    setState(() {
+      _activeRoom = RoomSessionConfig(
+        roomId: d['room']?.toString() ?? roomId,
+        displayName: displayName,
+        serverUrl: _serverCtrl.text.trim(),
+        engine: d['engine']?.toString() ?? engine,
+        transportMode: d['transportMode']?.toString() ?? transportMode,
+        roomKey: effectiveKey,
+        e2eeKeySize: (d['e2eeKeySize'] as num?)?.toInt() ?? _keySize,
+        sasCode: d['sas']?.toString() ?? '---- ---- ---- ----',
+        localIdentity: d['identity']?.toString() ?? 'local',
+        isHost: d['isHost'] == true,
+        locked: d['locked'] == true,
+        maxParticipants: (d['maxParticipants'] as num?)?.toInt() ?? _maxParticipants,
+        initialMicOn: _micOn,
+        initialCamOn: video || _camOn,
+        initialScreenQuality: _screenQuality,
+        initialMirrorShield: _mirrorShield,
+      );
+    });
   }
 
   Future<void> _openRoomEditor({required bool isGroupCall, HubRoom? editing}) async {
@@ -639,6 +715,20 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_activeRoom != null) {
+      return RoomScreen(
+        session: _activeRoom!,
+        themeMode: widget.themeMode,
+        onThemeModeChanged: widget.onThemeModeChanged,
+        bridge: _bridge,
+        onLeave: () {
+          if (mounted) {
+            setState(() => _activeRoom = null);
+            _refreshHub();
+          }
+        },
+      );
+    }
     final c = SezarColors.of(context);
     return Scaffold(
       backgroundColor: c.bgBase,
@@ -701,14 +791,23 @@ class _LobbyScreenState extends State<LobbyScreen> {
                   _engine = ic.engine;
                 });
                 await _bridge.call('calls.answer', {'callId': ic.callId});
+                String roomKey = '';
                 if (ic.keyEnvelope != null) {
-                  await _bridge.call('crypto.unwrap_room_key', {'roomId': ic.room, 'keyEnvelope': ic.keyEnvelope});
+                  final kRes = await _bridge.call('crypto.unwrap_room_key', {
+                    'roomId': ic.room,
+                    'keyEnvelope': ic.keyEnvelope,
+                  });
+                  if (kRes['ok'] == true) {
+                    roomKey = kRes['data']['roomKey']?.toString() ?? '';
+                  }
                 }
-                if (!context.mounted) return;
-                showSezarToast(
-                  context,
-                  'Synced to ${ic.room} (${ic.engine.toUpperCase()} · ${ic.transportMode.toUpperCase()}) — ready for Phase 3 media.',
-                  kind: SezarToastKind.ok,
+                if (!mounted) return;
+                await _enterRoom(
+                  roomId: ic.room,
+                  engine: ic.engine,
+                  transportMode: ic.transportMode,
+                  roomKey: roomKey,
+                  video: ic.video,
                 );
               },
             ),
@@ -1134,7 +1233,20 @@ class _LobbyScreenState extends State<LobbyScreen> {
         const SizedBox(height: 10),
         SezarButton(
           variant: SezarButtonVariant.primary,
-          onPressed: () => showSezarToast(context, 'Media join activates in Phase 3 (LiveKit/TURN adapters).', kind: SezarToastKind.info),
+          onPressed: () {
+            final room = _guestRoomCtrl.text.trim();
+            if (room.isEmpty) {
+              showSezarToast(context, 'Enter a room ID.', kind: SezarToastKind.err);
+              return;
+            }
+            _enterRoom(
+              roomId: room,
+              engine: _engine,
+              transportMode: _effectiveTransport,
+              roomKey: _guestKeyCtrl.text.trim(),
+              video: _camOn,
+            );
+          },
           child: const Center(child: Text('Join Webinar')),
         ),
       ],
@@ -1491,10 +1603,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
               SezarButton(
                 compact: true,
                 variant: SezarButtonVariant.primary,
-                onPressed: () => showSezarToast(
-                  context,
-                  'Joining #${r.id} (${r.activeEngine.toUpperCase()} · ${r.activeTransportMode.toUpperCase()}) — media opens in Phase 3.',
-                  kind: SezarToastKind.ok,
+                onPressed: () => _enterRoom(
+                  roomId: r.id,
+                  engine: r.activeEngine,
+                  transportMode: r.activeTransportMode,
+                  roomKey: '',
+                  video: _camOn,
                 ),
                 child: const Text('Join Webinar'),
               ),

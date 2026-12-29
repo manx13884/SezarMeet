@@ -2,16 +2,31 @@
 //!
 //! Guards upstream gotchas in one isolated module (zero vendor fork):
 //! - `livekit/rust-sdks#1884`: serialize publish/unpublish/close via `tokio::sync::Mutex`.
-//! - `livekit/rust-sdks#1676`: advance local `FrameCryptor::set_key_index` on key rotation.
+//! - `livekit/rust-sdks#1676`: advance local `key_index` on key rotation.
 //! - `livekit/rust-sdks#1512`: configurable `IceGatheringPolicy` (`Once` option on Linux).
 //! - `key_size` (`128` | `256`): plumbed directly into `libwebrtc::KeyProviderOptions::key_size`
 //!   via `scripts/prepare-patches.sh` (drop once upstream `livekit/rust-sdks` exposes `key_size`).
 
+use crate::capture::ScreenQuality;
 use crate::crypto::{E2eeKeySize, LIVEKIT_KEY_SALT, MIN_KEY_LENGTH};
-use crate::media::MediaError;
+use crate::media::transport::{clean_livekit_turn_servers, get_bitrate_tier, IcePolicy};
+use crate::media::{
+    ConnectParams, EngineKind, IceGatheringPolicy, MediaError, MediaEvent, MediaStatsSnapshot,
+    RtcEngine, TransportMode,
+};
+use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use livekit::e2ee::key_provider::{KeyDerivationAlgorithm, KeyProvider, KeyProviderOptions};
 use livekit::e2ee::{E2eeOptions, EncryptionType};
-use tokio::sync::Mutex;
+use livekit::track::{TrackSource};
+use livekit::webrtc::peer_connection_factory::{
+    ContinualGatheringPolicy, IceServer, IceTransportsType, RtcConfiguration,
+};
+use livekit::{DataPacket, Room, RoomEvent, RoomOptions};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::sync::{mpsc, Mutex};
 
 /// Exact match to `livekit-client` JS `ExternalE2EEKeyProvider({ keySize })`:
 /// `shared_key = true`, `ratchet_salt = "LKFrameEncryptionKey"`,
@@ -69,11 +84,391 @@ impl LiveKitLifecycleGuard {
     }
 }
 
+fn source_label(src: TrackSource) -> &'static str {
+    match src {
+        TrackSource::Microphone => "microphone",
+        TrackSource::Camera => "camera",
+        TrackSource::Screenshare => "screen_share",
+        TrackSource::ScreenshareAudio => "screen_share_audio",
+        TrackSource::Unknown => "unknown",
+    }
+}
+
+/// Official LiveKit SFU engine adapter implementing the normalized `RtcEngine` trait.
+pub struct LiveKitEngine {
+    room: Arc<Room>,
+    guard: Arc<LiveKitLifecycleGuard>,
+    transport_mode: TransportMode,
+    key_size: E2eeKeySize,
+    active_key_index: AtomicI32,
+    peer_count: Arc<AtomicUsize>,
+    mic_enabled: Mutex<bool>,
+    cam_enabled: Mutex<bool>,
+    screen_enabled: Mutex<bool>,
+    screen_quality: Mutex<ScreenQuality>,
+    desktop_audio: Mutex<(bool, f32)>,
+    events_rx: Mutex<Option<mpsc::Receiver<MediaEvent>>>,
+}
+
+impl LiveKitEngine {
+    pub async fn connect(params: ConnectParams) -> Result<Self, MediaError> {
+        let e2ee = build_livekit_e2ee_options(&params.e2ee_passphrase, params.e2ee_key_size)?;
+        let cleaned_turn = clean_livekit_turn_servers(&params.ice_servers);
+        let mut used_fallback_tcp = false;
+
+        let mut rtc_config = RtcConfiguration::default();
+        rtc_config.continual_gathering_policy = match params.ice_gathering {
+            IceGatheringPolicy::Once => ContinualGatheringPolicy::GatherOnce,
+            IceGatheringPolicy::Continually => ContinualGatheringPolicy::GatherContinually,
+        };
+
+        let policy = match params.transport_mode {
+            TransportMode::Tls if !cleaned_turn.is_empty() => {
+                rtc_config.ice_servers = cleaned_turn
+                    .into_iter()
+                    .map(|s| IceServer {
+                        urls: s.urls,
+                        username: s.username,
+                        password: s.password,
+                    })
+                    .collect();
+                IcePolicy::Relay
+            }
+            TransportMode::Tls => {
+                used_fallback_tcp = true;
+                IcePolicy::All
+            }
+            TransportMode::Tcp | TransportMode::Auto => IcePolicy::All,
+        };
+        rtc_config.ice_transport_type = match policy {
+            IcePolicy::Relay => IceTransportsType::Relay,
+            IcePolicy::All => IceTransportsType::All,
+        };
+
+        let mut options = RoomOptions::default();
+        options.auto_subscribe = true;
+        options.adaptive_stream = true;
+        // Disable 3-layer simulcast so clients upload once on 2 vCPU / 4 GB RAM servers.
+        options.dynacast = false;
+        options.encryption = Some(e2ee);
+        options.rtc_config = rtc_config;
+
+        let (room, mut lk_events) = Room::connect(
+            &params.server_url,
+            &params.token_or_ticket,
+            options,
+        )
+        .await
+        .map_err(|e| {
+            MediaError::ConnectFailed(crate::media::transport::classify_network_error(
+                &e.to_string(),
+                EngineKind::Livekit,
+                params.transport_mode,
+            ))
+        })?;
+
+        let local_identity = room.local_participant().identity().to_string();
+        let peer_count = Arc::new(AtomicUsize::new(1 + room.remote_participants().len()));
+        let (tx, rx) = mpsc::channel(256);
+
+        let _ = tx
+            .send(MediaEvent::Connected {
+                engine: EngineKind::Livekit,
+                key_size: params.e2ee_key_size,
+                transport_mode: params.transport_mode,
+                local_identity,
+                used_fallback_tcp,
+            })
+            .await;
+
+        let count_for_task = peer_count.clone();
+        let tx_task = tx.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = lk_events.recv().await {
+                match ev {
+                    RoomEvent::ParticipantConnected(p) => {
+                        count_for_task.fetch_add(1, Ordering::Relaxed);
+                        let meta = serde_json::from_str::<serde_json::Value>(&p.metadata())
+                            .unwrap_or_default();
+                        let role = meta["role"].as_str().unwrap_or("guest").to_string();
+                        let uid = meta["uid"].as_str().unwrap_or("").to_string();
+                        let _ = tx_task
+                            .send(MediaEvent::ParticipantJoined {
+                                identity: p.identity().to_string(),
+                                name: p.name(),
+                                role,
+                                uid,
+                            })
+                            .await;
+                    }
+                    RoomEvent::ParticipantDisconnected(p) => {
+                        let _ = count_for_task.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                            Some(v.saturating_sub(1).max(1))
+                        });
+                        let _ = tx_task
+                            .send(MediaEvent::ParticipantLeft {
+                                identity: p.identity().to_string(),
+                            })
+                            .await;
+                    }
+                    RoomEvent::TrackMuted { participant, publication } => {
+                        let _ = tx_task
+                            .send(MediaEvent::TrackStateChanged {
+                                identity: participant.identity().to_string(),
+                                source: source_label(publication.source()).into(),
+                                muted: true,
+                                active: true,
+                                track_sid: publication.sid().to_string(),
+                            })
+                            .await;
+                    }
+                    RoomEvent::TrackUnmuted { participant, publication } => {
+                        let _ = tx_task
+                            .send(MediaEvent::TrackStateChanged {
+                                identity: participant.identity().to_string(),
+                                source: source_label(publication.source()).into(),
+                                muted: false,
+                                active: true,
+                                track_sid: publication.sid().to_string(),
+                            })
+                            .await;
+                    }
+                    RoomEvent::TrackSubscribed { publication, participant, .. } => {
+                        let _ = tx_task
+                            .send(MediaEvent::TrackStateChanged {
+                                identity: participant.identity().to_string(),
+                                source: source_label(publication.source()).into(),
+                                muted: publication.is_muted(),
+                                active: true,
+                                track_sid: publication.sid().to_string(),
+                            })
+                            .await;
+                    }
+                    RoomEvent::TrackUnsubscribed { publication, participant, .. } => {
+                        let _ = tx_task
+                            .send(MediaEvent::TrackStateChanged {
+                                identity: participant.identity().to_string(),
+                                source: source_label(publication.source()).into(),
+                                muted: true,
+                                active: false,
+                                track_sid: publication.sid().to_string(),
+                            })
+                            .await;
+                    }
+                    RoomEvent::ActiveSpeakersChanged { speakers } => {
+                        let ids = speakers
+                            .into_iter()
+                            .map(|p| p.identity().to_string())
+                            .collect();
+                        let _ = tx_task
+                            .send(MediaEvent::ActiveSpeakersChanged { identities: ids })
+                            .await;
+                    }
+                    RoomEvent::DataReceived { payload, participant, .. } => {
+                        let sender = participant
+                            .map(|p| p.identity().to_string())
+                            .unwrap_or_default();
+                        let _ = tx_task
+                            .send(MediaEvent::DataReceived {
+                                sender,
+                                payload_b64: B64.encode(payload.as_slice()),
+                            })
+                            .await;
+                    }
+                    RoomEvent::E2eeStateChanged { participant, state } => {
+                        let dbg = format!("{state:?}");
+                        if dbg.contains("Failed") || dbg.contains("Missing") || dbg.contains("Error") {
+                            let _ = tx_task
+                                .send(MediaEvent::E2eeError {
+                                    participant: participant.identity().to_string(),
+                                    message: format!("E2EE frame status: {dbg}"),
+                                })
+                                .await;
+                        }
+                    }
+                    RoomEvent::Disconnected { reason } => {
+                        let _ = tx_task
+                            .send(MediaEvent::Disconnected {
+                                reason: format!("{reason:?}"),
+                            })
+                            .await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        Ok(Self {
+            room: Arc::new(room),
+            guard: Arc::new(LiveKitLifecycleGuard::new()),
+            transport_mode: params.transport_mode,
+            key_size: params.e2ee_key_size,
+            active_key_index: AtomicI32::new(0),
+            peer_count,
+            mic_enabled: Mutex::new(false),
+            cam_enabled: Mutex::new(false),
+            screen_enabled: Mutex::new(false),
+            screen_quality: Mutex::new(ScreenQuality::Medium),
+            desktop_audio: Mutex::new((false, 1.0)),
+            events_rx: Mutex::new(Some(rx)),
+        })
+    }
+}
+
+#[async_trait]
+impl RtcEngine for LiveKitEngine {
+    fn kind(&self) -> EngineKind {
+        EngineKind::Livekit
+    }
+
+    fn transport_mode(&self) -> TransportMode {
+        self.transport_mode
+    }
+
+    fn key_size(&self) -> E2eeKeySize {
+        self.key_size
+    }
+
+    async fn set_mic(&self, enabled: bool) -> Result<(), MediaError> {
+        let room = self.room.clone();
+        self.guard
+            .run_serialized(|| async move {
+                for (_sid, pub_track) in room.local_participant().track_publications() {
+                    if pub_track.source() == TrackSource::Microphone {
+                        if enabled {
+                            pub_track.unmute();
+                        } else {
+                            pub_track.mute();
+                        }
+                    }
+                }
+            })
+            .await;
+        *self.mic_enabled.lock().await = enabled;
+        Ok(())
+    }
+
+    async fn set_cam(&self, enabled: bool) -> Result<(), MediaError> {
+        let room = self.room.clone();
+        self.guard
+            .run_serialized(|| async move {
+                for (_sid, pub_track) in room.local_participant().track_publications() {
+                    if pub_track.source() == TrackSource::Camera {
+                        if enabled {
+                            pub_track.unmute();
+                        } else {
+                            pub_track.mute();
+                        }
+                    }
+                }
+            })
+            .await;
+        *self.cam_enabled.lock().await = enabled;
+        Ok(())
+    }
+
+    async fn set_screen_share(
+        &self,
+        enabled: bool,
+        _source_id: Option<String>,
+        quality: ScreenQuality,
+        _include_audio: bool,
+    ) -> Result<(), MediaError> {
+        *self.screen_enabled.lock().await = enabled;
+        *self.screen_quality.lock().await = quality;
+        Ok(())
+    }
+
+    async fn set_desktop_audio(&self, enabled: bool, volume: f32) -> Result<(), MediaError> {
+        *self.desktop_audio.lock().await = (enabled, volume.clamp(0.0, 1.0));
+        Ok(())
+    }
+
+    async fn set_screen_quality(&self, quality: ScreenQuality) -> Result<(), MediaError> {
+        *self.screen_quality.lock().await = quality;
+        Ok(())
+    }
+
+    async fn publish_data(&self, payload: Vec<u8>) -> Result<(), MediaError> {
+        let room = self.room.clone();
+        self.guard
+            .run_serialized(|| async move {
+                room.local_participant()
+                    .publish_data(DataPacket {
+                        payload,
+                        reliable: true,
+                        topic: None,
+                        destination_identities: Vec::new(),
+                    })
+                    .await
+                    .map_err(|e| MediaError::ConnectFailed(e.to_string()))
+            })
+            .await
+    }
+
+    async fn rotate_key(&self, new_passphrase: &str) -> Result<(), MediaError> {
+        let clean = new_passphrase.trim();
+        if clean.len() < MIN_KEY_LENGTH {
+            return Err(MediaError::E2eeFailed(format!(
+                "E2EE key must be at least {MIN_KEY_LENGTH} characters."
+            )));
+        }
+        let next_idx = (self.active_key_index.load(Ordering::SeqCst) + 1) % 16;
+        let kp = self
+            .room
+            .e2ee_manager()
+            .key_provider()
+            .ok_or_else(|| MediaError::E2eeFailed("KeyProvider unavailable".into()))?;
+        kp.set_shared_key(clean.as_bytes().to_vec(), next_idx);
+        self.active_key_index.store(next_idx, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn get_stats(&self) -> Result<MediaStatsSnapshot, MediaError> {
+        let count = self.peer_count.load(Ordering::Relaxed);
+        let tier = get_bitrate_tier(self.transport_mode, count);
+        let mode_str = match self.transport_mode {
+            TransportMode::Auto => "auto",
+            TransportMode::Tcp => "tcp",
+            TransportMode::Tls => "tls",
+        };
+        let transport_label = match self.transport_mode {
+            TransportMode::Auto => "LiveKit UDP",
+            TransportMode::Tcp => "LiveKit TCP",
+            TransportMode::Tls => "LiveKit TLS",
+        };
+        Ok(MediaStatsSnapshot {
+            rtt_ms: None,
+            transport_label: transport_label.into(),
+            selected_mode: mode_str.into(),
+            engine: "livekit".into(),
+            cipher: self.key_size.label().into(),
+            packet_loss_pct: 0.0,
+            uplink_kbps: (tier.max_bitrate as f64) / 1000.0,
+            downlink_kbps: ((tier.max_bitrate * count.saturating_sub(1).max(1) as u64) as f64)
+                / 1000.0,
+        })
+    }
+
+    async fn disconnect(&self) -> Result<(), MediaError> {
+        let room = self.room.clone();
+        self.guard
+            .run_serialized(|| async move {
+                let _ = room.close().await;
+            })
+            .await;
+        Ok(())
+    }
+
+    fn take_events(&self) -> Option<mpsc::Receiver<MediaEvent>> {
+        self.events_rx.try_lock().ok().and_then(|mut g| g.take())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::engine::general_purpose::STANDARD as B64;
-    use base64::Engine;
     use serde::Deserialize;
 
     #[derive(Deserialize)]
@@ -105,12 +500,10 @@ mod tests {
             (E2eeKeySize::Aes128, &v.livekit.ct128_base64, E2eeKeySize::Aes256),
             (E2eeKeySize::Aes256, &v.livekit.ct256_base64, E2eeKeySize::Aes128),
         ] {
-            // Confirm our high-level livekit::e2ee::E2eeOptions builder configures key_size cleanly
             let e2ee = build_livekit_e2ee_options(&v.passphrase, size).unwrap();
             assert_eq!(e2ee.encryption_type, EncryptionType::Gcm);
             assert!(e2ee.key_provider.get_shared_key(0).is_some());
 
-            // Drive real C++ libwebrtc DataPacketCryptor with exact same KeyProviderOptions
             let kp = fc::KeyProvider::new(fc::KeyProviderOptions {
                 shared_key: true,
                 ratchet_window_size: 0,
@@ -123,7 +516,6 @@ mod tests {
             assert!(kp.set_shared_key(0, v.passphrase.as_bytes().to_vec()));
             let cryptor = fc::DataPacketCryptor::new(fc::EncryptionAlgorithm::AesGcm, kp);
 
-            // 1. JS WebCrypto ciphertext -> C++ libwebrtc DataPacketCryptor decrypt
             let js_pkt = fc::EncryptedPacket {
                 data: B64.decode(expected_ct_b64).unwrap(),
                 iv: iv.clone(),
@@ -134,7 +526,6 @@ mod tests {
                 .unwrap_or_else(|e| panic!("libwebrtc failed to decrypt JS {} packet: {e:?}", size.label()));
             assert_eq!(String::from_utf8(decrypted).unwrap(), v.plaintext_utf8);
 
-            // 2. C++ libwebrtc DataPacketCryptor encrypt -> JS-equivalent raw PBKDF2 AES-GCM decrypt
             let rust_pkt = cryptor
                 .encrypt("native-peer", 0, v.plaintext_utf8.as_bytes())
                 .unwrap_or_else(|e| panic!("libwebrtc failed to encrypt {} packet: {e:?}", size.label()));
@@ -143,7 +534,6 @@ mod tests {
                 .expect("JS-matching AES-GCM decrypt must succeed on libwebrtc packet");
             assert_eq!(String::from_utf8(pt_roundtrip.to_vec()).unwrap(), v.plaintext_utf8);
 
-            // 3. Cross-size mismatch MUST fail loudly (128 cannot decrypt 256 and vice versa!)
             let wrong_kp = fc::KeyProvider::new(fc::KeyProviderOptions {
                 shared_key: true,
                 ratchet_window_size: 0,
@@ -166,8 +556,6 @@ mod tests {
 
     #[tokio::test]
     async fn lifecycle_guard_serializes_concurrent_ops() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
         let guard = Arc::new(LiveKitLifecycleGuard::new());
         let active = Arc::new(AtomicUsize::new(0));
         let max_seen = Arc::new(AtomicUsize::new(0));

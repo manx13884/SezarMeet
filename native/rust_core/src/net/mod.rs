@@ -572,6 +572,49 @@ impl ApiClient {
         Ok((val, E2eeKeySize::from_bits(ks_bits)?))
     }
 
+    // ==================== HOST MODERATION ====================
+    pub async fn host_lock(&self, host_token: &str, locked: bool) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            "/api/host/lock",
+            Some(host_token),
+            Some(json!({ "locked": locked })),
+        )
+        .await
+    }
+
+    pub async fn host_mute(
+        &self,
+        host_token: &str,
+        identity: &str,
+        track_sid: Option<&str>,
+        muted: bool,
+    ) -> Result<Value, NetError> {
+        let mut body = json!({ "identity": identity, "muted": muted });
+        if let Some(sid) = track_sid {
+            if !sid.is_empty() {
+                body["trackSid"] = Value::String(sid.to_string());
+            }
+        }
+        self.request_json(Method::POST, "/api/host/mute", Some(host_token), Some(body))
+            .await
+    }
+
+    pub async fn host_mute_all(&self, host_token: &str) -> Result<Value, NetError> {
+        self.request_json(Method::POST, "/api/host/mute-all", Some(host_token), Some(json!({})))
+            .await
+    }
+
+    pub async fn host_kick(&self, host_token: &str, identity: &str) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            "/api/host/kick",
+            Some(host_token),
+            Some(json!({ "identity": identity })),
+        )
+        .await
+    }
+
     // ==================== /events WS (BEARER HEADER) ====================
     pub async fn connect_events_ws(
         &self,

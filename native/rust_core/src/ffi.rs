@@ -7,9 +7,21 @@
 //! - All Rust panics are caught with `std::panic::catch_unwind` at the FFI boundary.
 
 use crate::auth::{AuthStore, MemoryKeystore, OsKeyringStore};
+use crate::capture::{
+    discover_loopback_exclusion, list_media_devices, list_sources, set_window_display_affinity,
+    MirrorShieldMode, ScreenQuality,
+};
 use crate::crypto::{
     compute_safety_code, encrypt_direct_message, unwrap_room_key,
-    wrap_room_key, PrivateJwk, PublicJwk, RoomKeyEnvelope,
+    wrap_room_key, E2eeKeySize, PrivateJwk, PublicJwk, RoomKeyEnvelope,
+};
+use crate::media::escalation::{evaluate_peer_count_escalation, EscalationContext};
+use crate::media::last_two_hangup::{LastTwoTracker, LeaveAction};
+use crate::media::livekit_adapter::LiveKitEngine;
+use crate::media::turn_mesh_adapter::TurnMeshEngine;
+use crate::media::{
+    ConnectParams, EngineKind, IceGatheringPolicy, IceServerConfig, MediaEvent, RtcEngine,
+    TransportMode,
 };
 use crate::net::{ApiClient, EventsWsHandle, ServerConfig, UserProfile};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -18,9 +30,26 @@ use rand::RngCore;
 use serde_json::{json, Value};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::runtime::Runtime;
+
+#[derive(Clone)]
+struct MediaPrefs {
+    screen_quality: ScreenQuality,
+    mirror_shield: MirrorShieldMode,
+    os_exclude: bool,
+}
+
+impl Default for MediaPrefs {
+    fn default() -> Self {
+        Self {
+            screen_quality: ScreenQuality::Medium,
+            mirror_shield: MirrorShieldMode::Blur,
+            os_exclude: false,
+        }
+    }
+}
 
 enum StoreBackend {
     Os(AuthStore<OsKeyringStore>),
@@ -78,12 +107,17 @@ struct CoreState {
     client: Mutex<Option<ApiClient>>,
     config: Mutex<Option<ServerConfig>>,
     session_token: Mutex<Option<String>>,
+    host_token: Mutex<Option<String>>,
     user: Mutex<Option<UserProfile>>,
     identity: Mutex<Option<(PrivateJwk, PublicJwk)>>,
     events_ws: Mutex<Option<EventsWsHandle>>,
     events_tx: mpsc::Sender<String>,
     events_rx: Mutex<mpsc::Receiver<String>>,
     room_keys: Mutex<std::collections::HashMap<String, String>>,
+    media_engine: Mutex<Option<Arc<dyn RtcEngine>>>,
+    media_prefs: Mutex<MediaPrefs>,
+    escalation_ctx: Mutex<Option<EscalationContext>>,
+    last_two: Arc<Mutex<LastTwoTracker>>,
 }
 
 static CORE: OnceLock<CoreState> = OnceLock::new();
@@ -100,14 +134,62 @@ fn core() -> &'static CoreState {
             client: Mutex::new(None),
             config: Mutex::new(None),
             session_token: Mutex::new(None),
+            host_token: Mutex::new(None),
             user: Mutex::new(None),
             identity: Mutex::new(None),
             events_ws: Mutex::new(None),
             events_tx,
             events_rx: Mutex::new(events_rx),
             room_keys: Mutex::new(std::collections::HashMap::new()),
+            media_engine: Mutex::new(None),
+            media_prefs: Mutex::new(MediaPrefs::default()),
+            escalation_ctx: Mutex::new(None),
+            last_two: Arc::new(Mutex::new(LastTwoTracker::new(true))),
         }
     })
+}
+
+fn parse_engine_kind(s: &str) -> EngineKind {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "turn" => EngineKind::Turn,
+        "p2p" => EngineKind::P2p,
+        _ => EngineKind::Livekit,
+    }
+}
+
+fn parse_transport_mode(s: &str) -> TransportMode {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "tcp" => TransportMode::Tcp,
+        "tls" => TransportMode::Tls,
+        _ => TransportMode::Auto,
+    }
+}
+
+fn parse_ice_servers(val: Option<&Value>) -> Vec<IceServerConfig> {
+    let Some(arr) = val.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let urls = match item.get("urls") {
+                Some(Value::Array(list)) => list
+                    .iter()
+                    .filter_map(|u| u.as_str().map(str::to_string))
+                    .collect::<Vec<_>>(),
+                Some(Value::String(s)) => vec![s.clone()],
+                _ => Vec::new(),
+            };
+            if urls.is_empty() {
+                None
+            } else {
+                Some(IceServerConfig {
+                    urls,
+                    username: item["username"].as_str().unwrap_or("").to_string(),
+                    password: item["password"].as_str().unwrap_or("").to_string(),
+                })
+            }
+        })
+        .collect()
 }
 
 fn gen_passphrase() -> String {
@@ -669,6 +751,428 @@ fn dispatch(req: Value) -> Result<Value, String> {
                 c.room_keys.lock().unwrap().insert(rid.to_string(), key.clone());
             }
             Ok(json!({ "roomKey": key }))
+        }
+        "invites.create" => {
+            let client = get_client(c)?;
+            let host_tok = c
+                .host_token
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "Host permissions required to create invites.".to_string())?;
+            c.runtime
+                .block_on(client.create_invite(&host_tok, req["body"].clone()))
+                .map_err(|e| e.to_string())
+        }
+        "invites.list" => {
+            let client = get_client(c)?;
+            let host_tok = c
+                .host_token
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "Host permissions required.".to_string())?;
+            c.runtime
+                .block_on(client.list_invites(&host_tok))
+                .map_err(|e| e.to_string())
+        }
+        "invites.revoke" => {
+            let client = get_client(c)?;
+            let host_tok = c
+                .host_token
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "Host permissions required.".to_string())?;
+            let id = req["id"].as_str().unwrap_or("");
+            c.runtime
+                .block_on(client.revoke_invite(&host_tok, id))
+                .map_err(|e| e.to_string())
+        }
+        "host.lock" => {
+            let client = get_client(c)?;
+            let host_tok = c
+                .host_token
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "Host permissions required.".to_string())?;
+            let locked = req["locked"].as_bool().unwrap_or(false);
+            c.runtime
+                .block_on(client.host_lock(&host_tok, locked))
+                .map_err(|e| e.to_string())
+        }
+        "host.mute" => {
+            let client = get_client(c)?;
+            let host_tok = c
+                .host_token
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "Host permissions required.".to_string())?;
+            let identity = req["identity"].as_str().unwrap_or("");
+            let track_sid = req["trackSid"].as_str();
+            let muted = req["muted"].as_bool().unwrap_or(true);
+            c.runtime
+                .block_on(client.host_mute(&host_tok, identity, track_sid, muted))
+                .map_err(|e| e.to_string())
+        }
+        "host.mute_all" => {
+            let client = get_client(c)?;
+            let host_tok = c
+                .host_token
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "Host permissions required.".to_string())?;
+            c.runtime
+                .block_on(client.host_mute_all(&host_tok))
+                .map_err(|e| e.to_string())
+        }
+        "host.kick" => {
+            let client = get_client(c)?;
+            let host_tok = c
+                .host_token
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "Host permissions required.".to_string())?;
+            let identity = req["identity"].as_str().unwrap_or("");
+            c.runtime
+                .block_on(client.host_kick(&host_tok, identity))
+                .map_err(|e| e.to_string())
+        }
+        "media.list_capture_sources" => {
+            let sources = list_sources();
+            Ok(json!({ "sources": sources }))
+        }
+        "media.list_devices" => {
+            let devices = list_media_devices();
+            Ok(json!({ "devices": devices }))
+        }
+        "media.loopback_status" => {
+            let plan = discover_loopback_exclusion();
+            Ok(serde_json::to_value(plan).map_err(|e| e.to_string())?)
+        }
+        "media.set_screen_quality" => {
+            let q = ScreenQuality::from_str_lossy(req["quality"].as_str().unwrap_or("medium"));
+            c.media_prefs.lock().unwrap().screen_quality = q;
+            if let Some(eng) = c.media_engine.lock().unwrap().clone() {
+                c.runtime.block_on(eng.set_screen_quality(q)).map_err(|e| e.to_string())?;
+            }
+            Ok(json!({ "quality": q, "preset": q.preset() }))
+        }
+        "media.set_mirror_shield" => {
+            let mode = MirrorShieldMode::from_str_lossy(req["mode"].as_str().unwrap_or("blur"));
+            c.media_prefs.lock().unwrap().mirror_shield = mode;
+            Ok(json!({ "mode": mode }))
+        }
+        "media.set_os_exclude" => {
+            let exclude = req["exclude"].as_bool().unwrap_or(false);
+            let hwnd = req["hwnd"].as_u64().unwrap_or(0) as usize;
+            c.media_prefs.lock().unwrap().os_exclude = exclude;
+            let applied = set_window_display_affinity(hwnd, exclude)?;
+            Ok(json!({ "exclude": exclude, "applied": applied }))
+        }
+        "media.connect" => {
+            // Disconnect any previous engine cleanly before joining.
+            if let Some(prev) = c.media_engine.lock().unwrap().take() {
+                let _ = c.runtime.block_on(prev.disconnect());
+            }
+            let client = get_client(c)?;
+            let tok = c.session_token.lock().unwrap().clone();
+            let room = req["room"].as_str().unwrap_or("").trim().to_string();
+            if room.is_empty() {
+                return Err("Room name is required.".into());
+            }
+            let display_name = req["name"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| c.user.lock().unwrap().as_ref().map(|u| u.display_name.clone()))
+                .unwrap_or_else(|| "Participant".into());
+            let engine_kind = parse_engine_kind(req["engine"].as_str().unwrap_or("livekit"));
+            let transport_mode = parse_transport_mode(req["transportMode"].as_str().unwrap_or("auto"));
+            let passphrase = req["passphrase"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| c.room_keys.lock().unwrap().get(&room).cloned())
+                .ok_or_else(|| "Missing E2EE room key.".to_string())?;
+            let invite_token = req["inviteToken"].as_str().unwrap_or("");
+            let last_two_enabled = req["lastTwoHangup"].as_bool().unwrap_or(true);
+
+            let mut session_body = json!({
+                "room": room,
+                "name": display_name,
+                "transportMode": match transport_mode {
+                    TransportMode::Auto => "auto",
+                    TransportMode::Tcp => "tcp",
+                    TransportMode::Tls => "tls",
+                },
+            });
+            if !invite_token.is_empty() {
+                session_body["inviteToken"] = Value::String(invite_token.to_string());
+            }
+            if engine_kind == EngineKind::P2p {
+                session_body["engine"] = Value::String("p2p".into());
+            }
+
+            let (session_val, key_size) = if engine_kind == EngineKind::Livekit {
+                c.runtime
+                    .block_on(client.request_livekit_token(tok.as_deref(), session_body))
+                    .map_err(|e| e.to_string())?
+            } else {
+                c.runtime
+                    .block_on(client.request_turn_session(tok.as_deref(), session_body))
+                    .map_err(|e| e.to_string())?
+            };
+
+            let server_url = if engine_kind == EngineKind::Livekit {
+                session_val["url"].as_str().unwrap_or("").to_string()
+            } else {
+                session_val["wsUrl"].as_str().unwrap_or("").to_string()
+            };
+            let token_or_ticket = if engine_kind == EngineKind::Livekit {
+                session_val["token"].as_str().unwrap_or("").to_string()
+            } else {
+                session_val["ticket"].as_str().unwrap_or("").to_string()
+            };
+            let local_identity = session_val["identity"].as_str().unwrap_or("local").to_string();
+            let role = session_val["role"].as_str().unwrap_or("guest").to_string();
+            let is_host = role == "host";
+            *c.host_token.lock().unwrap() = session_val["hostToken"].as_str().map(str::to_string);
+
+            let ice_servers = if engine_kind == EngineKind::Livekit {
+                parse_ice_servers(session_val["transport"].get("turnServers"))
+            } else {
+                parse_ice_servers(session_val.get("iceServers"))
+            };
+
+            let params = ConnectParams {
+                engine: engine_kind,
+                server_url,
+                token_or_ticket,
+                room_name: room.clone(),
+                local_identity: local_identity.clone(),
+                local_name: display_name.clone(),
+                role: role.clone(),
+                e2ee_passphrase: passphrase.clone(),
+                e2ee_key_size: key_size,
+                transport_mode,
+                ice_gathering: IceGatheringPolicy::Once,
+                ice_servers,
+            };
+
+            let eng: Arc<dyn RtcEngine> = if engine_kind == EngineKind::Livekit {
+                Arc::new(
+                    c.runtime
+                        .block_on(LiveKitEngine::connect(params))
+                        .map_err(|e| e.to_string())?,
+                )
+            } else {
+                Arc::new(
+                    c.runtime
+                        .block_on(TurnMeshEngine::connect(params))
+                        .map_err(|e| e.to_string())?,
+                )
+            };
+
+            c.last_two
+                .lock()
+                .unwrap()
+                .reset(&local_identity, last_two_enabled);
+            let esc_ctx = EscalationContext {
+                room_name: room.clone(),
+                engine: engine_kind,
+                transport_mode,
+                e2ee_passphrase: passphrase.clone(),
+                e2ee_key_size: key_size,
+                mic_enabled: req["mic"].as_bool().unwrap_or(true),
+                cam_enabled: req["cam"].as_bool().unwrap_or(false),
+                screen_sharing: false,
+                desktop_audio_enabled: false,
+                is_host,
+                role: role.clone(),
+                display_name,
+            };
+            *c.escalation_ctx.lock().unwrap() = Some(esc_ctx);
+            c.room_keys.lock().unwrap().insert(room.clone(), passphrase.clone());
+
+            if let Some(mut rx) = eng.take_events() {
+                let tx = c.events_tx.clone();
+                let lt = c.last_two.clone();
+                let cfg_snap = c.config.lock().unwrap().clone();
+                let lk_on = cfg_snap
+                    .as_ref()
+                    .and_then(|s| s.engines["livekit"]["enabled"].as_bool())
+                    .unwrap_or(true);
+                let turn_on = cfg_snap
+                    .as_ref()
+                    .and_then(|s| s.engines["turn"]["enabled"].as_bool())
+                    .unwrap_or(false);
+                let esc_snap_base = c.escalation_ctx.lock().unwrap().clone();
+                c.runtime.spawn(async move {
+                    while let Some(ev) = rx.recv().await {
+                        match &ev {
+                            MediaEvent::ParticipantJoined { identity, .. } => {
+                                let count = lt.lock().unwrap().on_participant_joined(identity);
+                                if let Some(ref base) = esc_snap_base {
+                                    if let Some(plan) = evaluate_peer_count_escalation(base, count, lk_on, turn_on) {
+                                        let _ = tx.send(json!({
+                                            "t": "media:escalationRequested",
+                                            "plan": plan,
+                                        }).to_string());
+                                    }
+                                }
+                            }
+                            MediaEvent::ParticipantLeft { identity } => {
+                                let (rem, action) = lt.lock().unwrap().on_participant_left(identity);
+                                if action == LeaveAction::TeardownLastTwo {
+                                    let _ = tx.send(json!({
+                                        "t": "media:roomClosed",
+                                        "reason": "last_two_hangup",
+                                        "remaining": rem,
+                                    }).to_string());
+                                }
+                            }
+                            _ => {}
+                        }
+                        if let Ok(mut val) = serde_json::to_value(&ev) {
+                            if let Some(obj) = val.as_object_mut() {
+                                let kind = obj
+                                    .get("type")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("event")
+                                    .to_string();
+                                obj.insert("t".into(), Value::String(format!("media:{kind}")));
+                            }
+                            if tx.send(val.to_string()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+
+            *c.media_engine.lock().unwrap() = Some(eng);
+            let sas = compute_safety_code(&room, &passphrase);
+            Ok(json!({
+                "room": room,
+                "engine": engine_kind,
+                "transportMode": transport_mode,
+                "e2eeKeySize": key_size as u32,
+                "cipher": key_size.label(),
+                "identity": local_identity,
+                "role": role,
+                "sas": sas,
+                "isHost": is_host,
+                "locked": session_val["locked"].as_bool().unwrap_or(false),
+                "maxParticipants": session_val["maxParticipants"].as_u64().unwrap_or(10),
+            }))
+        }
+        "media.disconnect" => {
+            if let Some(eng) = c.media_engine.lock().unwrap().take() {
+                let _ = c.runtime.block_on(eng.disconnect());
+            }
+            *c.host_token.lock().unwrap() = None;
+            *c.escalation_ctx.lock().unwrap() = None;
+            Ok(json!({ "ok": true }))
+        }
+        "media.set_mic" => {
+            let enabled = req["enabled"].as_bool().unwrap_or(true);
+            if let Some(eng) = c.media_engine.lock().unwrap().clone() {
+                c.runtime.block_on(eng.set_mic(enabled)).map_err(|e| e.to_string())?;
+            }
+            if let Some(ref mut ctx) = *c.escalation_ctx.lock().unwrap() {
+                ctx.mic_enabled = enabled;
+            }
+            Ok(json!({ "enabled": enabled }))
+        }
+        "media.set_cam" => {
+            let enabled = req["enabled"].as_bool().unwrap_or(false);
+            if let Some(eng) = c.media_engine.lock().unwrap().clone() {
+                c.runtime.block_on(eng.set_cam(enabled)).map_err(|e| e.to_string())?;
+            }
+            if let Some(ref mut ctx) = *c.escalation_ctx.lock().unwrap() {
+                ctx.cam_enabled = enabled;
+            }
+            Ok(json!({ "enabled": enabled }))
+        }
+        "media.set_screen_share" => {
+            let enabled = req["enabled"].as_bool().unwrap_or(false);
+            let source_id = req["sourceId"].as_str().map(str::to_string);
+            let include_audio = req["includeAudio"].as_bool().unwrap_or(true);
+            let q = req["quality"]
+                .as_str()
+                .map(ScreenQuality::from_str_lossy)
+                .unwrap_or_else(|| c.media_prefs.lock().unwrap().screen_quality);
+            if let Some(eng) = c.media_engine.lock().unwrap().clone() {
+                c.runtime
+                    .block_on(eng.set_screen_share(enabled, source_id, q, include_audio))
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(ref mut ctx) = *c.escalation_ctx.lock().unwrap() {
+                ctx.screen_sharing = enabled;
+            }
+            Ok(json!({ "enabled": enabled, "quality": q }))
+        }
+        "media.set_desktop_audio" => {
+            let enabled = req["enabled"].as_bool().unwrap_or(false);
+            let volume = req["volume"].as_f64().unwrap_or(1.0) as f32;
+            if let Some(eng) = c.media_engine.lock().unwrap().clone() {
+                c.runtime
+                    .block_on(eng.set_desktop_audio(enabled, volume))
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(ref mut ctx) = *c.escalation_ctx.lock().unwrap() {
+                ctx.desktop_audio_enabled = enabled;
+            }
+            Ok(json!({ "enabled": enabled, "volume": volume }))
+        }
+        "media.send_data" => {
+            let b64 = req["payloadBase64"].as_str().unwrap_or("");
+            let bytes = B64.decode(b64).map_err(|e| e.to_string())?;
+            if let Some(eng) = c.media_engine.lock().unwrap().clone() {
+                c.runtime.block_on(eng.publish_data(bytes)).map_err(|e| e.to_string())?;
+            } else {
+                return Err("Not connected to a media session.".into());
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "media.stats" => {
+            if let Some(eng) = c.media_engine.lock().unwrap().clone() {
+                let stats = c.runtime.block_on(eng.get_stats()).map_err(|e| e.to_string())?;
+                Ok(serde_json::to_value(stats).map_err(|e| e.to_string())?)
+            } else {
+                let ks = c
+                    .config
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|cf| cf.e2ee_key_size)
+                    .unwrap_or(256);
+                let cipher = E2eeKeySize::from_bits(ks).unwrap_or(E2eeKeySize::Aes256).label();
+                Ok(json!({
+                    "rttMs": null,
+                    "transportLabel": "--",
+                    "selectedMode": "auto",
+                    "engine": "livekit",
+                    "cipher": cipher,
+                    "packetLossPct": 0.0,
+                    "uplinkKbps": 0.0,
+                    "downlinkKbps": 0.0,
+                }))
+            }
+        }
+        "media.rotate_key" => {
+            let new_key = req["passphrase"].as_str().unwrap_or("");
+            if let Some(eng) = c.media_engine.lock().unwrap().clone() {
+                c.runtime.block_on(eng.rotate_key(new_key)).map_err(|e| e.to_string())?;
+            }
+            if let Some(ref mut ctx) = *c.escalation_ctx.lock().unwrap() {
+                ctx.e2ee_passphrase = new_key.trim().to_string();
+                c.room_keys.lock().unwrap().insert(ctx.room_name.clone(), ctx.e2ee_passphrase.clone());
+            }
+            Ok(json!({ "ok": true }))
         }
         other => Err(format!("Unknown core command: {other}")),
     }
