@@ -177,6 +177,7 @@ class _AdminDialogState extends State<_AdminDialog> {
                       value: _role,
                       options: const [
                         SezarSelectOption(value: 'user', label: 'User'),
+                        SezarSelectOption(value: 'host', label: 'Host'),
                         SezarSelectOption(value: 'admin', label: 'Admin'),
                       ],
                       onChanged: (v) => setState(() => _role = v),

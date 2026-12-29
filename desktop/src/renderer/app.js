@@ -1131,7 +1131,7 @@
 
   function updateLockUI() {
     $('host-lock-btn').classList.toggle('warn', state.locked);
-    $('host-lock-text').textContent = state.locked ? 'Locked' : 'Open';
+    $('host-lock-text').textContent = state.locked ? 'Room: Locked' : 'Room: Open';
   }
 
   function initWhiteboard() {
@@ -1453,12 +1453,37 @@
     const screens = sources.filter((s) => s.kind === 'screen');
     const windows = sources.filter((s) => s.kind === 'window');
 
+    let selectedSource = null;
+    const statusLabel = $('picker-selected-label');
+    const startBtn = $('picker-start-btn');
+    const hintEl = $('picker-quality-hint');
+    const syncHint = () => {
+      if (!hintEl) return;
+      const q = window.SezarFeatures?.ScreenPrefs?.getQuality?.() || 'medium';
+      hintEl.textContent = q === 'low'
+        ? '720p · 15fps · 800 kbps'
+        : (q === 'high' ? '1440p · 60fps · 4.5 Mbps' : '1080p · 30fps · 2.0 Mbps');
+    };
+    const syncSelection = () => {
+      document.querySelectorAll('#screen-picker-modal .source-card').forEach((el) => {
+        el.classList.toggle('selected', Boolean(selectedSource && el.dataset.sourceId === selectedSource.id));
+      });
+      if (statusLabel) {
+        statusLabel.textContent = selectedSource
+          ? `Selected: ${selectedSource.name}`
+          : 'Select a screen or window to share.';
+      }
+      if (startBtn) startBtn.disabled = !selectedSource;
+    };
+
     const setTab = (tab) => {
       const showScreens = tab === 'screens';
+      selectedSource = null;
       $('picker-tab-screens')?.classList.toggle('active', showScreens);
       $('picker-tab-windows')?.classList.toggle('active', !showScreens);
       $('picker-screens-grid').classList.toggle('hidden', !showScreens);
       $('picker-windows-grid').classList.toggle('hidden', showScreens);
+      syncSelection();
     };
 
     const renderGroup = (container, list, emptyText) => {
@@ -1475,6 +1500,7 @@
         const card = document.createElement('button');
         card.type = 'button';
         card.className = 'source-card';
+        card.dataset.sourceId = s.id;
         if (s.thumbnail) {
           const thumb = document.createElement('img');
           thumb.className = 'source-thumb';
@@ -1495,7 +1521,11 @@
         name.textContent = s.name;
         meta.appendChild(name);
         card.appendChild(meta);
-        card.addEventListener('click', () => startSelectedScreenShare(s.id));
+        card.addEventListener('click', () => {
+          selectedSource = s;
+          syncSelection();
+        });
+        card.addEventListener('dblclick', () => startSelectedScreenShare(s.id));
         container.appendChild(card);
       }
     };
@@ -1504,6 +1534,15 @@
     renderGroup($('picker-windows-grid'), windows, 'No open application windows found.');
     if ($('picker-tab-screens')) $('picker-tab-screens').onclick = () => setTab('screens');
     if ($('picker-tab-windows')) $('picker-tab-windows').onclick = () => setTab('windows');
+    document.querySelectorAll('#screen-picker-modal [data-screen-quality]').forEach((b) => {
+      b.addEventListener('click', () => setTimeout(syncHint, 0));
+    });
+    if (startBtn) {
+      startBtn.onclick = () => {
+        if (selectedSource) startSelectedScreenShare(selectedSource.id);
+      };
+    }
+    syncHint();
     setTab('screens');
     openModal('screen-picker-modal');
   }

@@ -1521,5 +1521,46 @@ input[type="search"].sz-search-input::-webkit-search-decoration { -webkit-appear
 #webinar-room-modal .modal { max-width: 520px; }
 .modal-backdrop { backdrop-filter: none; }
 
+/* ==================== 1:1 FLUTTER PARITY ADDITIONS ==================== */
+.modal-header .wb-btn {
+  width: 32px; height: 32px; border-radius: 7px; font-size: 16px;
+  display: inline-grid; place-items: center; color: var(--text-muted);
+  transition: background 110ms ease, color 110ms ease;
+}
+.modal-header .wb-btn:hover { background: var(--bg-hover); color: var(--text); }
+.modal-settings { max-width: 480px; gap: 10px; }
+.settings-tabs { flex-shrink: 0; }
+.settings-tab-pane { display: flex; flex-direction: column; gap: 10px; }
+.modal-footer-row {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  padding-top: 8px; margin-top: 2px; border-top: 1px solid var(--border-subtle);
+}
+.modal-footer-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.setup-code-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.picker-meta-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.picker-footer {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding-top: 8px; border-top: 1px solid var(--border-subtle);
+}
+.source-card.selected {
+  border: 2px solid var(--accent); background: var(--accent-soft);
+}
+.shield-card-actions { display: flex; align-items: center; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.screenshare-bar-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sz-pw-wrap { position: relative; display: flex; align-items: center; width: 100%; }
+.sz-pw-wrap > input { width: 100%; padding-right: 34px; }
+.sz-pw-toggle {
+  position: absolute; right: 5px; width: 26px; height: 26px;
+  border-radius: 5px; display: inline-grid; place-items: center;
+  color: var(--text-muted); transition: color 110ms ease, background 110ms ease;
+}
+.sz-pw-toggle:hover { color: var(--text); background: var(--bg-hover); }
+.btn-danger {
+  background: var(--danger); color: #ffffff; border: 1px solid transparent;
+}
+.btn-danger:hover:not(:disabled) { background: var(--danger-hover); }
+
 
 

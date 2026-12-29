@@ -1070,12 +1070,78 @@
     placeFloating(pop, anchorEl.getBoundingClientRect(), false, 6, false);
   }
 
+  /* ==================== PASSWORD EYE TOGGLE ==================== */
+  function enhancePassword(input) {
+    if (!input || input.dataset.szPw === '1' || input.closest('.sz-pw-wrap')) return;
+    input.dataset.szPw = '1';
+    const wrap = document.createElement('div');
+    wrap.className = 'sz-pw-wrap';
+    const parent = input.parentNode;
+    if (!parent) return;
+    parent.insertBefore(wrap, input);
+    wrap.appendChild(input);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sz-pw-toggle';
+    btn.setAttribute('aria-label', 'Show password');
+    btn.innerHTML = EYE_SVG;
+    btn.addEventListener('click', () => {
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.innerHTML = show ? EYE_OFF_SVG : EYE_SVG;
+      btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    });
+    wrap.appendChild(btn);
+  }
+
+  function initDeclarativeControls() {
+    document.addEventListener('click', async (e) => {
+      const tabBtn = e.target?.closest?.('[data-settings-tab]');
+      if (tabBtn) {
+        const modal = tabBtn.closest('.modal');
+        if (!modal) return;
+        const target = tabBtn.getAttribute('data-settings-tab');
+        modal.querySelectorAll('[data-settings-tab]').forEach((b) => {
+          b.classList.toggle('active', b === tabBtn);
+        });
+        modal.querySelectorAll('[data-settings-pane]').forEach((pane) => {
+          pane.classList.toggle('hidden', pane.getAttribute('data-settings-pane') !== target);
+        });
+        return;
+      }
+
+      const copyBtn = e.target?.closest?.('[data-copy-target]');
+      if (copyBtn) {
+        const sel = copyBtn.getAttribute('data-copy-target');
+        const el = sel ? document.getElementById(sel) : null;
+        const text = (el?.value ?? el?.textContent ?? '').trim();
+        if (!text || /^-{3,}$/.test(text)) return;
+        try {
+          if (window.desktopAPI?.copyText) await window.desktopAPI.copyText(text);
+          else await navigator.clipboard.writeText(text);
+          const prev = copyBtn.textContent;
+          copyBtn.textContent = 'Copied';
+          setTimeout(() => { copyBtn.textContent = prev; }, 1200);
+        } catch {}
+        return;
+      }
+
+      const trigBtn = e.target?.closest?.('[data-trigger-click]');
+      if (trigBtn) {
+        const targetId = trigBtn.getAttribute('data-trigger-click');
+        const targetEl = targetId ? document.getElementById(targetId) : null;
+        if (targetEl) targetEl.click();
+      }
+    });
+  }
+
   /* ==================== GLOBAL DISMISS & AUTO-SCAN ==================== */
   const ENHANCE_SELECTOR =
     'select:not([data-sz-select="1"]):not([data-native="true"]):not([multiple]),' +
     'input[type="range"]:not([data-sz-range="1"]),' +
     'input[type="number"]:not([data-sz-num="1"]),' +
     'input[type="search"]:not([data-sz-search="1"]),' +
+    'input[type="password"]:not([data-sz-pw="1"]),' +
     '.sz-disclosure:not([data-sz-disc="1"])';
   const SKIP_SUBTREE_SELECTOR =
     '.sz-select-menu,.sz-tooltip,.sz-ctx-menu,.sz-cp,.wb-edge-layer,.wb-collab-bar,.wb-follow-banner,#reaction-layer,#analog-clock-root,#chat-messages,.toast-container';
@@ -1089,6 +1155,7 @@
       if (t === 'range') enhanceRange(el);
       else if (t === 'number') enhanceNumber(el);
       else if (t === 'search') enhanceSearch(el);
+      else if (t === 'password') enhancePassword(el);
     } else if (el.classList?.contains('sz-disclosure')) {
       bindDisclosures(el.parentNode || document);
     }
@@ -1109,6 +1176,7 @@
     scan(document);
     initTooltips();
     initContextMenus();
+    initDeclarativeControls();
 
     // Auto-enhance dynamically created controls in one batched microtask, skipping high-churn non-form chrome
     const pendingNodes = new Set();

@@ -320,7 +320,11 @@
           <span id="transport-text">--</span>
         </button>
         <button id="host-lock-btn" type="button" class="pill-btn hidden" title="Lock/unlock room (host)">
-          <span id="host-lock-text">Open</span>
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+          <span id="host-lock-text">Room: Open</span>
         </button>
         <button id="add-people-btn" type="button" class="pill-btn hidden" title="Ring a teammate into this call">
           <span>+ Add</span>
@@ -343,6 +347,7 @@
     </div>
     <div id="room-network-banner" class="alert-strip protocol-error-banner hidden" role="alert">
       <span id="room-network-text">Network issue detected.</span>
+      <button type="button" class="btn btn-secondary btn-xs" data-trigger-click="room-settings-btn">Switch Protocol</button>
       <button id="room-network-close" type="button" class="alert-close" aria-label="Dismiss">×</button>
     </div>
 
@@ -358,16 +363,22 @@
               <div class="shield-card">
                 <div class="shield-logo">Sezar<span>MEET</span></div>
                 <div id="shield-sub" class="shield-sub">Sharing your screen · Mirror shield active</div>
-                <button id="shield-peek-btn" type="button" class="btn btn-secondary btn-xs">Peek preview</button>
+                <div class="shield-card-actions">
+                  <button id="shield-peek-btn" type="button" class="btn btn-secondary btn-xs">Peek preview</button>
+                  <button type="button" class="btn btn-danger btn-xs" data-trigger-click="dock-screen-btn">Stop Sharing</button>
+                </div>
               </div>
             </div>
             <div class="screenshare-bar">
-              <div id="screenshare-label" class="screenshare-label">Screen share</div>
+              <div class="screenshare-bar-left">
+                <div id="screenshare-label" class="screenshare-label">Screen share</div>
+                <button type="button" class="btn btn-danger btn-xs" data-trigger-click="dock-screen-btn">Stop Sharing</button>
+              </div>
               <div id="screenshare-self-controls" class="screenshare-self-controls hidden">
                 <span class="shield-chip-label">Mirror shield:</span>
                 <button type="button" class="shield-chip" data-shield-quick="off">Off</button>
                 <button type="button" class="shield-chip" data-shield-quick="blur">Blur</button>
-                <button type="button" class="shield-chip" data-shield-quick="brand">SezarMEET</button>
+                <button type="button" class="shield-chip" data-shield-quick="brand">SezarMeet</button>
               </div>
             </div>
           </div>
@@ -574,73 +585,89 @@
   <!-- ==================== MODALS ==================== -->
   <!-- Settings modal (Server URL, Transport mode, Devices, Change Password) -->
   <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal">
+    <div class="modal modal-settings">
       <div class="modal-header">
         <h3>Settings</h3>
         <button data-close-modal="settings-modal" type="button" class="wb-btn">×</button>
       </div>
-      <div class="field">
-        <label>Appearance</label>
-        <div class="seg-tabs" style="grid-template-columns:repeat(3,1fr);">
-          <button type="button" class="seg-tab" data-theme-mode="system">System</button>
-          <button type="button" class="seg-tab" data-theme-mode="light">Light</button>
-          <button type="button" class="seg-tab" data-theme-mode="dark">Dark</button>
-        </div>
+      <div class="seg-tabs settings-tabs" style="grid-template-columns:repeat(3,1fr);">
+        <button type="button" class="seg-tab active" data-settings-tab="general">General</button>
+        <button type="button" class="seg-tab" data-settings-tab="av">Audio &amp; Video</button>
+        <button type="button" class="seg-tab" data-settings-tab="account">Account</button>
       </div>
-      <div class="field">
-        <label for="setting-transport">Transport</label>
-        <select id="setting-transport" class="select">
-          <option value="">Server default</option>
-          <option value="auto">Auto (Direct UDP — lowest latency)</option>
-          <option value="tcp">TCP Only (ICE/TCP or TURN TCP)</option>
-          <option value="tls">TLS / DTLS (TURNS 18901 or 443)</option>
-        </select>
-        <span id="setting-transport-note" class="field-note"></span>
-      </div>
-      <div class="field">
-        <label for="room-mic-select">Microphone</label>
-        <select id="room-mic-select" class="select"><option value="">System default</option></select>
-      </div>
-      <div class="field">
-        <label for="room-cam-select">Camera</label>
-        <select id="room-cam-select" class="select"><option value="">System default</option></select>
-      </div>
-      <div class="field">
-        <label for="room-speaker-select">Speakers / Output</label>
-        <select id="room-speaker-select" class="select"><option value="">System default</option></select>
-      </div>
-      <div class="sub-box">
-        <div class="form-section-title">Screen Share &amp; Sounds</div>
+      <div class="settings-tab-pane" data-settings-pane="general">
         <div class="field">
-          <label>Stream quality</label>
+          <label>Appearance</label>
           <div class="seg-tabs" style="grid-template-columns:repeat(3,1fr);">
-            <button type="button" class="seg-tab" data-screen-quality="low">Low</button>
-            <button type="button" class="seg-tab" data-screen-quality="medium">Medium</button>
-            <button type="button" class="seg-tab" data-screen-quality="high">High</button>
+            <button type="button" class="seg-tab" data-theme-mode="system">System</button>
+            <button type="button" class="seg-tab" data-theme-mode="light">Light</button>
+            <button type="button" class="seg-tab" data-theme-mode="dark">Dark</button>
           </div>
         </div>
-        <label class="check-row">
-          <input id="setting-shield-enabled" type="checkbox" checked />
-          <span>Hide recursive mirror when sharing own screen</span>
-        </label>
         <div class="field">
-          <label>Mirror cover style</label>
-          <div class="seg-tabs" style="grid-template-columns:repeat(2,1fr);">
-            <button type="button" class="seg-tab" data-shield-mode="blur">Blur</button>
-            <button type="button" class="seg-tab" data-shield-mode="brand">SezarMEET</button>
-          </div>
+          <label for="setting-transport">Transport</label>
+          <select id="setting-transport" class="select">
+            <option value="">Server default</option>
+            <option value="auto">Auto (Direct UDP — lowest latency)</option>
+            <option value="tcp">TCP Only (ICE/TCP or TURN TCP)</option>
+            <option value="tls">TLS / DTLS (TURNS 18901 or 443)</option>
+          </select>
+          <span id="setting-transport-note" class="field-note"></span>
         </div>
         <label class="check-row">
           <input id="setting-sfx-enabled" type="checkbox" checked />
           <span>Reaction &amp; message sound effects</span>
         </label>
       </div>
-      <form id="change-pw-form" class="sub-box hidden">
-        <div class="form-section-title">Change Password</div>
-        <input id="cp-current" class="input mono" type="password" placeholder="Current password" required />
-        <input id="cp-new" class="input mono" type="password" minlength="8" placeholder="New password (min. 8 chars)" required />
-        <button type="submit" class="btn btn-secondary btn-xs">Update Password</button>
-      </form>
+      <div class="settings-tab-pane hidden" data-settings-pane="av">
+        <div class="field">
+          <label for="room-mic-select">Microphone</label>
+          <select id="room-mic-select" class="select"><option value="">System default</option></select>
+        </div>
+        <div class="field">
+          <label for="room-cam-select">Camera</label>
+          <select id="room-cam-select" class="select"><option value="">System default</option></select>
+        </div>
+        <div class="field">
+          <label for="room-speaker-select">Speakers / Output</label>
+          <select id="room-speaker-select" class="select"><option value="">System default</option></select>
+        </div>
+        <div class="sub-box">
+          <div class="form-section-title">Screen Share &amp; Mirror Shield</div>
+          <div class="field">
+            <label>Stream quality</label>
+            <div class="seg-tabs" style="grid-template-columns:repeat(3,1fr);">
+              <button type="button" class="seg-tab" data-screen-quality="low">Low</button>
+              <button type="button" class="seg-tab" data-screen-quality="medium">Med</button>
+              <button type="button" class="seg-tab" data-screen-quality="high">High</button>
+            </div>
+          </div>
+          <label class="check-row">
+            <input id="setting-shield-enabled" type="checkbox" checked />
+            <span>Hide recursive mirror when sharing own screen</span>
+          </label>
+          <div class="field">
+            <label>Mirror cover style</label>
+            <div class="seg-tabs" style="grid-template-columns:repeat(2,1fr);">
+              <button type="button" class="seg-tab" data-shield-mode="blur">Blur</button>
+              <button type="button" class="seg-tab" data-shield-mode="brand">SezarMeet</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-tab-pane hidden" data-settings-pane="account">
+        <form id="change-pw-form" class="sub-box hidden">
+          <div class="form-section-title">Change Password</div>
+          <input id="cp-current" class="input mono" type="password" placeholder="Current password" required />
+          <input id="cp-new" class="input mono" type="password" minlength="8" placeholder="New password (min. 8 chars)" required />
+          <button type="submit" class="btn btn-secondary btn-xs">Update Password</button>
+        </form>
+        <div class="field-note">Manage your avatar and account session from the Lobby Hub header.</div>
+      </div>
+      <div class="modal-footer-row">
+        <button data-close-modal="settings-modal" type="button" class="btn btn-secondary btn-xs">Cancel</button>
+        <button data-close-modal="settings-modal" type="button" class="btn btn-primary btn-xs">Done</button>
+      </div>
     </div>
   </div>
 
@@ -730,16 +757,28 @@
       </div>
       <form id="admin-create-user-form" class="join-form" style="gap:7px;">
         <div class="field-row">
-          <input id="adm-username" class="input mono" type="text" placeholder="username (e.g. bob)" required />
-          <input id="adm-display-name" class="input" type="text" maxlength="40" placeholder="Display name" required />
+          <div class="field">
+            <label for="adm-username">USERNAME</label>
+            <input id="adm-username" class="input mono" type="text" placeholder="username (e.g. bob)" required />
+          </div>
+          <div class="field">
+            <label for="adm-display-name">DISPLAY NAME</label>
+            <input id="adm-display-name" class="input" type="text" maxlength="40" placeholder="Display name" required />
+          </div>
         </div>
         <div class="field-row">
-          <input id="adm-password" class="input mono" type="password" minlength="8" placeholder="Password (min. 8 chars)" required />
-          <select id="adm-role" class="select">
-            <option value="user" selected>user</option>
-            <option value="host">host</option>
-            <option value="admin">admin</option>
-          </select>
+          <div class="field">
+            <label for="adm-password">PASSWORD</label>
+            <input id="adm-password" class="input mono" type="password" minlength="8" placeholder="Password (min. 8 chars)" required />
+          </div>
+          <div class="field">
+            <label for="adm-role">ROLE</label>
+            <select id="adm-role" class="select">
+              <option value="user" selected>User</option>
+              <option value="host">Host</option>
+              <option value="admin">Admin</option>
+            </select>
+          </div>
         </div>
         <button type="submit" class="btn btn-primary btn-xs">Create User</button>
       </form>
@@ -750,7 +789,10 @@
         </table>
       </div>
       <div class="sub-box" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
-        <span class="muted-text">Setup code: <code id="admin-pairing-code" class="mono">-----</code></span>
+        <div class="setup-code-row">
+          <span class="muted-text">Setup code: <code id="admin-pairing-code" class="mono">-----</code></span>
+          <button type="button" class="btn btn-secondary btn-xs" data-copy-target="admin-pairing-code">Copy</button>
+        </div>
         <button id="admin-rotate-code-btn" type="button" class="btn btn-secondary btn-xs">Rotate Setup Code</button>
       </div>
     </div>
@@ -772,7 +814,10 @@
           <label>Members (ring simultaneously · auto E2EE)</label>
           <div id="gc-members-list" class="member-checks"></div>
         </div>
-        <button id="gc-submit-btn" type="submit" class="btn btn-primary">Save Group Call</button>
+        <div class="modal-footer-row">
+          <button data-close-modal="group-call-modal" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="gc-submit-btn" type="submit" class="btn btn-primary grow">Save Group Call</button>
+        </div>
       </form>
     </div>
   </div>
@@ -830,10 +875,13 @@
           </div>
         </div>
         <div class="field">
-          <label>Members (E2EE key auto-wrapped)</label>
+          <label>Pre-notify / Invited members (optional · open room)</label>
           <div id="wr-members-list" class="member-checks"></div>
         </div>
-        <button id="wr-submit-btn" type="submit" class="btn btn-primary">Create Webinar Room</button>
+        <div class="modal-footer-row">
+          <button data-close-modal="webinar-room-modal" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="wr-submit-btn" type="submit" class="btn btn-primary grow">Create Webinar Room</button>
+        </div>
       </form>
     </div>
   </div>

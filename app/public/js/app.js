@@ -993,7 +993,7 @@
 
   function updateLockUI() {
     $('host-lock-btn').classList.toggle('warn', state.locked);
-    $('host-lock-text').textContent = state.locked ? 'Locked' : 'Open';
+    $('host-lock-text').textContent = state.locked ? 'Room: Locked' : 'Room: Open';
   }
 
   function initWhiteboard() {

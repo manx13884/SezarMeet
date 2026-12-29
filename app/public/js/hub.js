@@ -884,12 +884,14 @@
       const audioBtn = $('ring-accept-audio-btn');
       const videoBtn = $('ring-accept-video-btn');
       if (audioBtn) {
-        audioBtn.classList.toggle('hidden', isVideo);
-        audioBtn.textContent = 'Answer Voice';
+        audioBtn.classList.remove('hidden');
+        audioBtn.classList.toggle('btn-secondary', isVideo);
+        audioBtn.classList.toggle('btn-primary', !isVideo);
+        audioBtn.textContent = isVideo ? 'Audio Only' : 'Answer Voice';
       }
       if (videoBtn) {
         videoBtn.classList.toggle('hidden', !isVideo);
-        videoBtn.textContent = 'Answer Video';
+        videoBtn.textContent = 'Accept Video';
       }
       $('ring-overlay')?.classList.remove('hidden');
       startRinging();
@@ -1316,7 +1318,7 @@
         const tdRole = document.createElement('td');
         const pill = document.createElement('span');
         pill.className = `role-pill ${u.role}`;
-        pill.textContent = u.role;
+        pill.textContent = u.role ? (u.role[0].toUpperCase() + u.role.slice(1)) : 'User';
         tdRole.appendChild(pill);
 
         const tdStatus = document.createElement('td');
@@ -1329,9 +1331,10 @@
         const tdAct = document.createElement('td');
         tdAct.style.display = 'flex';
         tdAct.style.gap = '6px';
+        tdAct.style.flexWrap = 'wrap';
         const resetBtn = document.createElement('button');
         resetBtn.type = 'button';
-        resetBtn.className = 'link-btn';
+        resetBtn.className = 'btn btn-secondary btn-xs';
         resetBtn.textContent = 'Reset PW';
         resetBtn.addEventListener('click', async () => {
           const np = await global.SezarPrompt({
@@ -1366,7 +1369,7 @@
         if (u.id !== me?.id) {
           const delBtn = document.createElement('button');
           delBtn.type = 'button';
-          delBtn.className = 'link-btn danger-link';
+          delBtn.className = 'btn btn-danger btn-xs';
           delBtn.textContent = 'Delete';
           delBtn.addEventListener('click', async () => {
             const ok = await global.SezarConfirm({
