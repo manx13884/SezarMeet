@@ -45,17 +45,20 @@ class IncomingCallData {
   }
 }
 
-/// Exact 1:1 Incoming Ring Overlay showing strictly the caller-requested kind
-/// (`Accept Audio` for audio calls, `Accept Video` for video calls — matching Element Matrix UX).
+/// Exact 1:1 Incoming Ring Overlay showing exact caller-requested call kind:
+/// - Audio call: `Decline` + `Accept Audio`
+/// - Video call: `Decline` + optional `Audio Only` + `Accept Video`
 class IncomingRingOverlay extends StatelessWidget {
   final IncomingCallData call;
   final VoidCallback onAccept;
+  final VoidCallback? onAcceptAudio;
   final VoidCallback onDecline;
 
   const IncomingRingOverlay({
     super.key,
     required this.call,
     required this.onAccept,
+    this.onAcceptAudio,
     required this.onDecline,
   });
 
@@ -77,7 +80,7 @@ class IncomingRingOverlay extends StatelessWidget {
         color: c.overlayBg,
         child: Center(
           child: Container(
-            width: 390,
+            width: call.video && onAcceptAudio != null ? 430 : 390,
             padding: const EdgeInsets.all(22),
             decoration: BoxDecoration(
               color: c.bgPanel,
@@ -117,7 +120,25 @@ class IncomingRingOverlay extends StatelessWidget {
                         child: const Center(child: Text('Decline', overflow: TextOverflow.ellipsis)),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    if (call.video && onAcceptAudio != null) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: SezarButton(
+                          variant: SezarButtonVariant.secondary,
+                          onPressed: onAcceptAudio,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SezarIcon('hub_phone', size: 12, color: c.text),
+                              const SizedBox(width: 5),
+                              const Flexible(child: Text('Audio Only', overflow: TextOverflow.ellipsis)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(width: 8),
                     Expanded(
                       flex: 3,
                       child: SezarButton(

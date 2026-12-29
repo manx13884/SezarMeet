@@ -271,6 +271,7 @@ class _InviteModalBodyState extends State<_InviteModalBody> {
   String _ttl = '24';
   String _token = '';
   bool _creating = false;
+  bool _revealKey = false;
 
   String get _webLink {
     final base = widget.serverUrl.replaceAll(RegExp(r'/+$'), '');
@@ -279,6 +280,16 @@ class _InviteModalBodyState extends State<_InviteModalBody> {
         : 'room=${Uri.encodeQueryComponent(widget.roomId)}';
     final frag = widget.roomKey.isNotEmpty ? '#k=${Uri.encodeComponent(widget.roomKey)}' : '';
     return '$base/?$q$frag';
+  }
+
+  String get _displayLink {
+    final base = widget.serverUrl.replaceAll(RegExp(r'/+$'), '');
+    final q = _token.isNotEmpty
+        ? 'room=${Uri.encodeQueryComponent(widget.roomId)}&invite=${Uri.encodeQueryComponent(_token)}'
+        : 'room=${Uri.encodeQueryComponent(widget.roomId)}';
+    if (widget.roomKey.isEmpty) return '$base/?$q';
+    final keyPart = _revealKey ? Uri.encodeComponent(widget.roomKey) : '••••••••••••';
+    return '$base/?$q#k=$keyPart';
   }
 
   String get _deepLink {
@@ -297,14 +308,14 @@ class _InviteModalBodyState extends State<_InviteModalBody> {
     return Center(
       child: SezarModalShell(
         title: 'Invite to #${widget.roomId}',
-        maxWidth: 440,
+        maxWidth: 460,
         onClose: () => Navigator.of(context).pop(),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'The E2EE key stays strictly in the URL #fragment and is never sent to the server.',
+              'The E2EE key stays strictly in the URL #fragment and is never sent to the server. Key is masked by default to prevent screen-share leaks.',
               style: TextStyle(color: c.textMuted, fontSize: 11.2, height: 1.45),
             ),
             if (widget.isHost && widget.onCreateServerInvite != null) ...[
@@ -345,20 +356,40 @@ class _InviteModalBodyState extends State<_InviteModalBody> {
             ],
             const SizedBox(height: 10),
             Container(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
                 color: c.bgBase,
                 borderRadius: BorderRadius.circular(SezarColors.radiusSm),
                 border: Border.all(color: c.border),
               ),
-              child: SelectableText(
-                _webLink,
-                style: TextStyle(
-                  color: c.text,
-                  fontSize: 10.5,
-                  fontFamilyFallback: SezarTheme.monoFallback,
-                ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SelectableText(
+                      _displayLink,
+                      style: TextStyle(
+                        color: c.text,
+                        fontSize: 10.5,
+                        fontFamilyFallback: SezarTheme.monoFallback,
+                      ),
+                    ),
+                  ),
+                  if (widget.roomKey.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    SezarButton(
+                      compact: true,
+                      variant: SezarButtonVariant.ghost,
+                      onPressed: () => setState(() => _revealKey = !_revealKey),
+                      child: Text(_revealKey ? 'Hide Key' : 'Show Key'),
+                    ),
+                  ],
+                ],
               ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Web Link: https://…   ·   App Link: sezarmeet://join?…',
+              style: TextStyle(color: c.textDim, fontSize: 10.0),
             ),
             const SizedBox(height: 10),
             Row(

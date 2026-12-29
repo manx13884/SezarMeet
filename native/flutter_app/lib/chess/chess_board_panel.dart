@@ -547,8 +547,22 @@ class ChessBoardPanelState extends State<ChessBoardPanel> {
                 const SizedBox(width: 5),
                 SezarButton(
                   compact: true,
-                  variant: SezarButtonVariant.primary,
-                  onPressed: () => _resetGame(swapColors: true),
+                  variant: _history.isNotEmpty && _result == null
+                      ? SezarButtonVariant.secondary
+                      : SezarButtonVariant.primary,
+                  onPressed: () async {
+                    if (_history.isNotEmpty && _result == null) {
+                      final ok = await showSezarConfirm(
+                        context,
+                        title: 'Start New Game',
+                        message: 'Abandon the current game and swap colors?',
+                        confirmLabel: 'New Game',
+                        danger: true,
+                      );
+                      if (!ok) return;
+                    }
+                    _resetGame(swapColors: true);
+                  },
                   child: const Text('New Game'),
                 ),
               ],
@@ -589,6 +603,8 @@ class ChessBoardPanelState extends State<ChessBoardPanel> {
                                                 files[fi],
                                                 pal,
                                                 checkSq,
+                                                showRankLabel: fi == 0,
+                                                showFileLabel: ri == 7,
                                               ),
                                           ],
                                         ),
@@ -745,7 +761,7 @@ class ChessBoardPanelState extends State<ChessBoardPanel> {
     final isMe = seat?.id == widget.localId;
     final clockMs = color == 'w' ? _clockW : _clockB;
     return Container(
-      height: 32,
+      height: 34,
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: activeTurn ? c.accentSoft : c.bgElevated,
@@ -772,14 +788,16 @@ class ChessBoardPanelState extends State<ChessBoardPanel> {
             ),
           ),
           if (seat == null)
-            GestureDetector(
-              onTap: () => _sit(color),
-              child: Text('Sit ${color == 'w' ? 'White' : 'Black'}', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w700)),
+            SezarButton(
+              compact: true,
+              onPressed: () => _sit(color),
+              child: Text('Sit ${color == 'w' ? 'White' : 'Black'}', style: const TextStyle(fontSize: 10.0)),
             )
           else if (isMe)
-            GestureDetector(
-              onTap: () => _stand(color),
-              child: Text('Stand', style: TextStyle(color: c.textMuted, fontSize: 10.5)),
+            SezarButton(
+              compact: true,
+              onPressed: () => _stand(color),
+              child: const Text('Stand', style: TextStyle(fontSize: 10.0)),
             ),
           const SizedBox(width: 10),
           Text(
@@ -800,12 +818,15 @@ class ChessBoardPanelState extends State<ChessBoardPanel> {
     String rank,
     String file,
     ({Color light, Color dark, Color last, Color sel}) pal,
-    String? checkSq,
-  ) {
+    String? checkSq, {
+    bool showRankLabel = false,
+    bool showFileLabel = false,
+  }) {
     final sq = '$file$rank';
     final fi = ChessEngine.files.indexOf(file);
     final ri = ChessEngine.ranks.indexOf(rank);
     final isLight = (fi + ri) % 2 == 0;
+    final labelColor = isLight ? pal.dark : pal.light;
     final piece = _engine.pieceAt(ri, fi);
     final isSelected = _selectedSq == sq;
     final isLast = _lastMove != null && (_lastMove!.from == sq || _lastMove!.to == sq);
@@ -835,6 +856,24 @@ class ChessBoardPanelState extends State<ChessBoardPanel> {
                     padding: const EdgeInsets.all(3),
                     child: SvgPicture.string(
                       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 45 45">${_pieceSvg[piece.key]!}</svg>',
+                    ),
+                  ),
+                if (showRankLabel)
+                  Positioned(
+                    top: 2,
+                    left: 3,
+                    child: Text(
+                      rank,
+                      style: TextStyle(color: labelColor, fontSize: 9.0, fontWeight: FontWeight.w800, height: 1),
+                    ),
+                  ),
+                if (showFileLabel)
+                  Positioned(
+                    bottom: 2,
+                    right: 3,
+                    child: Text(
+                      file,
+                      style: TextStyle(color: labelColor, fontSize: 9.0, fontWeight: FontWeight.w800, height: 1),
                     ),
                   ),
                 if (isTarget)

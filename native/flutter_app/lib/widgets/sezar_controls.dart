@@ -207,6 +207,7 @@ class SezarInput extends StatefulWidget {
 class _SezarInputState extends State<SezarInput> {
   final FocusNode _focus = FocusNode();
   bool _focused = false;
+  bool _revealed = false;
 
   @override
   void initState() {
@@ -223,7 +224,9 @@ class _SezarInputState extends State<SezarInput> {
   @override
   Widget build(BuildContext context) {
     final c = SezarColors.of(context);
-    final dir = widget.mono ? TextDirection.ltr : SezarTheme.detectDirection(widget.controller.text);
+    final dir = widget.mono || widget.obscureText
+        ? TextDirection.ltr
+        : SezarTheme.detectDirection(widget.controller.text);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
@@ -231,34 +234,84 @@ class _SezarInputState extends State<SezarInput> {
         borderRadius: BorderRadius.circular(SezarColors.radiusSm),
         border: Border.all(color: _focused ? c.accent : c.border),
       ),
-      child: TextField(
-        controller: widget.controller,
-        focusNode: _focus,
-        obscureText: widget.obscureText,
-        readOnly: widget.readOnly,
-        textDirection: dir,
-        onSubmitted: widget.onSubmitted,
-        onChanged: (v) {
-          setState(() {});
-          widget.onChanged?.call(v);
-        },
-        style: TextStyle(
-          color: c.text,
-          fontSize: widget.mono ? 11.5 : 12.5,
-          fontFamily: widget.mono ? null : SezarTheme.uiFont,
-          fontFamilyFallback: widget.mono ? SezarTheme.monoFallback : null,
-        ),
-        cursorColor: c.accent,
-        decoration: InputDecoration(
-          isDense: true,
-          contentPadding: EdgeInsets.zero,
-          border: InputBorder.none,
-          hintText: widget.hint,
-          hintStyle: TextStyle(color: c.textDim, fontSize: 12.0),
-        ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: widget.controller,
+              focusNode: _focus,
+              obscureText: widget.obscureText && !_revealed,
+              readOnly: widget.readOnly,
+              textDirection: dir,
+              onSubmitted: widget.onSubmitted,
+              onChanged: (v) {
+                setState(() {});
+                widget.onChanged?.call(v);
+              },
+              style: TextStyle(
+                color: c.text,
+                fontSize: widget.mono ? 11.5 : 12.5,
+                fontFamily: widget.mono ? null : SezarTheme.uiFont,
+                fontFamilyFallback: widget.mono ? SezarTheme.monoFallback : null,
+              ),
+              cursorColor: c.accent,
+              decoration: InputDecoration(
+                isDense: true,
+                contentPadding: EdgeInsets.zero,
+                border: InputBorder.none,
+                hintText: widget.hint,
+                hintStyle: TextStyle(color: c.textDim, fontSize: 12.0),
+              ),
+            ),
+          ),
+          if (widget.obscureText)
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _revealed = !_revealed),
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: CustomPaint(
+                    size: const Size(15, 15),
+                    painter: _EyeIconPainter(color: _revealed ? c.accentText : c.textDim, slashed: _revealed),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
+}
+
+class _EyeIconPainter extends CustomPainter {
+  final Color color;
+  final bool slashed;
+  const _EyeIconPainter({required this.color, required this.slashed});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..color = color
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    final w = size.width;
+    final h = size.height;
+    final path = Path()
+      ..moveTo(1.2, h / 2)
+      ..quadraticBezierTo(w / 2, h * 0.08, w - 1.2, h / 2)
+      ..quadraticBezierTo(w / 2, h * 0.92, 1.2, h / 2);
+    canvas.drawPath(path, p);
+    canvas.drawCircle(Offset(w / 2, h / 2), h * 0.16, p);
+    if (slashed) {
+      canvas.drawLine(Offset(2, h - 2), Offset(w - 2, 2), p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _EyeIconPainter old) => old.color != color || old.slashed != slashed;
 }
 
 /// Custom pill toggle switch (zero OS switch chrome).

@@ -658,12 +658,25 @@ class _RoomScreenState extends State<RoomScreen> {
         defaultTransport: widget.session.transportMode,
         screenQuality: _screenQuality,
         mirrorShield: _mirrorShield,
+        selectedMic: _selectedMic,
+        selectedCam: _selectedCam,
+        selectedSpeaker: _selectedSpeaker,
+        osExcludeCapture: _osExclude,
+        sfxEnabled: _reactSfx,
       ),
       signedIn: true,
       onSave: (next) {
         widget.onThemeModeChanged(next.themeMode);
         if (next.screenQuality != _screenQuality) _setScreenQuality(next.screenQuality);
         if (next.mirrorShield != _mirrorShield) _setMirrorShield(next.mirrorShield);
+        setState(() {
+          _selectedMic = next.selectedMic;
+          _selectedCam = next.selectedCam;
+          _selectedSpeaker = next.selectedSpeaker;
+          _osExclude = next.osExcludeCapture;
+          _reactSfx = next.sfxEnabled;
+        });
+        SezarSfx.enabled = next.sfxEnabled;
       },
     );
   }
@@ -693,6 +706,8 @@ class _RoomScreenState extends State<RoomScreen> {
                   c,
                   text: _networkAlert!,
                   warn: true,
+                  actionLabel: 'Switch Protocol',
+                  onAction: _openSettings,
                   onClose: () => setState(() => _networkAlert = null),
                 ),
               Expanded(
@@ -750,6 +765,7 @@ class _RoomScreenState extends State<RoomScreen> {
                                 onPositionChanged: (p) => setState(() => _clockPos = p),
                                 onSizeChanged: (s) => setState(() => _clockSize = s),
                                 onModelChanged: (m) => setState(() => _clockModel = m),
+                                onClose: () => setState(() => _clockOpen = false),
                               ),
                             ),
                         ],
@@ -933,13 +949,20 @@ class _RoomScreenState extends State<RoomScreen> {
                       await _bridge.call('host.lock', {'locked': next});
                     }
                   },
-                  child: Text(
-                    _locked ? 'Locked' : 'Open',
-                    style: TextStyle(
-                      color: _locked ? c.warnText : c.text,
-                      fontSize: 11.0,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SezarIcon('wb_lock', size: 11, color: _locked ? c.warnText : c.textMuted),
+                      const SizedBox(width: 4),
+                      Text(
+                        _locked ? 'Room: Locked' : 'Room: Open',
+                        style: TextStyle(
+                          color: _locked ? c.warnText : c.text,
+                          fontSize: 11.0,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -1012,7 +1035,15 @@ class _RoomScreenState extends State<RoomScreen> {
     );
   }
 
-  Widget _buildAlertStrip(SezarColors c, {required String text, required bool warn, required VoidCallback onClose}) {
+  Widget _buildAlertStrip(
+    SezarColors c, {
+    required String text,
+    required bool warn,
+    String? actionLabel,
+    VoidCallback? onAction,
+    required VoidCallback onClose,
+  }) {
+    final fg = warn ? c.warnText : (c.isDark ? const Color(0xFFFECDD3) : c.dangerText);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
@@ -1022,16 +1053,32 @@ class _RoomScreenState extends State<RoomScreen> {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              text,
-              style: TextStyle(color: warn ? c.warnText : const Color(0xFFFECDD3), fontSize: 11.5),
-            ),
+            child: Text(text, style: TextStyle(color: fg, fontSize: 11.5)),
           ),
+          if (actionLabel != null && onAction != null) ...[
+            const SizedBox(width: 10),
+            GestureDetector(
+              onTap: onAction,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: c.bgPanel.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(color: warn ? c.warn : c.danger),
+                  ),
+                  child: Text(actionLabel, style: TextStyle(color: fg, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+          ],
           GestureDetector(
             onTap: onClose,
             child: MouseRegion(
               cursor: SystemMouseCursors.click,
-              child: Text('×', style: TextStyle(color: warn ? c.warnText : const Color(0xFFFECDD3), fontSize: 16, fontWeight: FontWeight.w700)),
+              child: Text('×', style: TextStyle(color: fg, fontSize: 16, fontWeight: FontWeight.w700)),
             ),
           ),
         ],
@@ -1124,6 +1171,7 @@ class _RoomScreenState extends State<RoomScreen> {
         bridge: _bridge,
         onBroadcast: _sendRoomWire,
         initialDarkCanvas: c.isDark,
+        onClose: () => setState(() => _whiteboardOpen = false),
       );
     } else {
       focusContent = ChessBoardPanel(
@@ -1216,14 +1264,28 @@ class _RoomScreenState extends State<RoomScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          'Sharing your screen · Mirror shield active (${_mirrorShield.toUpperCase()})',
+                          _mirrorShield == 'blur'
+                              ? 'Sharing your screen · Mirror shield active — Blur'
+                              : 'Sharing your screen · Mirror shield active — SezarMeet',
                           style: TextStyle(color: c.textMuted, fontSize: 11.5),
                         ),
                         const SizedBox(height: 12),
-                        SezarButton(
-                          compact: true,
-                          onPressed: () => setState(() => _peekPreview = true),
-                          child: const Text('Peek preview'),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SezarButton(
+                              compact: true,
+                              onPressed: () => setState(() => _peekPreview = true),
+                              child: const Text('Peek preview'),
+                            ),
+                            const SizedBox(width: 8),
+                            SezarButton(
+                              compact: true,
+                              variant: SezarButtonVariant.danger,
+                              onPressed: _openScreenPickerOrStop,
+                              child: const Text('Stop Sharing'),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -1239,17 +1301,42 @@ class _RoomScreenState extends State<RoomScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: const Color(0xD60C0F14),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: c.border),
-                  ),
-                  child: Text(
-                    _screenShareLabel,
-                    style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w500),
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xD60C0F14),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: c.border),
+                      ),
+                      child: Text(
+                        _screenShareLabel,
+                        style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                    if (_screenShareSelf) ...[
+                      const SizedBox(width: 6),
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: _openScreenPickerOrStop,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: c.danger,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Text(
+                              'Stop Sharing',
+                              style: TextStyle(color: Colors.white, fontSize: 10.2, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 if (_screenShareSelf)
                   Container(
@@ -1266,7 +1353,7 @@ class _RoomScreenState extends State<RoomScreen> {
                           padding: const EdgeInsets.only(left: 7, right: 4),
                           child: Text('Mirror shield:', style: TextStyle(color: c.textMuted, fontSize: 10.0, fontWeight: FontWeight.w600)),
                         ),
-                        for (final chip in [('off', 'Off'), ('blur', 'Blur'), ('brand', 'SezarMEET')])
+                        for (final chip in [('off', 'Off'), ('blur', 'Blur'), ('brand', 'SezarMeet')])
                           GestureDetector(
                             onTap: () => _setMirrorShield(chip.$1),
                             child: MouseRegion(
@@ -1300,124 +1387,17 @@ class _RoomScreenState extends State<RoomScreen> {
   }
 
   Widget _buildTile(SezarColors c, RoomParticipant p, {bool pinned = false}) {
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFF0A0D12),
-        borderRadius: BorderRadius.circular(SezarColors.radiusMd),
-        border: Border.all(
-          color: p.speaking ? c.accent : c.border,
-          width: p.speaking ? 2.0 : 1.0,
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          VideoSurface(
-            textureId: p.camOn ? p.videoTextureId : null,
-            mirror: p.isLocal,
-            fallback: Container(
-              color: const Color(0xFF0F141C),
-              alignment: Alignment.center,
-              child: SezarAvatar(
-                displayName: p.name,
-                size: pinned ? 76 : 50,
-                base64Data: p.avatarBase64,
-                online: !p.micMuted,
-              ),
-            ),
-          ),
-          if (p.handRaised)
-            Positioned(
-              top: 6,
-              left: 6,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                decoration: BoxDecoration(
-                  color: const Color(0x38F59E0B),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: const Color(0x8CF59E0B)),
-                ),
-                child: const SezarIcon('dock_hand', size: 12, color: Color(0xFFFCD34D)),
-              ),
-            ),
-          Positioned(
-            top: 5,
-            right: 5,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                onTap: () => setState(() => _pinnedIdentity = pinned ? null : p.identity),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: const Color(0xBA0C0F14),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: pinned ? c.accent : c.border),
-                  ),
-                  child: Text(
-                    pinned ? 'Unpin' : 'Pin',
-                    style: TextStyle(color: pinned ? c.accentText : Colors.white70, fontSize: 9.5),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            left: 6,
-            right: 6,
-            bottom: 6,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Flexible(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: const Color(0xD10C0F14),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      p.isLocal ? '${p.name} (You)' : p.name,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w500),
-                    ),
-                  ),
-                ),
-                if (p.micMuted)
-                  Container(
-                    width: 22,
-                    height: 22,
-                    decoration: BoxDecoration(
-                      color: const Color(0xD90C0F14),
-                      shape: BoxShape.circle,
-                      border: Border.all(color: c.danger.withValues(alpha: 0.55)),
-                    ),
-                    alignment: Alignment.center,
-                    child: const SezarIcon('tile_mic_off', size: 11, color: Color(0xFFFDA4AF)),
-                  ),
-              ],
-            ),
-          ),
-          if (p.e2eeError)
-            Container(
-              color: const Color(0xF5190A0E),
-              alignment: Alignment.center,
-              padding: const EdgeInsets.all(10),
-              child: const Text(
-                'E2EE key mismatch',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Color(0xFFFECDD3), fontSize: 11, fontWeight: FontWeight.w600),
-              ),
-            ),
-        ],
-      ),
+    return _RoomParticipantTile(
+      c: c,
+      p: p,
+      pinned: pinned,
+      onTogglePin: () => setState(() => _pinnedIdentity = pinned ? null : p.identity),
     );
   }
 
   Widget _buildParticipantsDrawer(SezarColors c) {
     return Container(
-      width: 272,
+      width: 278,
       decoration: BoxDecoration(
         color: c.bgPanel,
         border: Border(left: BorderSide(color: c.border)),
@@ -1476,32 +1456,62 @@ class _RoomScreenState extends State<RoomScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              p.isLocal ? '${p.name} (You)' : p.name,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: c.text, fontSize: 11.5, fontWeight: FontWeight.w500),
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    p.isLocal ? '${p.name} (You)' : p.name,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: c.text, fontSize: 11.5, fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                                if (p.handRaised) ...[
+                                  const SizedBox(width: 4),
+                                  const SezarIcon('dock_hand', size: 11, color: Color(0xFFF59E0B)),
+                                ],
+                                if (p.micMuted) ...[
+                                  const SizedBox(width: 4),
+                                  SezarIcon('tile_mic_off', size: 11, color: c.dangerText),
+                                ],
+                              ],
                             ),
-                            Text(p.role, style: TextStyle(color: c.textDim, fontSize: 9.8)),
+                            Text(
+                              '${p.role}${p.micMuted ? ' · muted' : ' · live'}',
+                              style: TextStyle(color: c.textDim, fontSize: 9.8),
+                            ),
                           ],
                         ),
                       ),
                       if (widget.session.isHost && !p.isLocal) ...[
-                        GestureDetector(
-                          onTap: () async {
-                            if (_bridge.isAvailable && !_isPreviewOnly) {
-                              await _bridge.call('host.mute', {'identity': p.identity, 'muted': true});
-                            }
-                          },
-                          child: Text('Mute', style: TextStyle(color: c.textMuted, fontSize: 10.2)),
+                        SezarButton(
+                          compact: true,
+                          onPressed: p.micMuted
+                              ? null
+                              : () async {
+                                  if (_bridge.isAvailable && !_isPreviewOnly) {
+                                    await _bridge.call('host.mute', {'identity': p.identity, 'muted': true});
+                                  }
+                                },
+                          child: Text(p.micMuted ? 'Muted' : 'Mute', style: const TextStyle(fontSize: 10.0)),
                         ),
-                        const SizedBox(width: 8),
-                        GestureDetector(
-                          onTap: () async {
+                        const SizedBox(width: 5),
+                        SezarButton(
+                          compact: true,
+                          variant: SezarButtonVariant.danger,
+                          onPressed: () async {
+                            final ok = await showSezarConfirm(
+                              context,
+                              title: 'Remove Participant',
+                              message: 'Remove ${p.name} from this call?',
+                              confirmLabel: 'Remove',
+                              danger: true,
+                            );
+                            if (!ok) return;
                             if (_bridge.isAvailable && !_isPreviewOnly) {
                               await _bridge.call('host.kick', {'identity': p.identity});
                             }
                           },
-                          child: Text('Kick', style: TextStyle(color: c.danger, fontSize: 10.2)),
+                          child: const Text('Kick', style: TextStyle(fontSize: 10.0)),
                         ),
                       ],
                     ],
@@ -1530,7 +1540,7 @@ class _RoomScreenState extends State<RoomScreen> {
           children: [
             _dockSplitBtn(
               c,
-              icon: 'ui_19_dock-mic-btn',
+              icon: _micOn ? 'ui_19_dock-mic-btn' : 'tile_mic_off',
               label: 'Mic',
               active: _micOn,
               off: !_micOn,
@@ -1540,10 +1550,10 @@ class _RoomScreenState extends State<RoomScreen> {
             const SizedBox(width: 5),
             _dockSplitBtn(
               c,
-              icon: 'ui_21_dock-cam-btn',
+              icon: _camOn ? 'ui_21_dock-cam-btn' : 'ui_09_preview-placeholder',
               label: 'Cam',
               active: _camOn,
-              off: false,
+              off: !_camOn,
               onTap: _toggleCam,
               onCaretTap: () => setState(() => _openPopover = _openPopover == 'cam' ? null : 'cam'),
             ),
@@ -1990,6 +2000,157 @@ class _RoomScreenState extends State<RoomScreen> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RoomParticipantTile extends StatefulWidget {
+  final SezarColors c;
+  final RoomParticipant p;
+  final bool pinned;
+  final VoidCallback onTogglePin;
+
+  const _RoomParticipantTile({
+    required this.c,
+    required this.p,
+    required this.pinned,
+    required this.onTogglePin,
+  });
+
+  @override
+  State<_RoomParticipantTile> createState() => _RoomParticipantTileState();
+}
+
+class _RoomParticipantTileState extends State<_RoomParticipantTile> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.c;
+    final p = widget.p;
+    final pinned = widget.pinned;
+    final tileBg = c.isDark ? const Color(0xFF0A0D12) : const Color(0xFFE2E8F0);
+    final fallbackBg = c.isDark ? const Color(0xFF0F141C) : const Color(0xFFEEF2F6);
+    final showPin = pinned || _hovered;
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Container(
+        decoration: BoxDecoration(
+          color: tileBg,
+          borderRadius: BorderRadius.circular(SezarColors.radiusMd),
+          border: Border.all(
+            color: p.speaking ? c.accent : c.border,
+            width: p.speaking ? 2.0 : 1.0,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            VideoSurface(
+              textureId: p.camOn ? p.videoTextureId : null,
+              mirror: p.isLocal,
+              fallback: Container(
+                color: fallbackBg,
+                alignment: Alignment.center,
+                child: SezarAvatar(
+                  displayName: p.name,
+                  size: pinned ? 76 : 50,
+                  base64Data: p.avatarBase64,
+                  online: !p.micMuted,
+                ),
+              ),
+            ),
+            if (p.handRaised)
+              Positioned(
+                top: 6,
+                left: 6,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0x38F59E0B),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: const Color(0x8CF59E0B)),
+                  ),
+                  child: const SezarIcon('dock_hand', size: 12, color: Color(0xFFD97706)),
+                ),
+              ),
+            if (showPin)
+              Positioned(
+                top: 5,
+                right: 5,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: widget.onTogglePin,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: c.isDark ? const Color(0xBA0C0F14) : const Color(0xE6FFFFFF),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: pinned ? c.accent : c.border),
+                      ),
+                      child: Text(
+                        pinned ? 'Unpin' : 'Pin',
+                        style: TextStyle(color: pinned ? c.accentText : c.text, fontSize: 9.5),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            Positioned(
+              left: 6,
+              right: 6,
+              bottom: 6,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: c.isDark ? const Color(0xD10C0F14) : const Color(0xE6FFFFFF),
+                        borderRadius: BorderRadius.circular(999),
+                        border: c.isDark ? null : Border.all(color: c.borderSubtle),
+                      ),
+                      child: Text(
+                        p.isLocal ? '${p.name} (You)' : p.name,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: c.isDark ? Colors.white : c.text, fontSize: 10.5, fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                  ),
+                  if (p.micMuted)
+                    Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        color: c.isDark ? const Color(0xD90C0F14) : const Color(0xF0FFFFFF),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: c.danger.withValues(alpha: 0.55)),
+                      ),
+                      alignment: Alignment.center,
+                      child: SezarIcon('tile_mic_off', size: 11, color: c.isDark ? const Color(0xFFFDA4AF) : c.danger),
+                    ),
+                ],
+              ),
+            ),
+            if (p.e2eeError)
+              Container(
+                color: const Color(0xF5190A0E),
+                alignment: Alignment.center,
+                padding: const EdgeInsets.all(10),
+                child: const Text(
+                  'E2EE key mismatch',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Color(0xFFFECDD3), fontSize: 11, fontWeight: FontWeight.w600),
+                ),
+              ),
+          ],
         ),
       ),
     );

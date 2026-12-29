@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../theme/sezar_colors.dart';
 import '../theme/sezar_theme.dart';
@@ -128,25 +129,59 @@ class _AdminDialogState extends State<_AdminDialog> {
         children: [
           Row(
             children: [
-              Expanded(child: SezarInput(controller: _userCtrl, hint: 'username (e.g. bob)')),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _hdr(c, 'USERNAME'),
+                    const SizedBox(height: 4),
+                    SezarInput(controller: _userCtrl, hint: 'username (e.g. bob)'),
+                  ],
+                ),
+              ),
               const SizedBox(width: 8),
-              Expanded(child: SezarInput(controller: _nameCtrl, hint: 'Display name')),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _hdr(c, 'DISPLAY NAME'),
+                    const SizedBox(height: 4),
+                    SezarInput(controller: _nameCtrl, hint: 'Display name'),
+                  ],
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 8),
           Row(
             children: [
-              Expanded(child: SezarInput(controller: _pwCtrl, obscureText: true, hint: 'Password (min. 8 chars)')),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _hdr(c, 'PASSWORD'),
+                    const SizedBox(height: 4),
+                    SezarInput(controller: _pwCtrl, obscureText: true, hint: 'Min. 8 chars'),
+                  ],
+                ),
+              ),
               const SizedBox(width: 8),
               Expanded(
-                child: SezarSelect<String>(
-                  compact: true,
-                  value: _role,
-                  options: const [
-                    SezarSelectOption(value: 'user', label: 'user'),
-                    SezarSelectOption(value: 'admin', label: 'admin'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _hdr(c, 'ROLE'),
+                    const SizedBox(height: 4),
+                    SezarSelect<String>(
+                      compact: true,
+                      value: _role,
+                      options: const [
+                        SezarSelectOption(value: 'user', label: 'User'),
+                        SezarSelectOption(value: 'admin', label: 'Admin'),
+                      ],
+                      onChanged: (v) => setState(() => _role = v),
+                    ),
                   ],
-                  onChanged: (v) => setState(() => _role = v),
                 ),
               ),
             ],
@@ -203,7 +238,7 @@ class _AdminDialogState extends State<_AdminDialog> {
                 Expanded(flex: 3, child: _hdr(c, 'USER')),
                 Expanded(flex: 2, child: _hdr(c, 'ROLE')),
                 Expanded(flex: 2, child: _hdr(c, 'STATUS')),
-                Expanded(flex: 3, child: _hdr(c, 'ACTIONS')),
+                Expanded(flex: 4, child: _hdr(c, 'ACTIONS')),
               ],
             ),
           ),
@@ -245,6 +280,19 @@ class _AdminDialogState extends State<_AdminDialog> {
                     fontFamilyFallback: SezarTheme.monoFallback,
                   ),
                 ),
+              ),
+              const SizedBox(width: 6),
+              SezarButton(
+                compact: true,
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: _pairingCode));
+                  if (!mounted) return;
+                  setState(() {
+                    _isErr = false;
+                    _statusMsg = 'Setup code copied: $_pairingCode';
+                  });
+                },
+                child: const Text('Copy'),
               ),
               const Spacer(),
               SezarButton(
@@ -322,60 +370,57 @@ class _AdminDialogState extends State<_AdminDialog> {
             ),
           ),
           Expanded(
-            flex: 3,
-            child: Row(
+            flex: 4,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
               children: [
-                MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    onTap: () async {
-                      final pw = await showSezarPrompt(
+                SezarButton(
+                  compact: true,
+                  onPressed: () async {
+                    final pw = await showSezarPrompt(
+                      context,
+                      title: 'Reset Password · @${u.username}',
+                      message: isSelf
+                          ? 'Your session token will automatically refresh.'
+                          : 'Enter a new password (min. 8 characters).',
+                      hint: 'New password',
+                      obscureText: true,
+                      confirmLabel: 'Reset PW',
+                    );
+                    if (pw == null || pw.isEmpty) return;
+                    final err = await widget.onResetPassword(u.id, pw);
+                    if (!mounted) return;
+                    setState(() {
+                      _isErr = err != null;
+                      _statusMsg = err ?? 'Password updated for @${u.username}.';
+                    });
+                  },
+                  child: const Text('Reset PW'),
+                ),
+                if (!isSelf)
+                  SezarButton(
+                    compact: true,
+                    variant: SezarButtonVariant.danger,
+                    onPressed: () async {
+                      final ok = await showSezarConfirm(
                         context,
-                        title: 'Reset Password · @${u.username}',
-                        message: isSelf
-                            ? 'Your session token will automatically refresh.'
-                            : 'Enter a new password (min. 8 characters).',
-                        hint: 'New password',
-                        obscureText: true,
-                        confirmLabel: 'Reset PW',
+                        title: 'Delete User',
+                        message: 'Delete @${u.username} permanently?',
+                        confirmLabel: 'Delete',
+                        danger: true,
                       );
-                      if (pw == null || pw.isEmpty) return;
-                      final err = await widget.onResetPassword(u.id, pw);
+                      if (!ok) return;
+                      final err = await widget.onDeleteUser(u.id);
                       if (!mounted) return;
                       setState(() {
                         _isErr = err != null;
-                        _statusMsg = err ?? 'Password updated for @${u.username}.';
+                        _statusMsg = err ?? 'Deleted @${u.username}.';
                       });
+                      if (err == null) await _reload();
                     },
-                    child: Text('Reset PW', style: TextStyle(color: c.accentText, fontSize: 11.0, fontWeight: FontWeight.w600)),
+                    child: const Text('Delete'),
                   ),
-                ),
-                if (!isSelf) ...[
-                  const SizedBox(width: 12),
-                  MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: GestureDetector(
-                      onTap: () async {
-                        final ok = await showSezarConfirm(
-                          context,
-                          title: 'Delete User',
-                          message: 'Delete @${u.username} permanently?',
-                          confirmLabel: 'Delete',
-                          danger: true,
-                        );
-                        if (!ok) return;
-                        final err = await widget.onDeleteUser(u.id);
-                        if (!mounted) return;
-                        setState(() {
-                          _isErr = err != null;
-                          _statusMsg = err ?? 'Deleted @${u.username}.';
-                        });
-                        if (err == null) await _reload();
-                      },
-                      child: Text('Delete', style: TextStyle(color: c.dangerText, fontSize: 11.0, fontWeight: FontWeight.w600)),
-                    ),
-                  ),
-                ],
               ],
             ),
           ),

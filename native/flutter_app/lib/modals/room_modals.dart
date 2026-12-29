@@ -151,7 +151,7 @@ class _RoomEditorDialogState extends State<_RoomEditorDialog> {
   void initState() {
     super.initState();
     final e = widget.editing;
-    _nameCtrl = TextEditingController(text: e?.name ?? '');
+    _nameCtrl = TextEditingController(text: e?.name ?? '')..addListener(() => setState(() {}));
     _idCtrl = TextEditingController(text: e?.id ?? '');
     _descCtrl = TextEditingController(text: e?.description ?? '');
     _visibility = e?.visibility ?? 'open';
@@ -306,7 +306,12 @@ class _RoomEditorDialogState extends State<_RoomEditorDialog> {
           ),
           const SizedBox(height: 10),
 
-          _lbl(c, 'Members (E2EE key auto-wrapped)'),
+          _lbl(
+            c,
+            !widget.isGroupCall && _visibility == 'open'
+                ? 'Pre-notify / Invited members (optional · open room)'
+                : 'Members (E2EE key auto-wrapped)',
+          ),
           const SizedBox(height: 4),
           Container(
             constraints: const BoxConstraints(maxHeight: 190),
@@ -369,26 +374,44 @@ class _RoomEditorDialogState extends State<_RoomEditorDialog> {
             ),
           ),
           const SizedBox(height: 14),
-          SezarButton(
-            variant: SezarButtonVariant.primary,
-            onPressed: () {
-              final name = _nameCtrl.text.trim();
-              if (name.isEmpty) return;
-              Navigator.of(context).pop(
-                RoomFormResult(
-                  id: _idCtrl.text.trim(),
-                  name: name,
-                  description: _descCtrl.text.trim(),
-                  visibility: _visibility,
-                  maxParticipants: _maxPeers,
-                  engine: _engine,
-                  transportMode: _transport,
-                  members: _selected.toList(),
+          Builder(builder: (_) {
+            final canSubmit = _nameCtrl.text.trim().isNotEmpty && (!widget.isGroupCall || _selected.isNotEmpty);
+            return Row(
+              children: [
+                SezarButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Cancel'),
                 ),
-              );
-            },
-            child: Center(child: Text(isEdit ? 'Save Changes' : (widget.isGroupCall ? 'Create Group' : 'Create Webinar Room'))),
-          ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SezarButton(
+                    variant: SezarButtonVariant.primary,
+                    onPressed: !canSubmit
+                        ? null
+                        : () {
+                            final name = _nameCtrl.text.trim();
+                            if (name.isEmpty) return;
+                            Navigator.of(context).pop(
+                              RoomFormResult(
+                                id: _idCtrl.text.trim(),
+                                name: name,
+                                description: _descCtrl.text.trim(),
+                                visibility: _visibility,
+                                maxParticipants: _maxPeers,
+                                engine: _engine,
+                                transportMode: _transport,
+                                members: _selected.toList(),
+                              ),
+                            );
+                          },
+                    child: Center(
+                      child: Text(isEdit ? 'Save Changes' : (widget.isGroupCall ? 'Create Group' : 'Create Webinar Room')),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          }),
         ],
       ),
     );

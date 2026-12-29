@@ -81,6 +81,7 @@ class InkZeroWhiteboardPanel extends StatefulWidget {
   final bool initialFocusMode;
   final List<WbStickyNote> initialStickies;
   final List<WbPeerCursor> initialPeerCursors;
+  final VoidCallback? onClose;
 
   const InkZeroWhiteboardPanel({
     super.key,
@@ -91,6 +92,7 @@ class InkZeroWhiteboardPanel extends StatefulWidget {
     this.initialFocusMode = false,
     this.initialStickies = const [],
     this.initialPeerCursors = const [],
+    this.onClose,
   });
 
   @override
@@ -108,6 +110,7 @@ class InkZeroWhiteboardPanelState extends State<InkZeroWhiteboardPanel> {
   bool _focusMode = false;
   bool _showSizePopover = false;
   bool _dashed = false;
+  double _zoom = 1.0;
   String _shapeTool = ''; // '' | 'line' | 'arrow' | 'rect' | 'ellipse' | 'sticky' | 'text'
   String? _hoveredTool;
 
@@ -463,12 +466,15 @@ class InkZeroWhiteboardPanelState extends State<InkZeroWhiteboardPanel> {
               },
               child: RepaintBoundary(
                 key: _exportKey,
-              child: MouseRegion(
-                cursor: _canvasCursor,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    InkZeroCanvasSurface(controller: _ctrl),
+                child: MouseRegion(
+                  cursor: _canvasCursor,
+                  child: Transform.scale(
+                    scale: _zoom,
+                    alignment: Alignment.center,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        InkZeroCanvasSurface(controller: _ctrl),
                     for (final note in _stickies)
                       Positioned(
                         left: note.pos.dx,
@@ -533,7 +539,8 @@ class InkZeroWhiteboardPanelState extends State<InkZeroWhiteboardPanel> {
                       ),
                   ],
                 ),
-              ),
+                  ),
+                ),
               ),
             ),
 
@@ -586,6 +593,26 @@ class InkZeroWhiteboardPanelState extends State<InkZeroWhiteboardPanel> {
                           _toolBtn(c, 'grid', gridIcon, active: _ctrl.gridMode != InkGridMode.none, onTap: _cycleGrid),
                           _toolBtn(c, 'export', 'wb_exportpng', active: false, onTap: _exportHighDpiPng),
                           _toolBtn(c, 'clear', 'wb_clear', active: false, onTap: _confirmClearPage),
+                          if (widget.onClose != null) ...[
+                            _tbSep(c),
+                            GestureDetector(
+                              onTap: widget.onClose,
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: Container(
+                                  height: 26,
+                                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0x28E5484D),
+                                    borderRadius: BorderRadius.circular(5),
+                                    border: Border.all(color: const Color(0x66E5484D)),
+                                  ),
+                                  child: const Text('Close', style: TextStyle(color: Color(0xFFFDA4AF), fontSize: 10.2, fontWeight: FontWeight.w700)),
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -658,6 +685,45 @@ class InkZeroWhiteboardPanelState extends State<InkZeroWhiteboardPanel> {
                       border: Border.all(color: c.accent),
                     ),
                     child: Text('Exit Focus (Tab)', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                  ),
+                ),
+              ),
+
+            // Bottom-left Zoom Controls (- 100% + Fit)
+            if (!_focusMode)
+              Positioned(
+                bottom: 8,
+                left: 8,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xE6131720),
+                    borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+                    border: Border.all(color: c.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _miniPageBtn('−', _zoom > 0.5 ? () => setState(() => _zoom = (_zoom - 0.1).clamp(0.5, 2.5)) : null),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          '${(_zoom * 100).round()}%',
+                          style: const TextStyle(color: Colors.white, fontSize: 10.2, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      _miniPageBtn('+', _zoom < 2.5 ? () => setState(() => _zoom = (_zoom + 0.1).clamp(0.5, 2.5)) : null),
+                      if ((_zoom - 1.0).abs() > 0.01) ...[
+                        const SizedBox(width: 2),
+                        GestureDetector(
+                          onTap: () => setState(() => _zoom = 1.0),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 5),
+                            child: Text('Fit', style: TextStyle(color: Color(0xFF5EEAD4), fontSize: 10.0, fontWeight: FontWeight.w700)),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ),

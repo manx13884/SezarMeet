@@ -954,9 +954,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        _roundMediaBtn(c, 'ui_10_preview-mic-btn', _micOn, () => setState(() => _micOn = !_micOn)),
+                        _roundMediaBtn(c, _micOn ? 'ui_10_preview-mic-btn' : 'tile_mic_off', _micOn, () => setState(() => _micOn = !_micOn)),
                         const SizedBox(width: 8),
-                        _roundMediaBtn(c, 'ui_11_preview-cam-btn', _camOn, () => setState(() => _camOn = !_camOn)),
+                        _roundMediaBtn(c, _camOn ? 'ui_11_preview-cam-btn' : 'ui_09_preview-placeholder', _camOn, () => setState(() => _camOn = !_camOn)),
                       ],
                     ),
                   ),
@@ -1029,11 +1029,11 @@ class _LobbyScreenState extends State<LobbyScreen> {
           height: 34,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: active ? c.accentSoft : const Color(0xCC0F172A),
-            border: Border.all(color: active ? c.accentBorder : const Color(0x4094A3B8)),
+            color: active ? c.accentSoft : const Color(0xCC2A1216),
+            border: Border.all(color: active ? c.accentBorder : const Color(0x88E5484D)),
           ),
           alignment: Alignment.center,
-          child: SezarIcon(icon, size: 15, color: active ? c.accentText : const Color(0xFF94A3B8)),
+          child: SezarIcon(icon, size: 15, color: active ? c.accentText : const Color(0xFFFDA4AF)),
         ),
       ),
     );
@@ -1473,15 +1473,23 @@ class _LobbyScreenState extends State<LobbyScreen> {
               children: [
                 Text(p.displayName, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.text, fontSize: 12.0, fontWeight: FontWeight.w600)),
                 Text(
-                  p.online ? '@${p.username} · online' : '@${p.username}',
-                  style: TextStyle(color: p.online ? c.textMuted : c.textDim, fontSize: 10.5, fontFamilyFallback: SezarTheme.monoFallback),
+                  p.online ? '@${p.username} · online' : '@${p.username} · offline',
+                  style: TextStyle(color: p.online ? c.onlineRing : c.textDim, fontSize: 10.5, fontFamilyFallback: SezarTheme.monoFallback),
                 ),
               ],
             ),
           ),
-          _callIconBtn(c, 'hub_phone', primary: false, onTap: () => _ringDirect(p, false)),
-          const SizedBox(width: 5),
-          _callIconBtn(c, 'hub_video', primary: true, onTap: () => _ringDirect(p, true)),
+          Opacity(
+            opacity: p.online ? 1.0 : 0.48,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _callIconBtn(c, 'hub_phone', primary: false, onTap: () => _ringDirect(p, false)),
+                const SizedBox(width: 5),
+                _callIconBtn(c, 'hub_video', primary: p.online, onTap: () => _ringDirect(p, true)),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -1499,15 +1507,33 @@ class _LobbyScreenState extends State<LobbyScreen> {
       ),
       child: Row(
         children: [
-          // Overlapping mini avatars
+          // Clean overlapping mini avatars (~30% overlap + panel border ring for legibility)
           SizedBox(
-            width: 52,
-            height: 24,
+            width: 62,
+            height: 26,
             child: Stack(
               children: [
-                const Positioned(left: 0, child: SezarAvatar(displayName: 'A', size: 22, fallbackTint: Color(0xFF991B1B))),
-                Positioned(left: 14, child: SezarAvatar(displayName: 'B', size: 22, fallbackTint: c.bgElevated)),
-                Positioned(left: 28, child: SezarAvatar(displayName: 'C', size: 22, fallbackTint: c.bgElevated)),
+                Positioned(
+                  left: 0,
+                  child: Container(
+                    decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: c.bgPanel, width: 2)),
+                    child: const SezarAvatar(displayName: 'A', size: 22, fallbackTint: Color(0xFF991B1B)),
+                  ),
+                ),
+                Positioned(
+                  left: 17,
+                  child: Container(
+                    decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: c.bgPanel, width: 2)),
+                    child: SezarAvatar(displayName: 'B', size: 22, fallbackTint: c.bgElevated),
+                  ),
+                ),
+                Positioned(
+                  left: 34,
+                  child: Container(
+                    decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: c.bgPanel, width: 2)),
+                    child: SezarAvatar(displayName: 'C', size: 22, fallbackTint: c.bgElevated),
+                  ),
+                ),
               ],
             ),
           ),

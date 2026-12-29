@@ -292,37 +292,52 @@ class _CompanionDmModalCardState extends State<CompanionDmModalCard> {
                                     final m = _thread[i];
                                     return Align(
                                       alignment: m.self ? Alignment.centerRight : Alignment.centerLeft,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                        decoration: BoxDecoration(
-                                          color: m.decryptError
-                                              ? c.dangerSoft
-                                              : (m.self ? c.accentSoft : c.bgElevated),
-                                          borderRadius: BorderRadius.circular(7),
-                                          border: Border.all(
-                                            color: m.decryptError
-                                                ? c.danger
-                                                : (m.self ? c.accentBorder : c.borderSubtle),
-                                          ),
-                                        ),
-                                        child: Directionality(
-                                          textDirection: _isRtl(m.text) ? TextDirection.rtl : TextDirection.ltr,
-                                          child: Text(
-                                            m.text,
-                                            style: TextStyle(
-                                              color: c.text,
-                                              fontSize: 11.5,
-                                              fontFamily: SezarTheme.uiFont,
+                                      child: Column(
+                                        crossAxisAlignment: m.self ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                            decoration: BoxDecoration(
+                                              color: m.decryptError
+                                                  ? c.dangerSoft
+                                                  : (m.self ? c.accentSoft : c.bgElevated),
+                                              borderRadius: BorderRadius.circular(7),
+                                              border: Border.all(
+                                                color: m.decryptError
+                                                    ? c.danger
+                                                    : (m.self ? c.accentBorder : c.borderSubtle),
+                                              ),
+                                            ),
+                                            child: Directionality(
+                                              textDirection: _isRtl(m.text) ? TextDirection.rtl : TextDirection.ltr,
+                                              child: Text(
+                                                m.text,
+                                                style: TextStyle(
+                                                  color: c.text,
+                                                  fontSize: 11.5,
+                                                  fontFamily: SezarTheme.uiFont,
+                                                ),
+                                              ),
                                             ),
                                           ),
-                                        ),
+                                          if (m.ts > 0) ...[
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              () {
+                                                final dt = DateTime.fromMillisecondsSinceEpoch(m.ts);
+                                                return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+                                              }(),
+                                              style: TextStyle(color: c.textDim, fontSize: 9.2),
+                                            ),
+                                          ],
+                                        ],
                                       ),
                                     );
                                   },
                                 ),
                     ),
                     Container(
-                      padding: const EdgeInsets.all(7),
+                      padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(border: Border(top: BorderSide(color: c.borderSubtle))),
                       child: Row(
                         children: [
@@ -330,6 +345,7 @@ class _CompanionDmModalCardState extends State<CompanionDmModalCard> {
                             child: SezarInput(
                               controller: _msgCtrl,
                               hint: 'Encrypted message…',
+                              onChanged: (_) => setState(() {}),
                               onSubmitted: (_) => _send(),
                             ),
                           ),
@@ -337,7 +353,7 @@ class _CompanionDmModalCardState extends State<CompanionDmModalCard> {
                           SezarButton(
                             compact: true,
                             variant: SezarButtonVariant.primary,
-                            onPressed: _send,
+                            onPressed: _selectedPeer != null && _msgCtrl.text.trim().isNotEmpty ? _send : null,
                             child: const Text('Send'),
                           ),
                         ],

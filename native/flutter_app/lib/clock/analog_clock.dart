@@ -115,6 +115,9 @@ class SezarAnalogClock extends StatefulWidget {
   final ValueChanged<Offset>? onPositionChanged;
   final ValueChanged<double>? onSizeChanged;
   final ValueChanged<String>? onModelChanged;
+  final ValueChanged<bool>? onSweepChanged;
+  final ValueChanged<bool>? onShowSecondChanged;
+  final VoidCallback? onClose;
   final bool showControls;
 
   const SezarAnalogClock({
@@ -127,6 +130,9 @@ class SezarAnalogClock extends StatefulWidget {
     this.onPositionChanged,
     this.onSizeChanged,
     this.onModelChanged,
+    this.onSweepChanged,
+    this.onShowSecondChanged,
+    this.onClose,
     this.showControls = false,
   });
 
@@ -138,10 +144,12 @@ class _SezarAnalogClockState extends State<SezarAnalogClock> {
   Timer? _timer;
   DateTime _now = DateTime.now();
   bool _hovered = false;
+  bool? _localSweep;
+  bool? _localSecond;
 
   ClockModelSpec get _spec => ClockModelSpec.byId(widget.modelId);
-  bool get _sweep => widget.sweep ?? _spec.defaultSweep;
-  bool get _showSecond => widget.showSecond ?? _spec.defaultSecond;
+  bool get _sweep => widget.sweep ?? _localSweep ?? _spec.defaultSweep;
+  bool get _showSecond => widget.showSecond ?? _localSecond ?? _spec.defaultSecond;
 
   @override
   void initState() {
@@ -152,9 +160,11 @@ class _SezarAnalogClockState extends State<SezarAnalogClock> {
   @override
   void didUpdateWidget(covariant SezarAnalogClock oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.modelId != widget.modelId ||
-        oldWidget.sweep != widget.sweep ||
-        oldWidget.showSecond != widget.showSecond) {
+    if (oldWidget.modelId != widget.modelId) {
+      _localSweep = null;
+      _localSecond = null;
+      _schedule();
+    } else if (oldWidget.sweep != widget.sweep || oldWidget.showSecond != widget.showSecond) {
       _schedule();
     }
   }
@@ -178,6 +188,34 @@ class _SezarAnalogClockState extends State<SezarAnalogClock> {
     _timer?.cancel();
     super.dispose();
   }
+
+  Widget _ctrlChip(String label, {required bool active, required VoidCallback onTap, bool danger = false}) =>
+      GestureDetector(
+        onTap: onTap,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 1.5),
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+            decoration: BoxDecoration(
+              color: active
+                  ? const Color(0xFF14B8A6)
+                  : (danger ? const Color(0x33EF4444) : Colors.transparent),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: active
+                    ? const Color(0xFF05201D)
+                    : (danger ? const Color(0xFFFCA5A5) : Colors.white70),
+                fontSize: 9.0,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -264,25 +302,39 @@ class _SezarAnalogClockState extends State<SezarAnalogClock> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   for (final m in ClockModelSpec.all)
-                    GestureDetector(
+                    _ctrlChip(
+                      m.shortLabel,
+                      active: m.id == widget.modelId,
                       onTap: () => widget.onModelChanged!(m.id),
-                      child: Container(
-                        margin: const EdgeInsets.symmetric(horizontal: 2),
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: m.id == widget.modelId ? const Color(0xFF14B8A6) : Colors.transparent,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          m.shortLabel,
-                          style: TextStyle(
-                            color: m.id == widget.modelId ? const Color(0xFF05201D) : Colors.white70,
-                            fontSize: 9.0,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
                     ),
+                  if (widget.onSizeChanged != null) ...[
+                    Container(width: 1, height: 12, margin: const EdgeInsets.symmetric(horizontal: 3), color: const Color(0x33FFFFFF)),
+                    _ctrlChip('−', active: false, onTap: () => widget.onSizeChanged!((sz - 20).clamp(88.0, 380.0))),
+                    _ctrlChip('+', active: false, onTap: () => widget.onSizeChanged!((sz + 20).clamp(88.0, 380.0))),
+                  ],
+                  Container(width: 1, height: 12, margin: const EdgeInsets.symmetric(horizontal: 3), color: const Color(0x33FFFFFF)),
+                  _ctrlChip(
+                    'SWP',
+                    active: _sweep,
+                    onTap: () {
+                      final next = !_sweep;
+                      setState(() => _localSweep = next);
+                      widget.onSweepChanged?.call(next);
+                      _schedule();
+                    },
+                  ),
+                  _ctrlChip(
+                    'S',
+                    active: _showSecond,
+                    onTap: () {
+                      final next = !_showSecond;
+                      setState(() => _localSecond = next);
+                      widget.onShowSecondChanged?.call(next);
+                      _schedule();
+                    },
+                  ),
+                  if (widget.onClose != null)
+                    _ctrlChip('×', active: false, danger: true, onTap: widget.onClose!),
                 ],
               ),
             ),

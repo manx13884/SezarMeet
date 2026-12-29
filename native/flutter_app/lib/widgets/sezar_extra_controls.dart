@@ -361,22 +361,48 @@ class SezarModalShell extends StatelessWidget {
                       ),
                     ),
                   ),
-                  MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: GestureDetector(
-                      onTap: onClose ?? () => Navigator.of(context).pop(),
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Text('×', style: TextStyle(color: c.textMuted, fontSize: 16, height: 1)),
-                      ),
-                    ),
-                  ),
+                  _ModalCloseBtn(onTap: onClose ?? () => Navigator.of(context).pop()),
                 ],
               ),
               const SizedBox(height: 12),
               Flexible(child: SingleChildScrollView(child: child)),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModalCloseBtn extends StatefulWidget {
+  final VoidCallback onTap;
+  const _ModalCloseBtn({required this.onTap});
+
+  @override
+  State<_ModalCloseBtn> createState() => _ModalCloseBtnState();
+}
+
+class _ModalCloseBtnState extends State<_ModalCloseBtn> {
+  bool _hovered = false;
+  @override
+  Widget build(BuildContext context) {
+    final c = SezarColors.of(context);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Container(
+          width: 32,
+          height: 32,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _hovered ? c.bgHover : Colors.transparent,
+            borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+          ),
+          child: Text('×', style: TextStyle(color: _hovered ? c.text : c.textMuted, fontSize: 18, height: 1)),
         ),
       ),
     );

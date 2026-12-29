@@ -92,7 +92,7 @@
                   <line x1="12" y1="19" x2="12" y2="22" />
                 </svg>
               </button>
-              <button id="preview-cam-btn" type="button" class="icon-btn circle active" title="Toggle camera">
+              <button id="preview-cam-btn" type="button" class="icon-btn circle off" title="Toggle camera">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M23 7l-7 5 7 5V7z" />
                   <rect x="1" y="5" width="15" height="14" rx="2" />
@@ -519,7 +519,12 @@
         </button>
 
         <button id="dock-chess-btn" type="button" class="dock-btn" title="2-player E2EE Chess (break game)">
-          <span class="emoji-ico">♟</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="6" r="3" />
+            <path d="M9 10h6l1 6H8l1-6Z" />
+            <path d="M6 20h12" />
+            <path d="M7 16h10l1 4H6l1-4Z" />
+          </svg>
           <span class="dock-label">Chess</span>
           <span id="chess-active-dot" class="dock-dot hidden"></span>
         </button>
@@ -533,12 +538,19 @@
         </button>
 
         <button id="dock-hand-btn" type="button" class="dock-btn" title="Raise/lower hand">
-          <span class="emoji-ico">✋</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 11V6a2 2 0 0 0-4 0v4" />
+            <path d="M14 10V4a2 2 0 0 0-4 0v6" />
+            <path d="M10 10.5V6a2 2 0 0 0-4 0v8a6 6 0 0 0 12 0v-2a2 2 0 0 0-4 0" />
+          </svg>
         </button>
 
         <div class="react-wrap">
           <button id="dock-react-btn" type="button" class="dock-btn" title="Quick reaction">
-            <span class="emoji-ico">👍</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 10v12" />
+              <path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z" />
+            </svg>
           </button>
           <div id="react-popover" class="react-popover hidden">
             <button type="button" data-react="👍">👍</button>
@@ -652,15 +664,15 @@
         </div>
         <div class="field">
           <label for="room-mic-select">Microphone</label>
-          <select id="room-mic-select" class="select"></select>
+          <select id="room-mic-select" class="select"><option value="">System default</option></select>
         </div>
         <div class="field">
           <label for="room-cam-select">Camera</label>
-          <select id="room-cam-select" class="select"></select>
+          <select id="room-cam-select" class="select"><option value="">System default</option></select>
         </div>
         <div class="field">
           <label for="room-speaker-select">Speakers / Output</label>
-          <select id="room-speaker-select" class="select"></select>
+          <select id="room-speaker-select" class="select"><option value="">System default</option></select>
         </div>
         <div class="sub-box">
           <div class="form-section-title">Screen Share &amp; Sounds</div>
@@ -917,8 +929,8 @@
       <span id="ring-sub" class="muted-text">E2EE</span>
       <div class="ring-actions">
         <button id="ring-decline-btn" type="button" class="btn btn-danger grow">Decline</button>
-        <button id="ring-accept-audio-btn" type="button" class="btn btn-primary grow">Answer</button>
-        <button id="ring-accept-video-btn" type="button" class="btn btn-primary grow">Answer</button>
+        <button id="ring-accept-audio-btn" type="button" class="btn btn-primary grow">Answer Voice</button>
+        <button id="ring-accept-video-btn" type="button" class="btn btn-primary grow">Answer Video</button>
       </div>
     </div>
   </div>

@@ -267,6 +267,9 @@ void main() {
     expect(find.text('720p · 15fps · 800 kbps'), findsOneWidget);
     await tester.tap(find.text('VS Code — SezarMeet'));
     await tester.pumpAndSettle();
+    expect(picked, isNull);
+    await tester.tap(find.text('Start Sharing'));
+    await tester.pumpAndSettle();
     expect(picked, isNotNull);
     expect(picked!.quality, 'low');
     expect(picked!.source.id, 'window:10');

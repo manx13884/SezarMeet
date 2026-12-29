@@ -211,15 +211,30 @@ class _RoomChatDrawerState extends State<RoomChatDrawer> {
           style: const TextStyle(fontWeight: FontWeight.w700),
         ));
       } else if (token.startsWith('`') && token.endsWith('`')) {
-        spans.add(TextSpan(
-          text: token.substring(1, token.length - 1),
-          style: TextStyle(
-            backgroundColor: c.bgBase,
-            color: c.accentText,
-            fontFamily: SezarTheme.uiFont,
-            fontFamilyFallback: SezarTheme.monoFallback,
-            fontWeight: FontWeight.w600,
-            fontSize: 10.6,
+        spans.add(WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 3),
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: c.bgBase,
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: c.borderSubtle),
+              ),
+              child: Text(
+                token.substring(1, token.length - 1),
+                style: TextStyle(
+                  color: c.accentText,
+                  fontFamily: SezarTheme.uiFont,
+                  fontFamilyFallback: SezarTheme.monoFallback,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 10.4,
+                  height: 1.25,
+                ),
+              ),
+            ),
           ),
         ));
       } else if (token.startsWith('*') && token.endsWith('*')) {
@@ -434,10 +449,9 @@ class _RoomChatDrawerState extends State<RoomChatDrawer> {
                         borderRadius: BorderRadius.circular(5),
                         border: Border.all(color: c.border),
                       ),
-                      child: SezarIcon(
-                        'dock_react',
-                        size: 14,
-                        color: _emojiOpen ? c.accentText : c.textMuted,
+                      child: CustomPaint(
+                        size: const Size(15, 15),
+                        painter: _SmileyIconPainter(color: _emojiOpen ? c.accentText : c.textMuted),
                       ),
                     ),
                   ),
@@ -448,14 +462,17 @@ class _RoomChatDrawerState extends State<RoomChatDrawer> {
                     controller: _inputCtrl,
                     hint: 'Message…',
                     onSubmitted: (_) => _submit(),
-                    onChanged: (v) => widget.onSendWire({'t': 'chat:typing', 'active': v.trim().isNotEmpty}),
+                    onChanged: (v) {
+                      setState(() {});
+                      widget.onSendWire({'t': 'chat:typing', 'active': v.trim().isNotEmpty});
+                    },
                   ),
                 ),
                 const SizedBox(width: 5),
                 SezarButton(
                   compact: true,
                   variant: SezarButtonVariant.primary,
-                  onPressed: _submit,
+                  onPressed: _inputCtrl.text.trim().isNotEmpty ? _submit : null,
                   child: Text(_editingTarget != null ? 'Save' : 'Send'),
                 ),
               ],
@@ -531,23 +548,39 @@ class _RoomChatDrawerState extends State<RoomChatDrawer> {
                 ),
                 if (m.replyTo != null && !m.deleted) ...[
                   const SizedBox(height: 4),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: c.bgBase.withValues(alpha: 0.65),
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border(left: BorderSide(color: c.accent, width: 2)),
-                    ),
-                    child: Directionality(
-                      textDirection: _isRtlText(m.replyTo!.snippet) ? TextDirection.rtl : TextDirection.ltr,
-                      child: Text(
-                        '${m.replyTo!.sender}: ${m.replyTo!.snippet}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: c.textMuted, fontSize: 9.8, fontFamily: SezarTheme.uiFont),
+                  Builder(builder: (_) {
+                    final rRtl = _isRtlText(m.replyTo!.snippet);
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: c.bgBase.withValues(alpha: 0.65),
+                        borderRadius: BorderRadius.circular(4),
+                        border: rRtl
+                            ? Border(right: BorderSide(color: c.accent, width: 2.5))
+                            : Border(left: BorderSide(color: c.accent, width: 2.5)),
                       ),
-                    ),
-                  ),
+                      child: Column(
+                        crossAxisAlignment: rRtl ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            m.replyTo!.sender,
+                            textDirection: TextDirection.ltr,
+                            style: TextStyle(color: c.accentText, fontSize: 9.2, fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 1),
+                          Directionality(
+                            textDirection: rRtl ? TextDirection.rtl : TextDirection.ltr,
+                            child: Text(
+                              m.replyTo!.snippet,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: c.textMuted, fontSize: 9.8, fontFamily: SezarTheme.uiFont),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
                 ],
                 const SizedBox(height: 3),
                 if (m.deleted)
@@ -591,4 +624,28 @@ class _RoomChatDrawerState extends State<RoomChatDrawer> {
       ),
     );
   }
+}
+
+class _SmileyIconPainter extends CustomPainter {
+  final Color color;
+  const _SmileyIconPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..color = color
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    final c = Offset(size.width / 2, size.height / 2);
+    final r = size.width * 0.44;
+    canvas.drawCircle(c, r, p);
+    canvas.drawCircle(Offset(c.dx - r * 0.34, c.dy - r * 0.2), 0.9, Paint()..color = color);
+    canvas.drawCircle(Offset(c.dx + r * 0.34, c.dy - r * 0.2), 0.9, Paint()..color = color);
+    final smile = Rect.fromCircle(center: Offset(c.dx, c.dy + r * 0.05), radius: r * 0.48);
+    canvas.drawArc(smile, 0.25, 2.64, false, p);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SmileyIconPainter old) => old.color != color;
 }

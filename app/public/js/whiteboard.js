@@ -532,8 +532,8 @@
       this.pages = [this._createPage()];
       this.activePage = 0;
 
-      // InkZero settings (light default keeps E2EE readability + dark board toggle via 'B')
-      this.theme = 'light';
+      // InkZero settings (sync initial board theme with app theme; toggle via 'B')
+      this.theme = (typeof document !== 'undefined' && document.documentElement && document.documentElement.getAttribute('data-theme') === 'light') ? 'light' : 'dark';
       this.grid = 'dots';
       this.snapToGrid = false;
       this.dashedMode = false;
@@ -545,7 +545,7 @@
 
       // 3 independent pen slots (all default to M = 4.2px; Pen 1 smart-inverts #181c24 <-> #f5f7fa on B)
       this.pens = [
-        { color: '#181c24', sizeIdx: 2 }, // Pen 1: Black (Light) / White (Dark), M
+        { color: this.theme === 'dark' ? '#f5f7fa' : '#181c24', sizeIdx: 2 }, // Pen 1: Black (Light) / White (Dark), M
         { color: '#dc2626', sizeIdx: 2 }, // Pen 2: Vibrant Red, M
         { color: '#16a34a', sizeIdx: 2 }, // Pen 3: Vibrant Green, M
       ];

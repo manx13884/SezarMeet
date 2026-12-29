@@ -14,16 +14,26 @@ class SezarAppSettings {
   final bool minimizeToTray;
   final bool forceTransport;
   final String defaultTransport;
+  final String selectedMic;
+  final String selectedCam;
+  final String selectedSpeaker;
+  final bool osExcludeCapture;
+  final bool sfxEnabled;
 
   const SezarAppSettings({
     required this.serverUrl,
     required this.themeMode,
     this.transportOverride = '',
-    this.screenQuality = 'high',
+    this.screenQuality = 'medium',
     this.mirrorShield = 'blur',
     this.minimizeToTray = false,
     this.forceTransport = false,
     this.defaultTransport = 'auto',
+    this.selectedMic = 'default',
+    this.selectedCam = 'default',
+    this.selectedSpeaker = 'default',
+    this.osExcludeCapture = false,
+    this.sfxEnabled = true,
   });
 
   SezarAppSettings copyWith({
@@ -33,6 +43,11 @@ class SezarAppSettings {
     String? screenQuality,
     String? mirrorShield,
     bool? minimizeToTray,
+    String? selectedMic,
+    String? selectedCam,
+    String? selectedSpeaker,
+    bool? osExcludeCapture,
+    bool? sfxEnabled,
   }) {
     return SezarAppSettings(
       serverUrl: serverUrl ?? this.serverUrl,
@@ -43,6 +58,11 @@ class SezarAppSettings {
       minimizeToTray: minimizeToTray ?? this.minimizeToTray,
       forceTransport: forceTransport,
       defaultTransport: defaultTransport,
+      selectedMic: selectedMic ?? this.selectedMic,
+      selectedCam: selectedCam ?? this.selectedCam,
+      selectedSpeaker: selectedSpeaker ?? this.selectedSpeaker,
+      osExcludeCapture: osExcludeCapture ?? this.osExcludeCapture,
+      sfxEnabled: sfxEnabled ?? this.sfxEnabled,
     );
   }
 }
@@ -108,6 +128,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   final TextEditingController _curPwCtrl = TextEditingController();
   final TextEditingController _newPwCtrl = TextEditingController();
   late SezarAppSettings _cfg;
+  String _tab = 'general';
   String? _pwMsg;
   bool _pwErr = false;
 
@@ -131,114 +152,175 @@ class _SettingsDialogState extends State<_SettingsDialog> {
     final c = SezarColors.of(context);
     return SezarModalShell(
       title: 'Settings',
-      maxWidth: 460,
+      maxWidth: 480,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _lbl(c, 'Server URL'),
-          const SizedBox(height: 4),
-          SezarInput(controller: _serverCtrl, mono: true, hint: 'https://webinar.example.com'),
-          const SizedBox(height: 12),
-
-          _lbl(c, 'Appearance'),
-          const SizedBox(height: 4),
-          SezarSegTabs<SezarThemeMode>(
-            value: _cfg.themeMode,
-            items: const [
-              (SezarThemeMode.system, 'System', true),
-              (SezarThemeMode.dark, 'Dark', true),
-              (SezarThemeMode.light, 'Light', true),
+          SezarSegTabs<String>(
+            value: _tab,
+            items: [
+              ('general', 'General', true),
+              ('media', 'Audio & Video', true),
+              if (widget.signedIn) ('account', 'Account', true),
             ],
-            onChanged: (m) => setState(() => _cfg = _cfg.copyWith(themeMode: m)),
+            onChanged: (t) => setState(() => _tab = t),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
 
-          _lbl(c, 'Transport Override'),
-          const SizedBox(height: 4),
-          SezarSelect<String>(
-            compact: true,
-            value: _cfg.transportOverride,
-            options: const [
-              SezarSelectOption(value: '', label: 'Server Default'),
-              SezarSelectOption(value: 'auto', label: 'Auto (UDP Direct + Fallback)'),
-              SezarSelectOption(value: 'tcp', label: 'TCP Only'),
-              SezarSelectOption(value: 'tls', label: 'TLS / DTLS Encapsulated'),
-            ],
-            onChanged: (v) => setState(() => _cfg = _cfg.copyWith(transportOverride: v)),
-          ),
-          if (_cfg.forceTransport) ...[
+          if (_tab == 'general') ...[
+            _lbl(c, 'Server URL'),
             const SizedBox(height: 4),
-            Text(
-              'Server policy enforces ${_cfg.defaultTransport.toUpperCase()}.',
-              style: TextStyle(color: c.warnText, fontSize: 10.5),
-            ),
-          ],
-          const SizedBox(height: 12),
-
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _lbl(c, 'Screen Share Quality'),
-                    const SizedBox(height: 4),
-                    SezarSelect<String>(
-                      compact: true,
-                      value: _cfg.screenQuality,
-                      options: const [
-                        SezarSelectOption(value: 'low', label: 'Low (720p · 10fps)'),
-                        SezarSelectOption(value: 'medium', label: 'Medium (720p · 15fps)'),
-                        SezarSelectOption(value: 'high', label: 'High (1080p · 15–30fps)'),
-                      ],
-                      onChanged: (v) => setState(() => _cfg = _cfg.copyWith(screenQuality: v)),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _lbl(c, 'Mirror Shield'),
-                    const SizedBox(height: 4),
-                    SezarSelect<String>(
-                      compact: true,
-                      value: _cfg.mirrorShield,
-                      options: const [
-                        SezarSelectOption(value: 'off', label: 'Off'),
-                        SezarSelectOption(value: 'blur', label: 'Blur Preview'),
-                        SezarSelectOption(value: 'brand', label: 'SezarMEET Veil'),
-                      ],
-                      onChanged: (v) => setState(() => _cfg = _cfg.copyWith(mirrorShield: v)),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          Row(
-            children: [
-              Expanded(child: Text('Minimize to tray on close', style: TextStyle(color: c.text, fontSize: 12.0))),
-              SezarSwitch(
-                value: _cfg.minimizeToTray,
-                onChanged: (v) => setState(() => _cfg = _cfg.copyWith(minimizeToTray: v)),
-              ),
-            ],
-          ),
-
-          if (widget.signedIn) ...[
-            const SizedBox(height: 14),
-            Divider(color: c.borderSubtle, height: 1),
+            SezarInput(controller: _serverCtrl, mono: true, hint: 'https://webinar.example.com'),
             const SizedBox(height: 12),
+
+            _lbl(c, 'Appearance'),
+            const SizedBox(height: 4),
+            SezarSegTabs<SezarThemeMode>(
+              value: _cfg.themeMode,
+              items: const [
+                (SezarThemeMode.system, 'System', true),
+                (SezarThemeMode.dark, 'Dark', true),
+                (SezarThemeMode.light, 'Light', true),
+              ],
+              onChanged: (m) => setState(() => _cfg = _cfg.copyWith(themeMode: m)),
+            ),
+            const SizedBox(height: 12),
+
+            _lbl(c, 'Transport Override'),
+            const SizedBox(height: 4),
+            SezarSelect<String>(
+              compact: true,
+              value: _cfg.transportOverride,
+              options: const [
+                SezarSelectOption(value: '', label: 'Server Default'),
+                SezarSelectOption(value: 'auto', label: 'Auto (UDP Direct + Fallback)'),
+                SezarSelectOption(value: 'tcp', label: 'TCP Only'),
+                SezarSelectOption(value: 'tls', label: 'TLS / DTLS Encapsulated'),
+              ],
+              onChanged: (v) => setState(() => _cfg = _cfg.copyWith(transportOverride: v)),
+            ),
+            if (_cfg.forceTransport) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Server policy enforces ${_cfg.defaultTransport.toUpperCase()}.',
+                style: TextStyle(color: c.warnText, fontSize: 10.5),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(child: Text('Minimize to tray on close', style: TextStyle(color: c.text, fontSize: 12.0))),
+                SezarSwitch(
+                  value: _cfg.minimizeToTray,
+                  onChanged: (v) => setState(() => _cfg = _cfg.copyWith(minimizeToTray: v)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(child: Text('Reaction & message sound effects', style: TextStyle(color: c.text, fontSize: 12.0))),
+                SezarSwitch(
+                  value: _cfg.sfxEnabled,
+                  onChanged: (v) => setState(() => _cfg = _cfg.copyWith(sfxEnabled: v)),
+                ),
+              ],
+            ),
+          ] else if (_tab == 'media') ...[
+            _lbl(c, 'Microphone'),
+            const SizedBox(height: 4),
+            SezarSelect<String>(
+              compact: true,
+              value: _cfg.selectedMic,
+              options: const [
+                SezarSelectOption(value: 'default', label: 'System Default Microphone'),
+              ],
+              onChanged: (v) => setState(() => _cfg = _cfg.copyWith(selectedMic: v)),
+            ),
+            const SizedBox(height: 10),
+            _lbl(c, 'Camera'),
+            const SizedBox(height: 4),
+            SezarSelect<String>(
+              compact: true,
+              value: _cfg.selectedCam,
+              options: const [
+                SezarSelectOption(value: 'default', label: 'System Default Camera'),
+              ],
+              onChanged: (v) => setState(() => _cfg = _cfg.copyWith(selectedCam: v)),
+            ),
+            const SizedBox(height: 10),
+            _lbl(c, 'Speakers / Output'),
+            const SizedBox(height: 4),
+            SezarSelect<String>(
+              compact: true,
+              value: _cfg.selectedSpeaker,
+              options: const [
+                SezarSelectOption(value: 'default', label: 'System Default Output'),
+              ],
+              onChanged: (v) => setState(() => _cfg = _cfg.copyWith(selectedSpeaker: v)),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _lbl(c, 'Screen Share Quality'),
+                      const SizedBox(height: 4),
+                      SezarSelect<String>(
+                        compact: true,
+                        value: _cfg.screenQuality,
+                        options: const [
+                          SezarSelectOption(value: 'low', label: 'Low (720p · 15fps)'),
+                          SezarSelectOption(value: 'medium', label: 'Med (1080p · 30fps)'),
+                          SezarSelectOption(value: 'high', label: 'High (1440p · 60fps)'),
+                        ],
+                        onChanged: (v) => setState(() => _cfg = _cfg.copyWith(screenQuality: v)),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _lbl(c, 'Mirror Shield'),
+                      const SizedBox(height: 4),
+                      SezarSelect<String>(
+                        compact: true,
+                        value: _cfg.mirrorShield,
+                        options: const [
+                          SezarSelectOption(value: 'off', label: 'Off'),
+                          SezarSelectOption(value: 'blur', label: 'Blur Preview'),
+                          SezarSelectOption(value: 'brand', label: 'SezarMeet Veil'),
+                        ],
+                        onChanged: (v) => setState(() => _cfg = _cfg.copyWith(mirrorShield: v)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: Text('Hide app window from OS capture', style: TextStyle(color: c.text, fontSize: 12.0)),
+                ),
+                SezarSwitch(
+                  value: _cfg.osExcludeCapture,
+                  onChanged: (v) => setState(() => _cfg = _cfg.copyWith(osExcludeCapture: v)),
+                ),
+              ],
+            ),
+          ] else if (widget.signedIn) ...[
             Row(
               children: [
                 SezarAvatar(
                   displayName: widget.userDisplayName ?? 'User',
-                  size: 38,
+                  size: 40,
                   online: true,
                   base64Data: widget.userAvatarBase64,
                 ),
@@ -252,17 +334,33 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                     ],
                   ),
                 ),
-                if (widget.onUploadAvatar != null)
-                  SezarButton(compact: true, onPressed: () async { await widget.onUploadAvatar!(); }, child: const Text('Upload')),
-                if (widget.onDeleteAvatar != null) ...[
+                SezarButton(
+                  compact: true,
+                  onPressed: widget.onUploadAvatar == null
+                      ? null
+                      : () async {
+                          await widget.onUploadAvatar!();
+                        },
+                  child: const Text('Change'),
+                ),
+                if (widget.onDeleteAvatar != null && (widget.userAvatarBase64?.isNotEmpty ?? false)) ...[
                   const SizedBox(width: 6),
-                  SezarButton(compact: true, variant: SezarButtonVariant.ghost, onPressed: () async { await widget.onDeleteAvatar!(); }, child: const Text('Remove')),
+                  SezarButton(
+                    compact: true,
+                    variant: SezarButtonVariant.ghost,
+                    onPressed: () async {
+                      await widget.onDeleteAvatar!();
+                    },
+                    child: const Text('Remove'),
+                  ),
                 ],
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
+            Divider(color: c.borderSubtle, height: 1),
+            const SizedBox(height: 14),
             _lbl(c, 'Change Password'),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Row(
               children: [
                 Expanded(child: SezarInput(controller: _curPwCtrl, obscureText: true, hint: 'Current password')),
@@ -270,7 +368,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                 Expanded(child: SezarInput(controller: _newPwCtrl, obscureText: true, hint: 'New (min. 8 chars)')),
               ],
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Row(
               children: [
                 if (_pwMsg != null)
@@ -301,7 +399,9 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             ),
           ],
 
-          const SizedBox(height: 14),
+          const SizedBox(height: 18),
+          Divider(color: c.borderSubtle, height: 1),
+          const SizedBox(height: 12),
           Row(
             children: [
               if (widget.signedIn && widget.onLogout != null)

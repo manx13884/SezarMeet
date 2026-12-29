@@ -99,6 +99,9 @@ class _ScreenPickerModalCardState extends State<ScreenPickerModalCard> {
   String _tab = 'screen'; // 'screen' | 'window'
   late String _quality;
   late bool _includeAudio;
+  String? _selectedId;
+  String? _lastTapId;
+  int _lastTapAtMs = 0;
 
   @override
   void initState() {
@@ -121,6 +124,7 @@ class _ScreenPickerModalCardState extends State<ScreenPickerModalCard> {
   Widget build(BuildContext context) {
     final c = SezarColors.of(context);
     final filtered = widget.sources.where((s) => s.kind == _tab).toList();
+    final selectedSrc = filtered.where((s) => s.id == _selectedId).firstOrNull;
 
     return SezarModalShell(
       title: 'Share Screen or Single Window',
@@ -143,7 +147,10 @@ class _ScreenPickerModalCardState extends State<ScreenPickerModalCard> {
                     ('screen', 'Screens', true),
                     ('window', 'Windows', true),
                   ],
-                  onChanged: (v) => setState(() => _tab = v),
+                  onChanged: (v) => setState(() {
+                    _tab = v;
+                    _selectedId = null;
+                  }),
                 ),
               ),
               SizedBox(
@@ -200,7 +207,7 @@ class _ScreenPickerModalCardState extends State<ScreenPickerModalCard> {
           ),
           const SizedBox(height: 8),
           ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 360),
+            constraints: const BoxConstraints(maxHeight: 330),
             child: filtered.isEmpty
                 ? Container(
                     height: 150,
@@ -231,19 +238,89 @@ class _ScreenPickerModalCardState extends State<ScreenPickerModalCard> {
                       ),
                       itemBuilder: (ctx, idx) {
                         final src = filtered[idx];
+                        final isSel = src.id == _selectedId;
                         return _SourceTile(
                           source: src,
-                          onTap: () => widget.onPick(
-                            ScreenPickerResult(
-                              source: src,
-                              quality: _quality,
-                              includeAudio: _includeAudio,
-                            ),
-                          ),
+                          selected: isSel,
+                          onTap: () {
+                            final nowMs = DateTime.now().millisecondsSinceEpoch;
+                            final isDouble = _lastTapId == src.id && (nowMs - _lastTapAtMs) < 350;
+                            _lastTapId = src.id;
+                            _lastTapAtMs = nowMs;
+                            setState(() => _selectedId = src.id);
+                            if (isDouble) {
+                              widget.onPick(
+                                ScreenPickerResult(
+                                  source: src,
+                                  quality: _quality,
+                                  includeAudio: _includeAudio,
+                                ),
+                              );
+                            }
+                          },
                         );
                       },
                     ),
                   ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  selectedSrc != null
+                      ? 'Selected: ${selectedSrc.name}'
+                      : 'Select a screen or window to share.',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.textMuted, fontSize: 11.0),
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: widget.onClose,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: c.bgElevated,
+                      borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+                      border: Border.all(color: c.border),
+                    ),
+                    child: Text('Cancel', style: TextStyle(color: c.text, fontSize: 11.5, fontWeight: FontWeight.w600)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Opacity(
+                opacity: selectedSrc != null ? 1.0 : 0.45,
+                child: GestureDetector(
+                  onTap: selectedSrc == null
+                      ? null
+                      : () => widget.onPick(
+                            ScreenPickerResult(
+                              source: selectedSrc,
+                              quality: _quality,
+                              includeAudio: _includeAudio,
+                            ),
+                          ),
+                  child: MouseRegion(
+                    cursor: selectedSrc != null ? SystemMouseCursors.click : SystemMouseCursors.basic,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: c.accent,
+                        borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+                      ),
+                      child: Text(
+                        'Start Sharing',
+                        style: TextStyle(color: c.accentOn, fontSize: 11.5, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -253,8 +330,9 @@ class _ScreenPickerModalCardState extends State<ScreenPickerModalCard> {
 
 class _SourceTile extends StatefulWidget {
   final CaptureSourceItem source;
+  final bool selected;
   final VoidCallback onTap;
-  const _SourceTile({required this.source, required this.onTap});
+  const _SourceTile({required this.source, required this.selected, required this.onTap});
 
   @override
   State<_SourceTile> createState() => _SourceTileState();
@@ -282,11 +360,13 @@ class _SourceTileState extends State<_SourceTile> {
         child: Container(
           padding: const EdgeInsets.all(5),
           decoration: BoxDecoration(
-            color: _hovered ? c.bgHover : c.bgElevated,
+            color: widget.selected
+                ? c.accentSoft
+                : (_hovered ? c.bgHover : c.bgElevated),
             borderRadius: BorderRadius.circular(SezarColors.radiusSm),
             border: Border.all(
-              color: _hovered ? c.accent : c.border,
-              width: _hovered ? 1.5 : 1.0,
+              color: (widget.selected || _hovered) ? c.accent : c.border,
+              width: widget.selected ? 2.0 : (_hovered ? 1.5 : 1.0),
             ),
           ),
           child: Column(
