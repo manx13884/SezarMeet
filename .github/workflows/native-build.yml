@@ -23,7 +23,7 @@ jobs:
             libpulse-dev libasound2-dev libayatana-appindicator3-dev \
             libssl-dev libgl1-mesa-dev libglu1-mesa-dev libxcursor-dev \
             libxinerama-dev libxrandr-dev libxxf86vm-dev \
-            clang-21 lld-21 cmake ninja-build pkg-config
+            clang lld cmake ninja-build pkg-config
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: subosito/flutter-action@v2
@@ -33,10 +33,13 @@ jobs:
       - name: Prepare minimal LiveKit key_size patch & test Rust core
         working-directory: native/rust_core
         env:
-          CC: clang-21
-          CXX: clang++-21
+          CC: clang
+          CXX: clang++
         run: |
+          cp Cargo.toml /tmp/Cargo.orig.toml
+          sed '/^\[patch\.crates-io\]/,$d' /tmp/Cargo.orig.toml > Cargo.toml
           cargo fetch
+          cp /tmp/Cargo.orig.toml Cargo.toml
           ./scripts/prepare-patches.sh
           cargo test --lib
           cargo build --release --lib
@@ -74,7 +77,10 @@ jobs:
         working-directory: native/rust_core
         shell: bash
         run: |
+          cp Cargo.toml /tmp/Cargo.orig.toml
+          sed '/^\[patch\.crates-io\]/,$d' /tmp/Cargo.orig.toml > Cargo.toml
           cargo fetch
+          cp /tmp/Cargo.orig.toml Cargo.toml
           ./scripts/prepare-patches.sh
           cargo test --lib
           cargo build --release --lib
