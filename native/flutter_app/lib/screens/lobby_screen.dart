@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../core/sezar_core_bridge.dart';
 import '../modals/admin_modal.dart';
+import '../modals/dm_modal.dart';
 import '../modals/room_modals.dart';
 import '../modals/settings_modal.dart';
 import '../theme/sezar_colors.dart';
@@ -841,7 +842,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
             if (_user != null)
               SezarButton(
                 compact: true,
-                onPressed: () => showSezarToast(context, 'Companion E2EE Messages opens in Phase 5.', kind: SezarToastKind.info),
+                onPressed: () => showCompanionDmModal(
+                  context,
+                  bridge: _bridge,
+                  peers: _peers,
+                  currentUserId: _user!.id,
+                ),
                 child: const Text('Messages'),
               ),
             SezarButton(

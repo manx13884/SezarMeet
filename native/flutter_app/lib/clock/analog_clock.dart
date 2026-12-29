@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 class ClockModelSpec {
   final String id;
   final String label;
+  final String shortLabel;
   final String asset;
   final bool defaultSweep;
   final bool defaultSecond;
@@ -17,6 +18,7 @@ class ClockModelSpec {
   const ClockModelSpec({
     required this.id,
     required this.label,
+    required this.shortLabel,
     required this.asset,
     required this.defaultSweep,
     required this.defaultSecond,
@@ -30,6 +32,7 @@ class ClockModelSpec {
     ClockModelSpec(
       id: 'vintage',
       label: 'Vintage Crackle',
+      shortLabel: 'Vintage',
       asset: 'assets/clocks/vintage.webp',
       defaultSweep: true,
       defaultSecond: true,
@@ -40,6 +43,7 @@ class ClockModelSpec {
     ClockModelSpec(
       id: 'bronze',
       label: 'Antique Bronze',
+      shortLabel: 'Bronze',
       asset: 'assets/clocks/bronze.webp',
       defaultSweep: true,
       defaultSecond: false,
@@ -50,6 +54,7 @@ class ClockModelSpec {
     ClockModelSpec(
       id: 'quartz',
       label: 'Classic Quartz',
+      shortLabel: 'Quartz',
       asset: 'assets/clocks/quartz.webp',
       defaultSweep: false,
       defaultSecond: true,
@@ -60,6 +65,7 @@ class ClockModelSpec {
     ClockModelSpec(
       id: 'school',
       label: 'Classic School',
+      shortLabel: 'School',
       asset: 'assets/clocks/school.webp',
       defaultSweep: false,
       defaultSecond: false,
@@ -71,6 +77,7 @@ class ClockModelSpec {
     ClockModelSpec(
       id: 'yinyang',
       label: 'Yin-Yang Gold',
+      shortLabel: 'Yin-Yang',
       asset: 'assets/clocks/yinyang.webp',
       defaultSweep: true,
       defaultSecond: true,
@@ -81,6 +88,7 @@ class ClockModelSpec {
     ClockModelSpec(
       id: 'oak',
       label: 'Minimal Oak Wood',
+      shortLabel: 'Oak',
       asset: 'assets/clocks/oak.webp',
       defaultSweep: true,
       defaultSecond: false,
@@ -96,7 +104,8 @@ class ClockModelSpec {
 }
 
 /// Draggable, resizable photorealistic analog wall clock overlay with smart
-/// low-CPU scheduling (1Hz tick or minute-boundary update when second hand is hidden).
+/// low-CPU scheduling (1Hz tick or minute-boundary update when second hand is hidden)
+/// and on-widget 6-style switcher + resize handle.
 class SezarAnalogClock extends StatefulWidget {
   final String modelId;
   final double size;
@@ -104,6 +113,9 @@ class SezarAnalogClock extends StatefulWidget {
   final bool? showSecond;
   final Offset position;
   final ValueChanged<Offset>? onPositionChanged;
+  final ValueChanged<double>? onSizeChanged;
+  final ValueChanged<String>? onModelChanged;
+  final bool showControls;
 
   const SezarAnalogClock({
     super.key,
@@ -113,6 +125,9 @@ class SezarAnalogClock extends StatefulWidget {
     this.showSecond,
     this.position = const Offset(20, 60),
     this.onPositionChanged,
+    this.onSizeChanged,
+    this.onModelChanged,
+    this.showControls = false,
   });
 
   @override
@@ -122,6 +137,7 @@ class SezarAnalogClock extends StatefulWidget {
 class _SezarAnalogClockState extends State<SezarAnalogClock> {
   Timer? _timer;
   DateTime _now = DateTime.now();
+  bool _hovered = false;
 
   ClockModelSpec get _spec => ClockModelSpec.byId(widget.modelId);
   bool get _sweep => widget.sweep ?? _spec.defaultSweep;
@@ -166,37 +182,112 @@ class _SezarAnalogClockState extends State<SezarAnalogClock> {
   @override
   Widget build(BuildContext context) {
     final sz = widget.size.clamp(88.0, 380.0);
-    return GestureDetector(
-      onPanUpdate: (d) {
-        widget.onPositionChanged?.call(widget.position + d.delta);
-      },
-      child: Container(
-        width: sz,
-        height: sz,
-        decoration: const BoxDecoration(
-          shape: BoxShape.circle,
-          boxShadow: [
-            BoxShadow(color: Color.fromRGBO(0, 0, 0, 0.38), blurRadius: 18, offset: Offset(0, 8)),
-          ],
-        ),
-        child: ClipOval(
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Image.asset(_spec.asset, fit: BoxFit.cover),
-              RepaintBoundary(
-                child: CustomPaint(
-                  painter: _ClockHandsPainter(
-                    spec: _spec,
-                    now: _now,
-                    sweep: _sweep,
-                    showSecond: _showSecond,
+    final showBar = widget.showControls || _hovered;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GestureDetector(
+            onPanUpdate: (d) {
+              widget.onPositionChanged?.call(widget.position + d.delta);
+            },
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  width: sz,
+                  height: sz,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(color: Color.fromRGBO(0, 0, 0, 0.38), blurRadius: 18, offset: Offset(0, 8)),
+                    ],
+                  ),
+                  child: ClipOval(
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Image.asset(_spec.asset, fit: BoxFit.cover),
+                        RepaintBoundary(
+                          child: CustomPaint(
+                            painter: _ClockHandsPainter(
+                              spec: _spec,
+                              now: _now,
+                              sweep: _sweep,
+                              showSecond: _showSecond,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ],
+                if (showBar && widget.onSizeChanged != null)
+                  Positioned(
+                    right: -2,
+                    bottom: -2,
+                    child: GestureDetector(
+                      onPanUpdate: (d) => widget.onSizeChanged!((sz + d.delta.dx).clamp(88.0, 380.0)),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.resizeUpLeftDownRight,
+                        child: Container(
+                          width: 18,
+                          height: 18,
+                          decoration: BoxDecoration(
+                            color: const Color(0xE6131720),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: const Color(0xFF14B8A6)),
+                          ),
+                          child: CustomPaint(
+                            size: const Size(18, 18),
+                            painter: _ResizeHandlePainter(),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
-        ),
+          if (showBar && widget.onModelChanged != null) ...[
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xE6131720),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: const Color(0x40FFFFFF)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final m in ClockModelSpec.all)
+                    GestureDetector(
+                      onTap: () => widget.onModelChanged!(m.id),
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 2),
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: m.id == widget.modelId ? const Color(0xFF14B8A6) : Colors.transparent,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          m.shortLabel,
+                          style: TextStyle(
+                            color: m.id == widget.modelId ? const Color(0xFF05201D) : Colors.white70,
+                            fontSize: 9.0,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -254,4 +345,21 @@ class _ClockHandsPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ClockHandsPainter old) =>
       old.now != now || old.spec.id != spec.id || old.showSecond != showSecond || old.sweep != sweep;
+}
+
+class _ResizeHandlePainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..color = const Color(0xFF5EEAD4)
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    canvas.drawLine(const Offset(5.5, 5.5), const Offset(12.0, 12.0), p);
+    canvas.drawLine(const Offset(8.5, 12.0), const Offset(12.0, 12.0), p);
+    canvas.drawLine(const Offset(12.0, 8.5), const Offset(12.0, 12.0), p);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

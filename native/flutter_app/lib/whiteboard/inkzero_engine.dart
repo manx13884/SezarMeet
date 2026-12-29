@@ -446,9 +446,15 @@ class InkZeroController {
       }
     }
 
-    // Committed strokes
+    // Committed strokes (auto-adapt Pen 1 white<->black contrast on theme switch)
     for (final s in committedStrokes) {
-      _paintStroke(canvas, s.points, s.color, s.baseWidth, s.isHighlighter, null);
+      Color drawColor = s.color;
+      if (!darkCanvas && drawColor == InkZeroConstants.chalkWhite) {
+        drawColor = InkZeroConstants.inkBlack;
+      } else if (darkCanvas && drawColor == InkZeroConstants.inkBlack) {
+        drawColor = InkZeroConstants.chalkWhite;
+      }
+      _paintStroke(canvas, s.points, drawColor, s.baseWidth, s.isHighlighter, null);
     }
 
     cachedStaticPicture?.dispose();

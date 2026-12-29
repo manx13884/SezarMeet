@@ -12,9 +12,10 @@ use crate::capture::{
     MirrorShieldMode, ScreenQuality,
 };
 use crate::crypto::{
-    compute_safety_code, encrypt_direct_message, unwrap_room_key,
+    compute_safety_code, decrypt_direct_message, encrypt_direct_message, unwrap_room_key,
     wrap_room_key, E2eeKeySize, PrivateJwk, PublicJwk, RoomKeyEnvelope,
 };
+use crate::whiteboard::{chunk_image_data_url, decode_inkz, encode_inkz_v3, export_page_svg, WbDocument};
 use crate::media::escalation::{evaluate_peer_count_escalation, EscalationContext};
 use crate::media::last_two_hangup::{LastTwoTracker, LeaveAction};
 use crate::media::livekit_adapter::LiveKitEngine;
@@ -1173,6 +1174,71 @@ fn dispatch(req: Value) -> Result<Value, String> {
                 c.room_keys.lock().unwrap().insert(ctx.room_name.clone(), ctx.e2ee_passphrase.clone());
             }
             Ok(json!({ "ok": true }))
+        }
+        "dm.inbox" => {
+            let client = get_client(c)?;
+            let tok = get_token(c)?;
+            let peer_id = req["with"].as_str().unwrap_or("");
+            let since = req["since"].as_u64().unwrap_or(0);
+            let res = c
+                .runtime
+                .block_on(client.fetch_dm_inbox(&tok, peer_id, since))
+                .map_err(|e| e.to_string())?;
+            let my_priv = c.identity.lock().unwrap().as_ref().map(|x| x.0.clone());
+            let mut decrypted_msgs = Vec::new();
+            if let Some(arr) = res["messages"].as_array() {
+                for m in arr {
+                    let mut entry = m.clone();
+                    if let (Some(ref priv_jwk), Some(ct), Some(iv)) = (
+                        my_priv.as_ref(),
+                        m["ciphertext"].as_str(),
+                        m["iv"].as_str(),
+                    ) {
+                        // Prefer senderPubJwk when remote, or recipientPubJwk passed by caller when self-sent
+                        let pub_val = m
+                            .get("senderPubJwk")
+                            .filter(|v| !v.is_null())
+                            .or_else(|| req.get("peerPubJwk"));
+                        if let Some(pv) = pub_val {
+                            if let Ok(other_pub) = serde_json::from_value::<PublicJwk>(pv.clone()) {
+                                if let Ok(pt) = decrypt_direct_message(priv_jwk, &other_pub, ct, iv) {
+                                    entry["text"] = Value::String(pt);
+                                } else {
+                                    entry["decryptError"] = Value::Bool(true);
+                                }
+                            }
+                        }
+                    }
+                    decrypted_msgs.push(entry);
+                }
+            }
+            Ok(json!({ "messages": decrypted_msgs }))
+        }
+        "wb.encode_inkz" => {
+            let doc: WbDocument =
+                serde_json::from_value(req["doc"].clone()).map_err(|e| e.to_string())?;
+            let bytes = encode_inkz_v3(&doc);
+            Ok(json!({ "dataBase64": B64.encode(bytes) }))
+        }
+        "wb.decode_inkz" => {
+            let b64 = req["dataBase64"].as_str().unwrap_or("");
+            let bytes = B64.decode(b64).map_err(|e| e.to_string())?;
+            let doc = decode_inkz(&bytes).map_err(|e| e.to_string())?;
+            Ok(json!({ "doc": doc }))
+        }
+        "wb.export_svg" => {
+            let doc: WbDocument =
+                serde_json::from_value(req["doc"].clone()).map_err(|e| e.to_string())?;
+            let page = req["page"].as_u64().unwrap_or(0) as usize;
+            let w = req["width"].as_u64().unwrap_or(1280) as u32;
+            let h = req["height"].as_u64().unwrap_or(720) as u32;
+            Ok(json!({ "svg": export_page_svg(&doc, page, w, h) }))
+        }
+        "wb.chunk_image" => {
+            let data_url = req["dataUrl"].as_str().unwrap_or("");
+            let chunk_size = req["chunkSize"].as_u64().unwrap_or(12_000) as usize;
+            let chunks = chunk_image_data_url(data_url, chunk_size).map_err(|e| e.to_string())?;
+            Ok(json!({ "chunks": chunks }))
         }
         other => Err(format!("Unknown core command: {other}")),
     }

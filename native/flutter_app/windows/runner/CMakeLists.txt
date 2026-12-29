@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "main.cpp"
+  "stylus_hook.cc"
   "utils.cpp"
   "video_texture.cc"
   "win32_window.cpp"

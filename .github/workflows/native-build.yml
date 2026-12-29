@@ -1,0 +1,103 @@
+name: Native Client Build (Rust + Flutter)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'native/**'
+      - '.github/workflows/native-build.yml'
+    branches:
+      - main
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux desktop & LLVM dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev libsecret-1-dev libx11-dev libxi-dev \
+            libpulse-dev libasound2-dev libayatana-appindicator3-dev \
+            libssl-dev libgl1-mesa-dev libglu1-mesa-dev libxcursor-dev \
+            libxinerama-dev libxrandr-dev libxxf86vm-dev \
+            clang-21 lld-21 cmake ninja-build pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Prepare minimal LiveKit key_size patch & test Rust core
+        working-directory: native/rust_core
+        env:
+          CC: clang-21
+          CXX: clang++-21
+        run: |
+          cargo fetch
+          ./scripts/prepare-patches.sh
+          cargo test --lib
+          cargo build --release --lib
+
+      - name: Analyze, test, and build Flutter Linux release
+        working-directory: native/flutter_app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build linux --release
+
+      - name: Package Linux bundle & checksums
+        run: |
+          mkdir -p dist
+          tar -czf dist/SezarMeet-native-linux-x86_64.tar.gz \
+            -C native/flutter_app/build/linux/x64/release/bundle .
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sezarmeet-native-linux-x64
+          path: dist/*
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Prepare minimal LiveKit key_size patch & build Rust core
+        working-directory: native/rust_core
+        shell: bash
+        run: |
+          cargo fetch
+          ./scripts/prepare-patches.sh
+          cargo test --lib
+          cargo build --release --lib
+
+      - name: Analyze, test, and build Flutter Windows release
+        working-directory: native/flutter_app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build windows --release
+
+      - name: Package Windows bundle & checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path native/flutter_app/build/windows/x64/runner/Release/* `
+            -DestinationPath dist/SezarMeet-native-windows-x64.zip -Force
+          Get-FileHash dist/SezarMeet-native-windows-x64.zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  SezarMeet-native-windows-x64.zip" } |
+            Out-File -Encoding ascii dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sezarmeet-native-windows-x64
+          path: dist/*

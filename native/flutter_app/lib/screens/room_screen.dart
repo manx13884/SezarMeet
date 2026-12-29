@@ -2,20 +2,24 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
+import '../chess/chess_board_panel.dart';
 import '../clock/analog_clock.dart';
 import '../core/sezar_core_bridge.dart';
+import '../core/sezar_sfx.dart';
 import '../modals/room_diagnostics_modals.dart';
 import '../modals/screen_picker_modal.dart';
 import '../modals/settings_modal.dart';
 import '../theme/sezar_colors.dart';
 import '../theme/sezar_theme.dart';
 import '../whiteboard/inkzero_engine.dart';
+import '../whiteboard/inkzero_panel.dart';
 import '../widgets/sezar_controls.dart';
 import '../widgets/sezar_extra_controls.dart';
 import '../widgets/sezar_icon.dart';
 import '../widgets/sezar_titlebar.dart';
 import '../widgets/sezar_toast.dart';
 import '../widgets/video_surface.dart';
+import 'chat_drawer.dart';
 
 class RoomParticipant {
   final String identity;
@@ -116,14 +120,6 @@ class _FloatingReaction {
   _FloatingReaction(this.id, this.emoji, this.sender, this.leftFrac);
 }
 
-class _ChatShellMessage {
-  final String sender;
-  final String text;
-  final bool self;
-  final String time;
-  _ChatShellMessage(this.sender, this.text, this.self, this.time);
-}
-
 /// Exact 1:1 port of `#room-screen` (`v2_room.png` + `desktop/src/renderer/index.html`)
 /// with 10-peer responsive grid, Mirror Shield (`off`/`blur`/`brand`), categorized dock
 /// device popovers, InkZero whiteboard slot, 6-style analog clock, and dual-engine controls.
@@ -200,6 +196,8 @@ class _RoomScreenState extends State<RoomScreen> {
   bool _chessOpen = false;
   late bool _clockOpen;
   Offset _clockPos = const Offset(20, 56);
+  double _clockSize = 164;
+  String _clockModel = 'vintage';
   late bool _participantsDrawerOpen;
   late bool _chatDrawerOpen;
   bool _reactSfx = true;
@@ -216,9 +214,11 @@ class _RoomScreenState extends State<RoomScreen> {
   String? _networkAlert;
   final List<_FloatingReaction> _reactions = [];
   int _reactSeq = 0;
-  final List<_ChatShellMessage> _chatMessages = [];
-  final TextEditingController _chatCtrl = TextEditingController();
+  final List<RoomChatMessage> _chatMessages = [];
+  final Set<String> _typingNames = {};
   final InkZeroController _inkCtrl = InkZeroController();
+  final GlobalKey<InkZeroWhiteboardPanelState> _wbKey = GlobalKey<InkZeroWhiteboardPanelState>();
+  final GlobalKey<ChessBoardPanelState> _chessKey = GlobalKey<ChessBoardPanelState>();
 
   bool get _isPreviewOnly => widget.initialParticipants != null;
 
@@ -297,7 +297,6 @@ class _RoomScreenState extends State<RoomScreen> {
     _evSub?.cancel();
     _clockTimer?.cancel();
     _statsTimer?.cancel();
-    _chatCtrl.dispose();
     _inkCtrl.dispose();
     super.dispose();
   }
@@ -406,21 +405,90 @@ class _RoomScreenState extends State<RoomScreen> {
         if (b64.isNotEmpty) {
           try {
             final msg = jsonDecode(utf8.decode(base64Decode(b64)));
-            if (msg is Map && msg['type'] == 'chat') {
-              setState(() {
-                _chatMessages.add(_ChatShellMessage(
-                  msg['sender']?.toString() ?? sender,
-                  msg['text']?.toString() ?? '',
-                  false,
-                  _formattedTimer,
-                ));
-                if (!_chatDrawerOpen) _unreadChat += 1;
-              });
-            } else if (msg is Map && msg['type'] == 'react') {
-              _spawnReaction(msg['emoji']?.toString() ?? '👍', msg['sender']?.toString() ?? sender);
+            if (msg is Map) {
+              final kind = msg['t']?.toString() ?? msg['type']?.toString() ?? '';
+              final senderName = msg['sender']?.toString() ?? sender;
+              if (kind == 'chat') {
+                final text = msg['text']?.toString() ?? '';
+                if (text.isNotEmpty) {
+                  setState(() {
+                    _typingNames.remove(senderName);
+                    _chatMessages.add(RoomChatMessage(
+                      id: msg['id']?.toString() ?? 'm_${DateTime.now().microsecondsSinceEpoch}',
+                      sender: senderName,
+                      senderId: sender,
+                      text: text,
+                      ts: DateTime.now(),
+                      self: false,
+                    ));
+                    if (!_chatDrawerOpen) _unreadChat += 1;
+                  });
+                  SezarSfx.play('chatPop');
+                }
+              } else if (kind == 'chat:edit') {
+                final mid = msg['msgId']?.toString() ?? '';
+                setState(() {
+                  for (final m in _chatMessages) {
+                    if (m.id == mid && !m.deleted) {
+                      m.text = msg['text']?.toString() ?? m.text;
+                      m.edited = true;
+                    }
+                  }
+                });
+              } else if (kind == 'chat:del') {
+                final mid = msg['msgId']?.toString() ?? '';
+                setState(() {
+                  for (final m in _chatMessages) {
+                    if (m.id == mid) {
+                      m.deleted = true;
+                      m.text = '';
+                      m.reactions.clear();
+                    }
+                  }
+                });
+              } else if (kind == 'chat:react') {
+                final mid = msg['msgId']?.toString() ?? '';
+                final em = msg['emoji']?.toString() ?? '👍';
+                setState(() {
+                  for (final m in _chatMessages) {
+                    if (m.id == mid && !m.deleted) {
+                      final s = m.reactions.putIfAbsent(em, () => <String>{});
+                      if (!s.remove(sender)) {
+                        s.add(sender);
+                        SezarSfx.play(em);
+                      } else if (s.isEmpty) {
+                        m.reactions.remove(em);
+                      }
+                    }
+                  }
+                });
+              } else if (kind == 'chat:typing') {
+                setState(() {
+                  if (msg['active'] == true) {
+                    _typingNames.add(senderName);
+                  } else {
+                    _typingNames.remove(senderName);
+                  }
+                });
+              } else if (kind == 'react') {
+                final em = msg['emoji']?.toString() ?? '👍';
+                _spawnReaction(em, senderName);
+                SezarSfx.play(em);
+              } else if (kind.startsWith('wb:')) {
+                _wbKey.currentState?.applyRemote(msg.cast<String, dynamic>(), sender);
+              } else if (kind.startsWith('chess:')) {
+                _chessKey.currentState?.applyRemote(msg.cast<String, dynamic>(), sender);
+              }
             }
           } catch (_) {}
         }
+    }
+  }
+
+  Future<void> _sendRoomWire(Map<String, dynamic> payload) async {
+    if (_bridge.isAvailable && !_isPreviewOnly) {
+      final bytes = utf8.encode(jsonEncode(payload));
+      await _bridge.call('media.send_data', {'payloadBase64': base64Encode(bytes)});
     }
   }
 
@@ -564,34 +632,16 @@ class _RoomScreenState extends State<RoomScreen> {
   Future<void> _sendReaction(String emoji) async {
     setState(() => _openPopover = null);
     _spawnReaction(emoji, widget.session.displayName);
-    if (_bridge.isAvailable && !_isPreviewOnly) {
-      final bytes = utf8.encode(jsonEncode({
-        'type': 'react',
-        'emoji': emoji,
-        'sender': widget.session.displayName,
-      }));
-      await _bridge.call('media.send_data', {'payloadBase64': base64Encode(bytes)});
-    }
-  }
-
-  Future<void> _sendChatShell() async {
-    final txt = _chatCtrl.text.trim();
-    if (txt.isEmpty) return;
-    _chatCtrl.clear();
-    setState(() {
-      _chatMessages.add(_ChatShellMessage(widget.session.displayName, txt, true, _formattedTimer));
+    SezarSfx.play(emoji);
+    await _sendRoomWire({
+      'type': 'react',
+      'emoji': emoji,
+      'sender': widget.session.displayName,
     });
-    if (_bridge.isAvailable && !_isPreviewOnly) {
-      final bytes = utf8.encode(jsonEncode({
-        'type': 'chat',
-        'sender': widget.session.displayName,
-        'text': txt,
-      }));
-      await _bridge.call('media.send_data', {'payloadBase64': base64Encode(bytes)});
-    }
   }
 
   Future<void> _leaveRoom() async {
+    SezarSfx.play('callEnd');
     if (_bridge.isAvailable && !_isPreviewOnly) {
       await _bridge.call('media.disconnect');
     }
@@ -690,15 +740,31 @@ class _RoomScreenState extends State<RoomScreen> {
                             ),
                           ),
                           if (_clockOpen)
-                            SezarAnalogClock(
-                              position: _clockPos,
-                              onPositionChanged: (p) => setState(() => _clockPos = p),
+                            Positioned(
+                              left: _clockPos.dx,
+                              top: _clockPos.dy,
+                              child: SezarAnalogClock(
+                                modelId: _clockModel,
+                                size: _clockSize,
+                                position: _clockPos,
+                                onPositionChanged: (p) => setState(() => _clockPos = p),
+                                onSizeChanged: (s) => setState(() => _clockSize = s),
+                                onModelChanged: (m) => setState(() => _clockModel = m),
+                              ),
                             ),
                         ],
                       ),
                     ),
                     if (_participantsDrawerOpen) _buildParticipantsDrawer(c),
-                    if (_chatDrawerOpen) _buildChatDrawer(c),
+                    if (_chatDrawerOpen)
+                      RoomChatDrawer(
+                        messages: _chatMessages,
+                        localId: widget.session.localIdentity,
+                        localName: widget.session.displayName,
+                        typingNames: _typingNames,
+                        onSendWire: _sendRoomWire,
+                        onClose: () => setState(() => _chatDrawerOpen = false),
+                      ),
                   ],
                 ),
               ),
@@ -1052,27 +1118,19 @@ class _RoomScreenState extends State<RoomScreen> {
     if (_screenSharing) {
       focusContent = _buildScreenSharePanel(c);
     } else if (_whiteboardOpen) {
-      focusContent = Container(
-        decoration: BoxDecoration(
-          color: const Color(0xFFF8FAFC),
-          borderRadius: BorderRadius.circular(SezarColors.radiusMd),
-          border: Border.all(color: c.border),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkZeroCanvasSurface(controller: _inkCtrl),
+      focusContent = InkZeroWhiteboardPanel(
+        key: _wbKey,
+        controller: _inkCtrl,
+        bridge: _bridge,
+        onBroadcast: _sendRoomWire,
+        initialDarkCanvas: c.isDark,
       );
     } else {
-      focusContent = Container(
-        decoration: BoxDecoration(
-          color: c.bgPanel,
-          borderRadius: BorderRadius.circular(SezarColors.radiusMd),
-          border: Border.all(color: c.border),
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          '♟  2-Player E2EE Chess — arrives in Phase 6',
-          style: TextStyle(color: c.textMuted, fontSize: 13.0, fontWeight: FontWeight.w600),
-        ),
+      focusContent = ChessBoardPanel(
+        key: _chessKey,
+        localId: widget.session.localIdentity,
+        localName: widget.session.displayName,
+        onSendWire: _sendRoomWire,
       );
     }
 
@@ -1457,95 +1515,6 @@ class _RoomScreenState extends State<RoomScreen> {
     );
   }
 
-  Widget _buildChatDrawer(SezarColors c) {
-    return Container(
-      width: 272,
-      decoration: BoxDecoration(
-        color: c.bgPanel,
-        border: Border(left: BorderSide(color: c.border)),
-      ),
-      child: Column(
-        children: [
-          Container(
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border))),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('Room Chat (E2EE)', style: TextStyle(color: c.text, fontSize: 11.5, fontWeight: FontWeight.w600)),
-                GestureDetector(
-                  onTap: () => setState(() => _chatDrawerOpen = false),
-                  child: Text('×', style: TextStyle(color: c.textMuted, fontSize: 16)),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: _chatMessages.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text(
-                      'Room messages are encrypted locally and never stored on the server.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: c.textDim, fontSize: 11.0, height: 1.5),
-                    ),
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.all(8),
-                    itemCount: _chatMessages.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 5),
-                    itemBuilder: (_, i) {
-                      final m = _chatMessages[i];
-                      return Align(
-                        alignment: m.self ? Alignment.centerRight : Alignment.centerLeft,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: m.self ? c.accentSoft : c.bgElevated,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: m.self ? c.accentBorder : c.borderSubtle),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('${m.sender} · ${m.time}', style: TextStyle(color: c.textDim, fontSize: 9.5)),
-                              const SizedBox(height: 2),
-                              Text(m.text, style: TextStyle(color: c.text, fontSize: 11.5)),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-          Container(
-            padding: const EdgeInsets.all(7),
-            decoration: BoxDecoration(border: Border(top: BorderSide(color: c.border))),
-            child: Row(
-              children: [
-                Expanded(
-                  child: SezarInput(
-                    controller: _chatCtrl,
-                    hint: 'Message…',
-                    onSubmitted: (_) => _sendChatShell(),
-                  ),
-                ),
-                const SizedBox(width: 5),
-                SezarButton(
-                  compact: true,
-                  variant: SezarButtonVariant.primary,
-                  onPressed: _sendChatShell,
-                  child: const Text('Send'),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildDock(SezarColors c) {
     return Container(
       height: 50,
@@ -1808,7 +1777,10 @@ class _RoomScreenState extends State<RoomScreen> {
               ),
             const SizedBox(width: 4),
             GestureDetector(
-              onTap: () => setState(() => _reactSfx = !_reactSfx),
+              onTap: () => setState(() {
+                _reactSfx = !_reactSfx;
+                SezarSfx.enabled = _reactSfx;
+              }),
               child: Container(
                 width: 26,
                 height: 26,
