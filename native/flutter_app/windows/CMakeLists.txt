@@ -102,6 +102,15 @@ install(CODE "
 install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
 
+# Bundle Rust core cdylib (`sezarmeet_core.dll`) when built
+set(SEZAR_RUST_DLL_RELEASE "${CMAKE_CURRENT_SOURCE_DIR}/../rust_core/target/release/sezarmeet_core.dll")
+set(SEZAR_RUST_DLL_DEBUG "${CMAKE_CURRENT_SOURCE_DIR}/../rust_core/target/debug/sezarmeet_core.dll")
+if(EXISTS "${SEZAR_RUST_DLL_RELEASE}")
+  install(FILES "${SEZAR_RUST_DLL_RELEASE}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+elseif(EXISTS "${SEZAR_RUST_DLL_DEBUG}")
+  install(FILES "${SEZAR_RUST_DLL_DEBUG}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+endif()
+
 # Install the AOT library on non-Debug builds only.
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release

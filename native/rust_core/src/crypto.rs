@@ -134,6 +134,7 @@ pub fn derive_turn_room_key(
     out
 }
 
+#[allow(deprecated)]
 pub fn aes_gcm_encrypt_with_iv(
     raw_key: &[u8],
     iv: &[u8],
@@ -156,6 +157,7 @@ pub fn aes_gcm_encrypt_with_iv(
     }
 }
 
+#[allow(deprecated)]
 pub fn aes_gcm_decrypt(
     raw_key: &[u8],
     iv: &[u8],

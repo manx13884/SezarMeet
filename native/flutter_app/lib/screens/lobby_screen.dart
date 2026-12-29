@@ -1,23 +1,79 @@
+import 'dart:async';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import '../core/sezar_core_bridge.dart';
+import '../modals/admin_modal.dart';
+import '../modals/room_modals.dart';
+import '../modals/settings_modal.dart';
 import '../theme/sezar_colors.dart';
 import '../theme/sezar_theme.dart';
+import '../widgets/incoming_ring_overlay.dart';
 import '../widgets/sezar_controls.dart';
+import '../widgets/sezar_extra_controls.dart';
 import '../widgets/sezar_icon.dart';
 import '../widgets/sezar_select.dart';
 import '../widgets/sezar_titlebar.dart';
+import '../widgets/sezar_toast.dart';
 
-/// Exact 1:1 Lobby shell matching `desktop/src/renderer/index.html` (`v4.0.0`).
-/// Ready for Phase 2 Rust FFI wiring (`ApiClient`, `EventsWs`, `Keystore`).
+class LobbyUser {
+  final String id;
+  final String username;
+  final String displayName;
+  final String role; // 'admin' | 'host' | 'user'
+  final String? avatarBase64;
+
+  const LobbyUser({
+    required this.id,
+    required this.username,
+    required this.displayName,
+    required this.role,
+    this.avatarBase64,
+  });
+
+  factory LobbyUser.fromJson(Map<String, dynamic> j) => LobbyUser(
+        id: j['id']?.toString() ?? '',
+        username: j['username']?.toString() ?? '',
+        displayName: j['displayName']?.toString() ?? '',
+        role: j['role']?.toString() ?? 'user',
+      );
+}
+
+/// Complete 1:1 SezarMeet `v4.0.0` Lobby Screen covering:
+/// - Phase 1: Server URL connect, First-Run Admin Setup (`pairingCode`), Account Login,
+///   Guest/Invite join, Settings Modal (Theme/Transport/Mirror Shield/Change PW/Avatar/Logout),
+///   OS Keyring persistence via `SezarCoreBridge`.
+/// - Phase 2: Exact 3-Section Hub (`CONTACTS / DIRECT CALL` w/ `#22c55e` online ring,
+///   `GROUP CALL` profiles, `GROUP WEBINAR ROOMS` w/ `Copy Invite` + `Join Webinar`),
+///   creator-only RBAC edit/delete, Admin Users modal (fixed self-refresh `Reset PW`),
+///   and Incoming/Outgoing Ring Overlays matching exact requested call kind (`audio` | `video`).
 class LobbyScreen extends StatefulWidget {
   final SezarThemeMode themeMode;
   final ValueChanged<SezarThemeMode> onThemeModeChanged;
   final int e2eeKeySize;
+  final SezarCoreBridge? bridge;
+
+  // Optional injected preview state for golden tests / offline UI inspection
+  final bool initialServerConnected;
+  final bool initialNeedsAdminSetup;
+  final LobbyUser? initialUser;
+  final List<HubPeer> initialPeers;
+  final List<HubRoom> initialRooms;
+  final IncomingCallData? initialIncomingCall;
+  final bool initialP2pEnabled;
 
   const LobbyScreen({
     super.key,
     required this.themeMode,
     required this.onThemeModeChanged,
     this.e2eeKeySize = 256,
+    this.bridge,
+    this.initialServerConnected = false,
+    this.initialNeedsAdminSetup = false,
+    this.initialUser,
+    this.initialPeers = const [],
+    this.initialRooms = const [],
+    this.initialIncomingCall,
+    this.initialP2pEnabled = false,
   });
 
   @override
@@ -26,137 +82,738 @@ class LobbyScreen extends StatefulWidget {
 
 class _LobbyScreenState extends State<LobbyScreen> {
   final TextEditingController _serverCtrl = TextEditingController(text: 'https://webinar.example.com');
+  final TextEditingController _pairCtrl = TextEditingController();
+  final TextEditingController _setupUserCtrl = TextEditingController();
+  final TextEditingController _setupNameCtrl = TextEditingController();
+  final TextEditingController _setupPwCtrl = TextEditingController();
+  final TextEditingController _loginUserCtrl = TextEditingController();
+  final TextEditingController _loginPwCtrl = TextEditingController();
+  final TextEditingController _guestRoomCtrl = TextEditingController(text: 'team-room');
+  final TextEditingController _guestNameCtrl = TextEditingController();
+  final TextEditingController _guestKeyCtrl = TextEditingController();
+
+  late SezarCoreBridge _bridge;
+  StreamSubscription<Map<String, dynamic>>? _evSub;
+
+  late bool _serverConnected;
+  late bool _needsAdminSetup;
+  bool _setupRequiresPairing = true;
+  bool _webClientEnabled = true;
+  bool _livekitEnabled = true;
+  bool _turnEnabled = true;
+  late bool _p2pEnabled;
+  int _maxParticipants = 10;
+  late int _keySize;
+  String _serverName = 'SezarMeet';
+  String _authMode = 'both';
+  String _authTab = 'account'; // 'account' | 'guest'
+  String _engine = 'livekit';
+  String _transportDefault = 'auto';
+  bool _transportForced = false;
+  String _transportOverride = '';
+  String _screenQuality = 'high';
+  String _mirrorShield = 'blur';
+  bool _minimizeToTray = false;
   String _selectedMic = 'default';
   String _selectedCam = 'default';
-  String _engine = 'livekit';
   bool _micOn = true;
   bool _camOn = false;
+  bool _hideGuestKey = true;
+  bool _busy = false;
+  String? _errorMsg;
+
+  LobbyUser? _user;
+  List<HubPeer> _peers = [];
+  List<HubRoom> _rooms = [];
+  Set<String> _onlineIds = {};
+  IncomingCallData? _incomingCall;
+  String? _outgoingCallId;
+  String? _outgoingTargetName;
+  bool _outgoingVideo = false;
+
+  String get _cipherLabel => _keySize == 128 ? 'AES-128-GCM' : 'AES-256-GCM';
+  String get _effectiveTransport => _transportForced ? _transportDefault : (_transportOverride.isNotEmpty ? _transportOverride : _transportDefault);
+
+  @override
+  void initState() {
+    super.initState();
+    _serverConnected = widget.initialServerConnected;
+    _needsAdminSetup = widget.initialNeedsAdminSetup;
+    _user = widget.initialUser;
+    _peers = List.of(widget.initialPeers);
+    _rooms = List.of(widget.initialRooms);
+    _incomingCall = widget.initialIncomingCall;
+    _p2pEnabled = widget.initialP2pEnabled;
+    _keySize = widget.e2eeKeySize == 128 ? 128 : 256;
+    _onlineIds = {for (final p in _peers) if (p.online) p.id};
+    _bridge = widget.bridge ?? SezarCoreBridge.open();
+
+    if (_bridge.isAvailable && widget.initialUser == null && !widget.initialServerConnected) {
+      _evSub = _bridge.events.listen(_handleServerEvent);
+      _bootstrap();
+    }
+  }
 
   @override
   void dispose() {
+    _evSub?.cancel();
     _serverCtrl.dispose();
+    _pairCtrl.dispose();
+    _setupUserCtrl.dispose();
+    _setupNameCtrl.dispose();
+    _setupPwCtrl.dispose();
+    _loginUserCtrl.dispose();
+    _loginPwCtrl.dispose();
+    _guestRoomCtrl.dispose();
+    _guestNameCtrl.dispose();
+    _guestKeyCtrl.dispose();
     super.dispose();
   }
 
-  String get _cipherLabel => widget.e2eeKeySize == 128 ? 'AES-128-GCM' : 'AES-256-GCM';
+  Future<void> _bootstrap() async {
+    final keyRes = await _bridge.call('crypto.gen_passphrase');
+    if (mounted && keyRes['ok'] == true) {
+      _guestKeyCtrl.text = keyRes['data']['passphrase']?.toString() ?? '';
+    }
+    final res = await _bridge.call('auth.restore');
+    if (!mounted || res['ok'] != true) return;
+    final data = (res['data'] as Map?)?.cast<String, dynamic>() ?? const {};
+    if (data['restored'] == true) {
+      _serverCtrl.text = data['serverUrl']?.toString() ?? _serverCtrl.text;
+      _applyConfig((data['config'] as Map?)?.cast<String, dynamic>() ?? const {});
+      if (data['signedIn'] == true && data['user'] is Map) {
+        setState(() {
+          _user = LobbyUser.fromJson((data['user'] as Map).cast<String, dynamic>());
+        });
+        await _bridge.startEventLoop();
+        await _refreshHub();
+      }
+    }
+  }
+
+  void _applyConfig(Map<String, dynamic> cfg) {
+    final ks = (cfg['e2eeKeySize'] as num?)?.toInt() ?? 256;
+    if (ks != 128 && ks != 256) {
+      setState(() {
+        _errorMsg = 'Unsupported server cipher key size: $ks (expected 128 or 256).';
+      });
+      return;
+    }
+    final engines = (cfg['engines'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final lkOn = (engines['livekit'] as Map?)?['enabled'] != false;
+    final turnOn = (engines['turn'] as Map?)?['enabled'] == true;
+    final p2pOn = (engines['p2p'] as Map?)?['enabled'] == true;
+    final tr = (cfg['transport'] as Map?)?.cast<String, dynamic>() ?? const {};
+
+    setState(() {
+      _serverConnected = true;
+      _serverName = cfg['serverName']?.toString() ?? 'SezarMeet';
+      _webClientEnabled = cfg['webClientEnabled'] != false;
+      _authMode = cfg['authMode']?.toString() ?? 'both';
+      _needsAdminSetup = cfg['needsAdminSetup'] == true && _authMode != 'guest';
+      _setupRequiresPairing = cfg['setupRequiresPairing'] == true;
+      _maxParticipants = (cfg['maxParticipants'] as num?)?.toInt() ?? 10;
+      _guestRoomCtrl.text = cfg['defaultRoom']?.toString() ?? 'team-room';
+      _keySize = ks;
+      _livekitEnabled = lkOn;
+      _turnEnabled = turnOn;
+      _p2pEnabled = p2pOn;
+      _transportDefault = tr['defaultMode']?.toString() ?? 'auto';
+      _transportForced = tr['forceMode'] == true;
+      final defEng = cfg['defaultEngine']?.toString() ?? 'livekit';
+      _engine = (defEng == 'turn' && turnOn) ? 'turn' : (lkOn ? 'livekit' : 'turn');
+      if (_authMode == 'guest') _authTab = 'guest';
+      _errorMsg = null;
+    });
+  }
+
+  void _handleServerEvent(Map<String, dynamic> ev) {
+    if (!mounted) return;
+    final t = ev['t']?.toString() ?? '';
+    switch (t) {
+      case 'presence:snapshot':
+        final ids = (ev['onlineIds'] as List?)?.map((e) => e.toString()).toSet() ?? {};
+        setState(() {
+          _onlineIds = ids;
+          _peers = _peers
+              .map((p) => HubPeer(
+                    id: p.id,
+                    username: p.username,
+                    displayName: p.displayName,
+                    online: _onlineIds.contains(p.id),
+                    avatarBase64: p.avatarBase64,
+                    pubKeyJwk: p.pubKeyJwk,
+                  ))
+              .toList();
+        });
+      case 'presence:update':
+        final uid = ev['userId']?.toString() ?? '';
+        final on = ev['online'] == true;
+        setState(() {
+          if (on) {
+            _onlineIds.add(uid);
+          } else {
+            _onlineIds.remove(uid);
+          }
+          _peers = _peers
+              .map((p) => p.id == uid
+                  ? HubPeer(
+                      id: p.id,
+                      username: p.username,
+                      displayName: p.displayName,
+                      online: on,
+                      avatarBase64: p.avatarBase64,
+                      pubKeyJwk: p.pubKeyJwk,
+                    )
+                  : p)
+              .toList();
+        });
+      case 'peers:changed':
+      case 'room:updated':
+      case 'room:deleted':
+        _refreshHub();
+      case 'call:ring':
+        setState(() => _incomingCall = IncomingCallData.fromEvent(ev));
+      case 'call:cancel':
+      case 'call:missed':
+        if (_incomingCall?.callId == ev['callId']) {
+          setState(() => _incomingCall = null);
+        }
+        if (_outgoingCallId == ev['callId']) {
+          setState(() {
+            _outgoingCallId = null;
+            _outgoingTargetName = null;
+          });
+        }
+      case 'call:declined':
+        if (_outgoingCallId == ev['callId']) {
+          showSezarToast(context, '${ev['byName'] ?? 'User'} declined the call.', kind: SezarToastKind.info);
+          setState(() {
+            _outgoingCallId = null;
+            _outgoingTargetName = null;
+          });
+        }
+      case 'call:accepted':
+        if (_outgoingCallId == ev['callId']) {
+          showSezarToast(context, '${ev['byName'] ?? 'User'} answered — syncing room (${ev['engine']})…', kind: SezarToastKind.ok);
+          setState(() {
+            _outgoingCallId = null;
+            _outgoingTargetName = null;
+          });
+        }
+    }
+  }
+
+  Future<void> _connectServer() async {
+    final url = _serverCtrl.text.trim();
+    if (url.isEmpty) return;
+    setState(() {
+      _busy = true;
+      _errorMsg = null;
+    });
+    final res = await _bridge.call('config.fetch', {'serverUrl': url});
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (res['ok'] != true) {
+      setState(() => _errorMsg = res['error']?.toString() ?? 'Unable to reach server.');
+      return;
+    }
+    _applyConfig((res['data']['config'] as Map).cast<String, dynamic>());
+  }
+
+  Future<void> _submitAdminSetup() async {
+    setState(() {
+      _busy = true;
+      _errorMsg = null;
+    });
+    final res = await _bridge.call('auth.setup_admin', {
+      'pairingCode': _pairCtrl.text.trim(),
+      'username': _setupUserCtrl.text.trim(),
+      'displayName': _setupNameCtrl.text.trim(),
+      'password': _setupPwCtrl.text,
+    });
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (res['ok'] != true) {
+      setState(() => _errorMsg = res['error']?.toString() ?? 'Admin setup failed.');
+      return;
+    }
+    final user = LobbyUser.fromJson((res['data']['user'] as Map).cast<String, dynamic>());
+    if (res['data']['config'] is Map) {
+      _applyConfig((res['data']['config'] as Map).cast<String, dynamic>());
+    }
+    setState(() {
+      _user = user;
+      _needsAdminSetup = false;
+    });
+    showSezarToast(context, 'Admin account @${user.username} created!', kind: SezarToastKind.ok);
+    await _bridge.startEventLoop();
+    await _refreshHub();
+  }
+
+  Future<void> _submitLogin() async {
+    setState(() {
+      _busy = true;
+      _errorMsg = null;
+    });
+    final res = await _bridge.call('auth.login', {
+      'username': _loginUserCtrl.text.trim(),
+      'password': _loginPwCtrl.text,
+    });
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (res['ok'] != true) {
+      setState(() => _errorMsg = res['error']?.toString() ?? 'Invalid username or password.');
+      return;
+    }
+    final user = LobbyUser.fromJson((res['data']['user'] as Map).cast<String, dynamic>());
+    setState(() => _user = user);
+    _loginPwCtrl.clear();
+    showSezarToast(context, 'Signed in as ${user.displayName}.', kind: SezarToastKind.ok);
+    await _bridge.startEventLoop();
+    await _refreshHub();
+  }
+
+  Future<void> _logout() async {
+    await _bridge.call('auth.logout');
+    if (!mounted) return;
+    setState(() {
+      _user = null;
+      _peers = [];
+      _rooms = [];
+      _onlineIds = {};
+      _incomingCall = null;
+      _outgoingCallId = null;
+    });
+  }
+
+  Future<void> _refreshHub() async {
+    if (!_bridge.isAvailable || _user == null) return;
+    final peersRes = await _bridge.call('dm.peers');
+    final roomsRes = await _bridge.call('rooms.list');
+    if (!mounted) return;
+    setState(() {
+      if (peersRes['ok'] == true) {
+        final raw = (peersRes['data']['peers'] as List?) ?? const [];
+        _peers = raw.map((e) {
+          final m = (e as Map).cast<String, dynamic>();
+          final id = m['id']?.toString() ?? '';
+          return HubPeer(
+            id: id,
+            username: m['username']?.toString() ?? '',
+            displayName: m['displayName']?.toString() ?? '',
+            online: m['online'] == true || _onlineIds.contains(id),
+            pubKeyJwk: (m['pubKeyJwk'] as Map?)?.cast<String, dynamic>(),
+          );
+        }).toList();
+      }
+      if (roomsRes['ok'] == true) {
+        final raw = (roomsRes['data']['rooms'] as List?) ?? const [];
+        _rooms = raw.map((e) => HubRoom.fromJson((e as Map).cast<String, dynamic>())).toList();
+      }
+    });
+  }
+
+  Future<void> _ringDirect(HubPeer peer, bool video) async {
+    final res = await _bridge.call('calls.ring', {
+      'calleeId': peer.id,
+      'engine': _engine,
+      'transportMode': _effectiveTransport,
+      'video': video,
+      if (peer.pubKeyJwk != null) 'peerPubJwk': peer.pubKeyJwk,
+    });
+    if (!mounted) return;
+    if (res['ok'] != true) {
+      showSezarToast(context, res['error']?.toString() ?? 'Call failed.', kind: SezarToastKind.err);
+      return;
+    }
+    setState(() {
+      _outgoingCallId = res['data']['call']['id']?.toString();
+      _outgoingTargetName = peer.displayName;
+      _outgoingVideo = video;
+    });
+  }
+
+  Future<void> _ringGroup(HubRoom group, bool video) async {
+    final pubMap = <String, dynamic>{};
+    for (final p in _peers) {
+      if (group.members.contains(p.id) && p.pubKeyJwk != null) {
+        pubMap[p.id] = p.pubKeyJwk;
+      }
+    }
+    final res = await _bridge.call('calls.ring_group', {
+      'calleeIds': group.members,
+      'groupName': group.name,
+      'engine': group.engine,
+      'transportMode': group.transportMode,
+      'video': video,
+      'memberPubKeys': pubMap,
+    });
+    if (!mounted) return;
+    if (res['ok'] != true) {
+      showSezarToast(context, res['error']?.toString() ?? 'Group call failed.', kind: SezarToastKind.err);
+      return;
+    }
+    final calls = (res['data']['calls'] as List?) ?? const [];
+    if (calls.isNotEmpty) {
+      setState(() {
+        _outgoingCallId = (calls.first as Map)['callId']?.toString();
+        _outgoingTargetName = group.name;
+        _outgoingVideo = video;
+      });
+    }
+    showSezarToast(context, 'Ringing ${calls.length} member(s)…', kind: SezarToastKind.ok);
+  }
+
+  Future<void> _openRoomEditor({required bool isGroupCall, HubRoom? editing}) async {
+    final result = await showRoomEditorModal(
+      context,
+      isGroupCall: isGroupCall,
+      peers: _peers,
+      livekitEnabled: _livekitEnabled,
+      turnEnabled: _turnEnabled,
+      serverMaxParticipants: _maxParticipants,
+      editing: editing,
+    );
+    if (result == null || !mounted) return;
+    if (editing == null) {
+      final pubMap = <String, dynamic>{};
+      for (final p in _peers) {
+        if (result.members.contains(p.id) && p.pubKeyJwk != null) {
+          pubMap[p.id] = p.pubKeyJwk;
+        }
+      }
+      final res = await _bridge.call('rooms.create', {
+        'body': {
+          if (result.id.isNotEmpty) 'id': result.id,
+          'name': result.name,
+          'description': result.description,
+          'kind': isGroupCall ? 'group_call' : 'webinar',
+          'visibility': result.visibility,
+          'engine': result.engine,
+          'transportMode': result.transportMode,
+          'maxParticipants': result.maxParticipants,
+          'members': result.members,
+        },
+        'memberPubKeys': pubMap,
+      });
+      if (!mounted) return;
+      if (res['ok'] != true) {
+        showSezarToast(context, res['error']?.toString() ?? 'Failed to create room.', kind: SezarToastKind.err);
+      } else {
+        showSezarToast(context, 'Created ${result.name}.', kind: SezarToastKind.ok);
+        await _refreshHub();
+      }
+    } else {
+      final res = await _bridge.call('rooms.update', {
+        'roomId': editing.id,
+        'body': {
+          'name': result.name,
+          'description': result.description,
+          'visibility': result.visibility,
+          'engine': result.engine,
+          'transportMode': result.transportMode,
+          'maxParticipants': result.maxParticipants,
+        },
+      });
+      if (!mounted) return;
+      if (res['ok'] != true) {
+        showSezarToast(context, res['error']?.toString() ?? 'Update failed.', kind: SezarToastKind.err);
+        return;
+      }
+      // Sync member additions/removals (creator-only RBAC enforced server-side)
+      final prev = Set<String>.from(editing.members);
+      final next = Set<String>.from(result.members);
+      for (final addId in next.difference(prev)) {
+        final peer = _peers.cast<HubPeer?>().firstWhere((p) => p?.id == addId, orElse: () => null);
+        await _bridge.call('rooms.add_member', {
+          'roomId': editing.id,
+          'userId': addId,
+          if (peer?.pubKeyJwk != null) 'peerPubJwk': peer!.pubKeyJwk,
+        });
+      }
+      for (final remId in prev.difference(next)) {
+        if (remId == _user?.id) continue;
+        await _bridge.call('rooms.remove_member', {'roomId': editing.id, 'userId': remId});
+      }
+      if (!mounted) return;
+      showSezarToast(context, 'Saved ${result.name}.', kind: SezarToastKind.ok);
+      await _refreshHub();
+    }
+  }
+
+  Future<void> _openAdminModal() async {
+    if (_user == null) return;
+    final res = await _bridge.call('admin.list_users');
+    if (!mounted) return;
+    if (res['ok'] != true) {
+      showSezarToast(context, res['error']?.toString() ?? 'Failed to load users.', kind: SezarToastKind.err);
+      return;
+    }
+    final users = ((res['data']['users'] as List?) ?? const [])
+        .map((e) => AdminUserRow.fromJson((e as Map).cast<String, dynamic>()))
+        .toList();
+    final pairing = res['data']['pairingCode']?.toString() ?? '';
+    await showAdminModal(
+      context,
+      currentUserId: _user!.id,
+      initialUsers: users,
+      initialPairingCode: pairing,
+      onCreateUser: (u, n, p, r) async {
+        final cr = await _bridge.call('admin.create_user', {
+          'body': {'username': u, 'displayName': n, 'password': p, 'role': r},
+        });
+        return cr['ok'] == true ? null : (cr['error']?.toString() ?? 'Failed to create user.');
+      },
+      onResetPassword: (uid, pw) async {
+        final rr = await _bridge.call('admin.reset_password', {'userId': uid, 'newPassword': pw});
+        return rr['ok'] == true ? null : (rr['error']?.toString() ?? 'Reset failed.');
+      },
+      onDeleteUser: (uid) async {
+        final dr = await _bridge.call('admin.delete_user', {'userId': uid});
+        return dr['ok'] == true ? null : (dr['error']?.toString() ?? 'Delete failed.');
+      },
+      onRotatePairing: () async {
+        final rr = await _bridge.call('admin.rotate_pairing');
+        if (rr['ok'] == true) return (rr['data']['pairingCode']?.toString(), null);
+        return (null, rr['error']?.toString() ?? 'Rotation failed.');
+      },
+      onRefresh: () async {
+        final lr = await _bridge.call('admin.list_users');
+        if (lr['ok'] != true) return (users, pairing);
+        final list = ((lr['data']['users'] as List?) ?? const [])
+            .map((e) => AdminUserRow.fromJson((e as Map).cast<String, dynamic>()))
+            .toList();
+        await _refreshHub();
+        return (list, lr['data']['pairingCode']?.toString() ?? pairing);
+      },
+    );
+  }
+
+  Future<void> _openSettings() async {
+    await showSettingsModal(
+      context,
+      initial: SezarAppSettings(
+        serverUrl: _serverCtrl.text.trim(),
+        themeMode: widget.themeMode,
+        transportOverride: _transportOverride,
+        screenQuality: _screenQuality,
+        mirrorShield: _mirrorShield,
+        minimizeToTray: _minimizeToTray,
+        forceTransport: _transportForced,
+        defaultTransport: _transportDefault,
+      ),
+      signedIn: _user != null,
+      userDisplayName: _user?.displayName,
+      userAvatarBase64: _user?.avatarBase64,
+      onSave: (next) async {
+        widget.onThemeModeChanged(next.themeMode);
+        setState(() {
+          _transportOverride = next.transportOverride;
+          _screenQuality = next.screenQuality;
+          _mirrorShield = next.mirrorShield;
+          _minimizeToTray = next.minimizeToTray;
+        });
+        if (next.serverUrl.isNotEmpty && next.serverUrl != _serverCtrl.text.trim()) {
+          _serverCtrl.text = next.serverUrl;
+          await _connectServer();
+        }
+      },
+      onChangePassword: (cur, nw) async {
+        final r = await _bridge.call('auth.change_password', {'currentPassword': cur, 'newPassword': nw});
+        return r['ok'] == true ? null : (r['error']?.toString() ?? 'Failed.');
+      },
+      onLogout: _logout,
+    );
+  }
+
+  Future<void> _copyRoomInvite(HubRoom room) async {
+    final keyRes = await _bridge.call('crypto.gen_passphrase');
+    final key = keyRes['ok'] == true ? keyRes['data']['passphrase']?.toString() ?? '' : 'auto-key';
+    final base = _serverCtrl.text.trim().replaceAll(RegExp(r'/$'), '');
+    final link = '$base/?room=${Uri.encodeComponent(room.id)}#k=${Uri.encodeComponent(key)}';
+    await Clipboard.setData(ClipboardData(text: link));
+    if (!mounted) return;
+    showSezarToast(context, 'Invite link copied for #${room.id}.', kind: SezarToastKind.ok);
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = SezarColors.of(context);
     return Scaffold(
       backgroundColor: c.bgBase,
-      body: Column(
+      body: Stack(
         children: [
-          SezarTitleBar(
-            brand: 'SezarMeet',
-            onMinimize: () {},
-            onToggleMaximize: () {},
-            onClose: () {},
-          ),
-          Expanded(
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 900),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Lobby Header (exact match to `.lobby-header`, responsive)
-                      Row(
+          Column(
+            children: [
+              SezarTitleBar(brand: _serverName),
+              Expanded(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(18),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 920),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Container(
-                            width: 30,
-                            height: 30,
-                            decoration: BoxDecoration(
-                              color: c.accentSoft,
-                              borderRadius: BorderRadius.circular(7),
-                              border: Border.all(color: c.accentBorder),
-                            ),
-                            alignment: Alignment.center,
-                            child: Image.asset('assets/branding/tray.png', width: 18, height: 18),
-                          ),
-                          const SizedBox(width: 9),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('SezarMeet', overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
-                                Text(
-                                  'Native Zero-Knowledge Webinar Client',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(color: c.textMuted, fontSize: 11.0),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            fit: FlexFit.loose,
-                            child: Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              alignment: WrapAlignment.end,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                SezarStatusChip(
-                                  label: 'E2EE Ready ($_cipherLabel)',
-                                  variant: SezarChipVariant.ok,
-                                ),
-                                SezarButton(
-                                  compact: true,
-                                  onPressed: () {
-                                    final next = c.isDark ? SezarThemeMode.light : SezarThemeMode.dark;
-                                    widget.onThemeModeChanged(next);
-                                  },
-                                  child: SezarIcon(
-                                    c.isDark ? 'wb_sun' : 'wb_moon',
-                                    size: 13,
-                                    color: c.textMuted,
-                                  ),
-                                ),
-                                SezarButton(
-                                  compact: true,
-                                  onPressed: () {},
-                                  child: SezarIcon('ui_08_lobby-settings-btn', size: 13, color: c.textMuted),
-                                ),
-                              ],
-                            ),
+                          _buildHeader(c),
+                          const SizedBox(height: 12),
+                          LayoutBuilder(
+                            builder: (ctx, box) {
+                              final wide = box.maxWidth >= 700;
+                              final preview = _buildPreviewPanel(c);
+                              final right = _buildRightPanel(c);
+                              if (!wide) {
+                                return Column(children: [preview, const SizedBox(height: 12), right]);
+                              }
+                              return Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(flex: 108, child: preview),
+                                  const SizedBox(width: 12),
+                                  Expanded(flex: 92, child: right),
+                                ],
+                              );
+                            },
                           ),
                         ],
                       ),
-                      const SizedBox(height: 12),
-
-                      // Two-column Lobby Grid (1.08fr : 0.92fr matching `.lobby-grid`)
-                      LayoutBuilder(
-                        builder: (ctx, box) {
-                          final wide = box.maxWidth >= 700;
-                          final preview = _buildPreviewPanel(c);
-                          final join = _buildConnectPanel(c);
-                          if (!wide) {
-                            return Column(
-                              children: [preview, const SizedBox(height: 12), join],
-                            );
-                          }
-                          return Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(flex: 108, child: preview),
-                              const SizedBox(width: 12),
-                              Expanded(flex: 92, child: join),
-                            ],
-                          );
-                        },
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ),
+          if (_incomingCall != null)
+            IncomingRingOverlay(
+              call: _incomingCall!,
+              onDecline: () async {
+                final cid = _incomingCall!.callId;
+                setState(() => _incomingCall = null);
+                await _bridge.call('calls.decline', {'callId': cid});
+              },
+              onAccept: () async {
+                final ic = _incomingCall!;
+                setState(() {
+                  _incomingCall = null;
+                  // Auto-sync receiver protocol & transport to caller's room!
+                  _engine = ic.engine;
+                });
+                await _bridge.call('calls.answer', {'callId': ic.callId});
+                if (ic.keyEnvelope != null) {
+                  await _bridge.call('crypto.unwrap_room_key', {'roomId': ic.room, 'keyEnvelope': ic.keyEnvelope});
+                }
+                if (!context.mounted) return;
+                showSezarToast(
+                  context,
+                  'Synced to ${ic.room} (${ic.engine.toUpperCase()} · ${ic.transportMode.toUpperCase()}) — ready for Phase 3 media.',
+                  kind: SezarToastKind.ok,
+                );
+              },
+            ),
+          if (_outgoingTargetName != null)
+            OutgoingRingOverlay(
+              targetName: _outgoingTargetName!,
+              video: _outgoingVideo,
+              onCancel: () async {
+                final cid = _outgoingCallId;
+                setState(() {
+                  _outgoingCallId = null;
+                  _outgoingTargetName = null;
+                });
+                if (cid != null) await _bridge.call('calls.cancel', {'callId': cid});
+              },
+            ),
         ],
       ),
+    );
+  }
+
+  Widget _buildHeader(SezarColors c) {
+    return LayoutBuilder(
+      builder: (ctx, box) {
+        final actions = Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (_user != null)
+              SezarButton(
+                compact: true,
+                onPressed: () => showSezarToast(context, 'Companion E2EE Messages opens in Phase 5.', kind: SezarToastKind.info),
+                child: const Text('Messages'),
+              ),
+            SezarButton(
+              compact: true,
+              onPressed: () {
+                final next = c.isDark ? SezarThemeMode.light : SezarThemeMode.dark;
+                widget.onThemeModeChanged(next);
+              },
+              child: SezarIcon(c.isDark ? 'wb_sun' : 'wb_moon', size: 13, color: c.textMuted),
+            ),
+            SezarButton(
+              compact: true,
+              onPressed: _openSettings,
+              child: SezarIcon('ui_08_lobby-settings-btn', size: 13, color: c.textMuted),
+            ),
+            SezarStatusChip(
+              label: 'E2EE Ready ($_cipherLabel)',
+              variant: SezarChipVariant.ok,
+            ),
+          ],
+        );
+
+        final brand = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: c.accentSoft,
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(color: c.accentBorder),
+              ),
+              alignment: Alignment.center,
+              child: SezarIcon('ui_16_e2ee-badge-btn', size: 15, color: c.accent),
+            ),
+            const SizedBox(width: 9),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_serverName, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
+                  Text(
+                    'E2EE Webinar · Max $_maxParticipants',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: c.textMuted, fontSize: 11.0),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+
+        if (box.maxWidth < 680) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              brand,
+              const SizedBox(height: 8),
+              Align(alignment: Alignment.centerLeft, child: actions),
+            ],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: brand),
+            const SizedBox(width: 12),
+            actions,
+          ],
+        );
+      },
     );
   }
 
@@ -179,32 +836,22 @@ class _LobbyScreenState extends State<LobbyScreen> {
                   Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      SezarIcon('ui_09_preview-placeholder', size: 32, color: const Color(0xFF475569)),
+                      const SezarIcon('ui_09_preview-placeholder', size: 32, color: Color(0xFF94A3B8)),
                       const SizedBox(height: 6),
                       Text(
-                        _camOn ? 'Camera ready' : 'Camera off',
+                        _camOn ? 'Camera ready' : 'Camera is off',
                         style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11.5),
                       ),
                     ],
                   ),
                   Positioned(
-                    bottom: 10,
+                    bottom: 12,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        SezarButton(
-                          compact: true,
-                          active: _micOn,
-                          onPressed: () => setState(() => _micOn = !_micOn),
-                          child: SezarIcon('ui_10_preview-mic-btn', size: 13),
-                        ),
-                        const SizedBox(width: 6),
-                        SezarButton(
-                          compact: true,
-                          active: _camOn,
-                          onPressed: () => setState(() => _camOn = !_camOn),
-                          child: SezarIcon('ui_11_preview-cam-btn', size: 13),
-                        ),
+                        _roundMediaBtn(c, 'ui_10_preview-mic-btn', _micOn, () => setState(() => _micOn = !_micOn)),
+                        const SizedBox(width: 8),
+                        _roundMediaBtn(c, 'ui_11_preview-cam-btn', _camOn, () => setState(() => _camOn = !_camOn)),
                       ],
                     ),
                   ),
@@ -212,7 +859,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
@@ -224,9 +871,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     SezarSelect<String>(
                       compact: true,
                       value: _selectedMic,
-                      options: const [
-                        SezarSelectOption(value: 'default', label: 'Default microphone', group: 'Audio Input'),
-                      ],
+                      options: const [SezarSelectOption(value: 'default', label: 'Default microphone')],
                       onChanged: (v) => setState(() => _selectedMic = v),
                     ),
                   ],
@@ -242,9 +887,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     SezarSelect<String>(
                       compact: true,
                       value: _selectedCam,
-                      options: const [
-                        SezarSelectOption(value: 'default', label: 'Default camera', group: 'Video'),
-                      ],
+                      options: const [SezarSelectOption(value: 'default', label: 'Default camera')],
                       onChanged: (v) => setState(() => _selectedCam = v),
                     ),
                   ],
@@ -257,7 +900,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
             spacing: 6,
             runSpacing: 6,
             children: [
-              const SezarStatusChip(label: 'Auto (UDP Direct)', tiny: true),
+              SezarStatusChip(
+                label: 'Transport: ${_effectiveTransport == 'tls' ? 'TLS/DTLS' : (_effectiveTransport == 'tcp' ? 'TCP Only' : 'Auto (UDP Direct)')}',
+                tiny: true,
+              ),
+              if (!_webClientEnabled)
+                const SezarStatusChip(label: 'Desktop-only', variant: SezarChipVariant.ok, tiny: true),
               SezarStatusChip(label: _cipherLabel, tiny: true),
             ],
           ),
@@ -266,51 +914,646 @@ class _LobbyScreenState extends State<LobbyScreen> {
     );
   }
 
-  Widget _buildConnectPanel(SezarColors c) {
+  Widget _roundMediaBtn(SezarColors c, String icon, bool active, VoidCallback onTap) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: active ? c.accentSoft : const Color(0xCC0F172A),
+            border: Border.all(color: active ? c.accentBorder : const Color(0x4094A3B8)),
+          ),
+          alignment: Alignment.center,
+          child: SezarIcon(icon, size: 15, color: active ? c.accentText : const Color(0xFF94A3B8)),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRightPanel(SezarColors c) {
     return SezarPanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Connect', style: TextStyle(color: c.textMuted, fontSize: 11.0, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          Text('Server URL', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
-          const SizedBox(height: 4),
-          SezarInput(
-            controller: _serverCtrl,
-            mono: true,
-            hint: 'https://webinar.example.com',
-          ),
-          const SizedBox(height: 10),
-          Text('Protocol', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
-          const SizedBox(height: 4),
-          SezarSegTabs<String>(
-            value: _engine,
-            items: const [
-              ('livekit', 'LiveKit', true),
-              ('turn', 'TURN', true),
+          if (_errorMsg != null) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              margin: const EdgeInsets.only(bottom: 10),
+              decoration: BoxDecoration(
+                color: c.dangerSoft,
+                borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+                border: Border.all(color: c.danger.withValues(alpha: 0.4)),
+              ),
+              child: Text(_errorMsg!, style: TextStyle(color: c.dangerText, fontSize: 11.5)),
+            ),
+          ],
+
+          if (!_serverConnected)
+            _buildServerConnectForm(c)
+          else if (_needsAdminSetup && _user == null)
+            _buildAdminSetupForm(c)
+          else ...[
+            if (_authMode == 'both') ...[
+              SezarSegTabs<String>(
+                value: _authTab,
+                items: const [
+                  ('account', 'Account', true),
+                  ('guest', 'Guest', true),
+                ],
+                onChanged: (v) => setState(() => _authTab = v),
+              ),
+              const SizedBox(height: 10),
             ],
-            onChanged: (v) => setState(() => _engine = v),
+            if (_authTab == 'guest')
+              _buildGuestJoinForm(c)
+            else if (_user == null)
+              _buildAccountLoginForm(c)
+            else
+              _buildThreeSectionHub(c),
+          ],
+          const SizedBox(height: 10),
+          // Zero-knowledge footer box (exact match to v40_lobby_dark.png)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: c.accentSoft,
+              borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+              border: Border.all(color: c.accentBorder.withValues(alpha: 0.55)),
+            ),
+            child: Row(
+              children: [
+                SezarIcon('ui_16_e2ee-badge-btn', size: 13, color: c.accentText),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    'Zero-knowledge E2EE · Room keys never leave client devices.',
+                    style: TextStyle(color: c.textMuted, fontSize: 10.5),
+                  ),
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: 12),
-          SezarButton(
-            variant: SezarButtonVariant.primary,
-            onPressed: () {},
-            child: const Center(child: Text('Connect to Server')),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildServerConnectForm(SezarColors c) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Connect', style: TextStyle(color: c.textMuted, fontSize: 11.0, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 8),
+        Text('Server URL', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+        const SizedBox(height: 4),
+        SezarInput(controller: _serverCtrl, mono: true, hint: 'https://webinar.example.com', onSubmitted: (_) => _connectServer()),
+        const SizedBox(height: 12),
+        SezarButton(
+          variant: SezarButtonVariant.primary,
+          onPressed: _busy ? null : _connectServer,
+          child: Center(child: Text(_busy ? 'Connecting…' : 'Connect')),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAdminSetupForm(SezarColors c) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: c.accentSoft,
+            borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+            border: Border.all(color: c.accentBorder),
           ),
-          const SizedBox(height: 12),
+          child: Text(
+            'First-time setup: enter your server verification code once to create the Administrator account directly from this client.',
+            style: TextStyle(color: c.text, fontSize: 11.5),
+          ),
+        ),
+        if (_setupRequiresPairing) ...[
+          const SizedBox(height: 10),
+          Text('Server verification code', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+          const SizedBox(height: 4),
+          SezarInput(controller: _pairCtrl, mono: true, hint: 'XXXXX-XXXXX'),
+        ],
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Admin username', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+                  const SizedBox(height: 4),
+                  SezarInput(controller: _setupUserCtrl, hint: 'admin'),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Display name', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+                  const SizedBox(height: 4),
+                  SezarInput(controller: _setupNameCtrl, hint: 'Administrator'),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text('Password (min. 8 chars)', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+        const SizedBox(height: 4),
+        SezarInput(controller: _setupPwCtrl, obscureText: true, hint: 'Strong password'),
+        const SizedBox(height: 12),
+        SezarButton(
+          variant: SezarButtonVariant.primary,
+          onPressed: _busy ? null : _submitAdminSetup,
+          child: Center(child: Text(_busy ? 'Creating…' : 'Create Admin & Sign In')),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAccountLoginForm(SezarColors c) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Sign in', style: TextStyle(color: c.textMuted, fontSize: 11.0, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 8),
+        Text('Username', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+        const SizedBox(height: 4),
+        SezarInput(controller: _loginUserCtrl, hint: 'username'),
+        const SizedBox(height: 8),
+        Text('Password', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+        const SizedBox(height: 4),
+        SezarInput(controller: _loginPwCtrl, obscureText: true, hint: '••••••••', onSubmitted: (_) => _submitLogin()),
+        const SizedBox(height: 12),
+        SezarButton(
+          variant: SezarButtonVariant.primary,
+          onPressed: _busy ? null : _submitLogin,
+          child: Center(child: Text(_busy ? 'Signing in…' : 'Sign In')),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildGuestJoinForm(SezarColors c) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Display name', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+        const SizedBox(height: 4),
+        SezarInput(controller: _guestNameCtrl, hint: 'Your name'),
+        const SizedBox(height: 8),
+        Text('Room ID', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+        const SizedBox(height: 4),
+        SezarInput(controller: _guestRoomCtrl, mono: true, hint: 'team-room'),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(child: Text('E2EE key (auto-generated)', style: TextStyle(color: c.textMuted, fontSize: 11.0))),
+            GestureDetector(
+              onTap: () => setState(() => _hideGuestKey = !_hideGuestKey),
+              child: Text(_hideGuestKey ? 'Show' : 'Hide', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w600)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        SezarInput(controller: _guestKeyCtrl, mono: true, obscureText: _hideGuestKey),
+        const SizedBox(height: 10),
+        _buildProtocolBar(c),
+        const SizedBox(height: 10),
+        SezarButton(
+          variant: SezarButtonVariant.primary,
+          onPressed: () => showSezarToast(context, 'Media join activates in Phase 3 (LiveKit/TURN adapters).', kind: SezarToastKind.info),
+          child: const Center(child: Text('Join Webinar')),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildProtocolBar(SezarColors c) {
+    final hint = _engine == 'p2p'
+        ? '1:1 Direct · internal STUN'
+        : (_engine == 'turn' ? 'Mesh max 3 · auto-scales' : 'SFU · max $_maxParticipants');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Text('Protocol', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+            const Spacer(),
+            Text(hint, style: TextStyle(color: c.textDim, fontSize: 10.5, fontFamilyFallback: SezarTheme.monoFallback)),
+          ],
+        ),
+        const SizedBox(height: 4),
+        SezarSegTabs<String>(
+          value: _engine,
+          items: [
+            ('livekit', _livekitEnabled ? 'LiveKit' : 'LiveKit (Off)', _livekitEnabled),
+            ('turn', _turnEnabled ? 'TURN' : 'TURN (Off)', _turnEnabled),
+            if (_p2pEnabled) ('p2p', 'P2P 1:1', true),
+          ],
+          onChanged: (v) => setState(() => _engine = v),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildThreeSectionHub(SezarColors c) {
+    final u = _user!;
+    final groupCalls = _rooms.where((r) => r.kind == 'group_call').toList();
+    final webinars = _rooms.where((r) => r.kind == 'webinar').toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Account Banner (exact match to v40_lobby_dark.png)
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: c.bgElevated,
+            borderRadius: BorderRadius.circular(SezarColors.radiusMd),
+            border: Border.all(color: c.border),
+          ),
+          child: Row(
+            children: [
+              SezarAvatar(displayName: u.displayName, size: 32, online: true, base64Data: u.avatarBase64, fallbackTint: const Color(0xFF7F1D1D)),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '${u.displayName} (@${u.username})',
+                      style: TextStyle(color: c.text, fontSize: 12.0, fontWeight: FontWeight.w700),
+                    ),
+                    SezarStatusChip(label: u.role.toUpperCase(), tiny: true, variant: SezarChipVariant.ok),
+                  ],
+                ),
+              ),
+              if (u.role == 'admin') ...[
+                GestureDetector(
+                  onTap: _openAdminModal,
+                  child: Text('Users', style: TextStyle(color: c.accentText, fontSize: 11.0, fontWeight: FontWeight.w600)),
+                ),
+                const SizedBox(width: 10),
+              ],
+              GestureDetector(
+                onTap: _logout,
+                child: Text('Sign out', style: TextStyle(color: c.dangerText, fontSize: 11.0, fontWeight: FontWeight.w600)),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        _buildProtocolBar(c),
+        const SizedBox(height: 10),
+
+        // ① CONTACTS / DIRECT CALL
+        _sectionCard(
+          c,
+          numBadge: '1',
+          title: 'CONTACTS / DIRECT CALL',
+          actionLabel: 'Refresh',
+          onAction: _refreshHub,
+          child: _peers.isEmpty
+              ? Text('No teammates yet.', style: TextStyle(color: c.textDim, fontSize: 11.0))
+              : Column(
+                  children: [
+                    for (int i = 0; i < _peers.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 6),
+                      _contactRow(c, _peers[i]),
+                    ],
+                  ],
+                ),
+        ),
+        const SizedBox(height: 10),
+
+        // ② GROUP CALL
+        _sectionCard(
+          c,
+          numBadge: '2',
+          title: 'GROUP CALL',
+          actionLabel: '+ New',
+          onAction: () => _openRoomEditor(isGroupCall: true),
+          child: groupCalls.isEmpty
+              ? Text('No group profiles yet. Click "+ New" to create one.', style: TextStyle(color: c.textDim, fontSize: 11.0))
+              : Column(
+                  children: [
+                    for (int i = 0; i < groupCalls.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 6),
+                      _groupCallRow(c, groupCalls[i]),
+                    ],
+                  ],
+                ),
+        ),
+        const SizedBox(height: 10),
+
+        // ③ GROUP WEBINAR ROOMS
+        _sectionCard(
+          c,
+          numBadge: '3',
+          title: 'GROUP WEBINAR ROOMS',
+          actionLabel: '+ New',
+          onAction: () => _openRoomEditor(isGroupCall: false),
+          child: webinars.isEmpty
+              ? Text('No webinar rooms yet. Click "+ New" to create one.', style: TextStyle(color: c.textDim, fontSize: 11.0))
+              : Column(
+                  children: [
+                    for (int i = 0; i < webinars.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 6),
+                      _webinarRoomCard(c, webinars[i]),
+                    ],
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sectionCard(
+    SezarColors c, {
+    required String numBadge,
+    required String title,
+    required String actionLabel,
+    required VoidCallback onAction,
+    required Widget child,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: c.bgElevated.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(SezarColors.radiusMd),
+        border: Border.all(color: c.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
           Row(
             children: [
-              SezarIcon('ui_16_e2ee-badge-btn', size: 13, color: c.accentText),
+              Container(
+                width: 17,
+                height: 17,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: c.accentSoft,
+                  border: Border.all(color: c.accentBorder),
+                ),
+                alignment: Alignment.center,
+                child: Text(numBadge, style: TextStyle(color: c.accentText, fontSize: 9.5, fontWeight: FontWeight.w700)),
+              ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Zero-knowledge E2EE · $_cipherLabel.',
-                  style: TextStyle(color: c.textDim, fontSize: 11.0),
+                  title,
+                  style: TextStyle(color: c.textMuted, fontSize: 10.5, fontWeight: FontWeight.w700, letterSpacing: 0.4),
+                ),
+              ),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: onAction,
+                  child: Text(actionLabel, style: TextStyle(color: c.accentText, fontSize: 11.0, fontWeight: FontWeight.w700)),
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          child,
         ],
+      ),
+    );
+  }
+
+  Widget _contactRow(SezarColors c, HubPeer p) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+      decoration: BoxDecoration(
+        color: c.bgPanel,
+        borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Row(
+        children: [
+          SezarAvatar(displayName: p.displayName, size: 32, online: p.online, base64Data: p.avatarBase64),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(p.displayName, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.text, fontSize: 12.0, fontWeight: FontWeight.w600)),
+                Text(
+                  p.online ? '@${p.username} · online' : '@${p.username}',
+                  style: TextStyle(color: p.online ? c.textMuted : c.textDim, fontSize: 10.5, fontFamilyFallback: SezarTheme.monoFallback),
+                ),
+              ],
+            ),
+          ),
+          _callIconBtn(c, 'hub_phone', primary: false, onTap: () => _ringDirect(p, false)),
+          const SizedBox(width: 5),
+          _callIconBtn(c, 'hub_video', primary: true, onTap: () => _ringDirect(p, true)),
+        ],
+      ),
+    );
+  }
+
+  Widget _groupCallRow(SezarColors c, HubRoom g) {
+    final canEdit = g.createdBy == _user?.id;
+    final canDelete = canEdit || _user?.role == 'admin';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+      decoration: BoxDecoration(
+        color: c.bgPanel,
+        borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Row(
+        children: [
+          // Overlapping mini avatars
+          SizedBox(
+            width: 52,
+            height: 24,
+            child: Stack(
+              children: [
+                const Positioned(left: 0, child: SezarAvatar(displayName: 'A', size: 22, fallbackTint: Color(0xFF991B1B))),
+                Positioned(left: 14, child: SezarAvatar(displayName: 'B', size: 22, fallbackTint: c.bgElevated)),
+                Positioned(left: 28, child: SezarAvatar(displayName: 'C', size: 22, fallbackTint: c.bgElevated)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(g.name, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.text, fontSize: 12.0, fontWeight: FontWeight.w600)),
+                Text('${g.members.length} members', style: TextStyle(color: c.textDim, fontSize: 10.5)),
+              ],
+            ),
+          ),
+          _callIconBtn(c, 'hub_phone', primary: false, onTap: () => _ringGroup(g, false)),
+          const SizedBox(width: 5),
+          _callIconBtn(c, 'hub_video', primary: true, onTap: () => _ringGroup(g, true)),
+          if (canEdit) ...[
+            const SizedBox(width: 5),
+            _smallActionBtn(c, 'hub_edit', onTap: () => _openRoomEditor(isGroupCall: true, editing: g)),
+          ],
+          if (canDelete) ...[
+            const SizedBox(width: 4),
+            _tinyDeleteBtn(c, () async {
+              final ok = await showSezarConfirm(context, title: 'Delete Group', message: 'Delete "${g.name}"?', confirmLabel: 'Delete', danger: true);
+              if (!ok) return;
+              await _bridge.call('rooms.delete', {'roomId': g.id});
+              await _refreshHub();
+            }),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _webinarRoomCard(SezarColors c, HubRoom r) {
+    final canEdit = r.createdBy == _user?.id;
+    final canDelete = canEdit || _user?.role == 'admin';
+    final engLabel = r.activeEngine == 'turn' ? 'TURN' : 'LiveKit';
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: c.bgPanel,
+        borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(r.name, style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 1),
+                    Text(
+                      '${r.id} · $engLabel · ${r.activeTransportMode.toUpperCase()} · ${r.onlineCount}/${r.maxParticipants}',
+                      style: TextStyle(color: c.textDim, fontSize: 10.2, fontFamilyFallback: SezarTheme.monoFallback),
+                    ),
+                    if (r.description.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(r.description, style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+                    ],
+                  ],
+                ),
+              ),
+              if (canEdit)
+                _smallActionBtn(c, 'hub_edit', onTap: () => _openRoomEditor(isGroupCall: false, editing: r)),
+              if (canDelete) ...[
+                const SizedBox(width: 4),
+                _tinyDeleteBtn(c, () async {
+                  final ok = await showSezarConfirm(context, title: 'Delete Room', message: 'Delete "${r.name}"?', confirmLabel: 'Delete', danger: true);
+                  if (!ok) return;
+                  await _bridge.call('rooms.delete', {'roomId': r.id});
+                  await _refreshHub();
+                }),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              SezarButton(
+                compact: true,
+                onPressed: () => _copyRoomInvite(r),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SezarIcon('hub_copy', size: 11, color: c.textMuted),
+                    const SizedBox(width: 5),
+                    const Text('Copy Invite'),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              SezarButton(
+                compact: true,
+                variant: SezarButtonVariant.primary,
+                onPressed: () => showSezarToast(
+                  context,
+                  'Joining #${r.id} (${r.activeEngine.toUpperCase()} · ${r.activeTransportMode.toUpperCase()}) — media opens in Phase 3.',
+                  kind: SezarToastKind.ok,
+                ),
+                child: const Text('Join Webinar'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _callIconBtn(SezarColors c, String icon, {required bool primary, required VoidCallback onTap}) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 28,
+          height: 28,
+          decoration: BoxDecoration(
+            color: primary ? c.accent : c.accentSoft,
+            borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+            border: Border.all(color: primary ? c.accent : c.accentBorder),
+          ),
+          alignment: Alignment.center,
+          child: SezarIcon(icon, size: 13, color: primary ? c.accentOn : c.accentText),
+        ),
+      ),
+    );
+  }
+
+  Widget _smallActionBtn(SezarColors c, String icon, {required VoidCallback onTap}) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            color: c.bgElevated,
+            borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+            border: Border.all(color: c.border),
+          ),
+          alignment: Alignment.center,
+          child: SezarIcon(icon, size: 12, color: c.textMuted),
+        ),
+      ),
+    );
+  }
+
+  Widget _tinyDeleteBtn(SezarColors c, VoidCallback onTap) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          child: SezarIcon('hub_close', size: 11, color: c.dangerText),
+        ),
       ),
     );
   }

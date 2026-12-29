@@ -1,13 +1,13 @@
 //! REST `ApiClient` (rustls) and `/events` WebSocket client (using Authorization Bearer header).
 //! Enforces zero-knowledge rule: room E2EE passphrases/keys are NEVER serialized outbound.
 
-use crate::crypto::{CryptoError, E2eeKeySize};
-use futures_util::StreamExt;
+use crate::crypto::{CryptoError, E2eeKeySize, PublicJwk};
+use futures_util::{SinkExt, StreamExt};
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -22,6 +22,8 @@ const FORBIDDEN_E2EE_FIELDS: &[&str] = &[
     "sharedKey",
 ];
 
+pub const MAX_AVATAR_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Debug, Error)]
 pub enum NetError {
     #[error("HTTP error: {0}")]
@@ -34,6 +36,8 @@ pub enum NetError {
     Cipher(#[from] CryptoError),
     #[error("Zero-knowledge guard blocked forbidden field '{0}' from leaving client")]
     ForbiddenField(String),
+    #[error("Avatar exceeds 4 MB limit")]
+    AvatarTooLarge,
     #[error("WebSocket error: {0}")]
     WebSocket(String),
     #[error("JSON error: {0}")]
@@ -81,13 +85,17 @@ pub struct UserProfile {
     pub display_name: String,
     pub role: String,
     #[serde(default)]
-    pub has_avatar: bool,
+    pub key_fingerprint: String,
+    #[serde(default)]
+    pub avatar_updated_at: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthSession {
     pub session_token: String,
+    #[serde(default)]
+    pub device_token: Option<String>,
     pub user: UserProfile,
     pub events_ws_url: Option<String>,
 }
@@ -101,6 +109,18 @@ pub fn assert_zero_knowledge_payload(body: &Value) -> Result<(), NetError> {
         }
     }
     Ok(())
+}
+
+pub struct EventsWsHandle {
+    stop_tx: Option<oneshot::Sender<()>>,
+}
+
+impl EventsWsHandle {
+    pub fn stop(mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -157,10 +177,10 @@ impl ApiClient {
         Ok(serde_json::from_str(&text)?)
     }
 
+    // ==================== CONFIG & AUTH ====================
     pub async fn fetch_config(&self) -> Result<ServerConfig, NetError> {
         let val = self.request_json(Method::GET, "/api/config", None, None).await?;
         let cfg: ServerConfig = serde_json::from_value(val)?;
-        // Fail loudly if server advertises an unsupported cipher key size.
         let _ = cfg.validated_key_size()?;
         Ok(cfg)
     }
@@ -231,10 +251,301 @@ impl ApiClient {
         Ok(())
     }
 
+    // ==================== AVATARS (<= 4 MB) ====================
+    pub async fn upload_avatar(
+        &self,
+        bearer: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Value, NetError> {
+        if bytes.len() > MAX_AVATAR_BYTES {
+            return Err(NetError::AvatarTooLarge);
+        }
+        let url = format!("{}/api/profile/avatar", self.base_url);
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .header("Content-Type", content_type)
+            .body(bytes)
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            let msg = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v["error"].as_str().map(str::to_string))
+                .unwrap_or(text);
+            return Err(NetError::Server { status: status.as_u16(), message: msg });
+        }
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub async fn delete_avatar(&self, bearer: &str) -> Result<Value, NetError> {
+        self.request_json(Method::DELETE, "/api/profile/avatar", Some(bearer), None).await
+    }
+
+    pub async fn download_avatar(
+        &self,
+        bearer: &str,
+        user_id: &str,
+    ) -> Result<(Vec<u8>, String), NetError> {
+        let url = format!("{}/api/users/{}/avatar", self.base_url, user_id);
+        let resp = self.http.get(url).bearer_auth(bearer).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(NetError::Server {
+                status: status.as_u16(),
+                message: "Avatar not found.".into(),
+            });
+        }
+        let mime = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let bytes = resp.bytes().await?.to_vec();
+        Ok((bytes, mime))
+    }
+
+    // ==================== ADMIN USER MANAGEMENT ====================
+    pub async fn admin_list_users(&self, bearer: &str) -> Result<Value, NetError> {
+        self.request_json(Method::GET, "/api/admin/users", Some(bearer), None).await
+    }
+
+    pub async fn admin_create_user(&self, bearer: &str, body: Value) -> Result<Value, NetError> {
+        self.request_json(Method::POST, "/api/admin/users", Some(bearer), Some(body)).await
+    }
+
+    pub async fn admin_update_user(
+        &self,
+        bearer: &str,
+        user_id: &str,
+        body: Value,
+    ) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            &format!("/api/admin/users/{user_id}/update"),
+            Some(bearer),
+            Some(body),
+        )
+        .await
+    }
+
+    pub async fn admin_reset_password(
+        &self,
+        bearer: &str,
+        user_id: &str,
+        new_password: &str,
+    ) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            &format!("/api/admin/users/{user_id}/reset-password"),
+            Some(bearer),
+            Some(json!({ "newPassword": new_password })),
+        )
+        .await
+    }
+
+    pub async fn admin_delete_user(&self, bearer: &str, user_id: &str) -> Result<Value, NetError> {
+        self.request_json(
+            Method::DELETE,
+            &format!("/api/admin/users/{user_id}"),
+            Some(bearer),
+            None,
+        )
+        .await
+    }
+
+    pub async fn admin_rotate_pairing(&self, bearer: &str) -> Result<Value, NetError> {
+        self.request_json(Method::POST, "/api/admin/pairing/rotate", Some(bearer), None).await
+    }
+
+    // ==================== INVITES ====================
+    pub async fn check_invite(&self, token: &str) -> Result<Value, NetError> {
+        let encoded: String = url::form_urlencoded::byte_serialize(token.as_bytes()).collect();
+        self.request_json(Method::GET, &format!("/api/invites/check?token={encoded}"), None, None)
+            .await
+    }
+
+    pub async fn create_invite(&self, host_token: &str, body: Value) -> Result<Value, NetError> {
+        self.request_json(Method::POST, "/api/invites", Some(host_token), Some(body)).await
+    }
+
+    pub async fn list_invites(&self, host_token: &str) -> Result<Value, NetError> {
+        self.request_json(Method::GET, "/api/invites", Some(host_token), None).await
+    }
+
+    pub async fn revoke_invite(&self, host_token: &str, id: &str) -> Result<Value, NetError> {
+        self.request_json(Method::DELETE, &format!("/api/invites/{id}"), Some(host_token), None)
+            .await
+    }
+
+    // ==================== ROOMS & RBAC ====================
     pub async fn list_rooms(&self, bearer: &str) -> Result<Value, NetError> {
         self.request_json(Method::GET, "/api/rooms", Some(bearer), None).await
     }
 
+    pub async fn create_room(&self, bearer: &str, body: Value) -> Result<Value, NetError> {
+        self.request_json(Method::POST, "/api/rooms", Some(bearer), Some(body)).await
+    }
+
+    pub async fn update_room(
+        &self,
+        bearer: &str,
+        room_id: &str,
+        body: Value,
+    ) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            &format!("/api/rooms/{room_id}/update"),
+            Some(bearer),
+            Some(body),
+        )
+        .await
+    }
+
+    pub async fn add_room_member(
+        &self,
+        bearer: &str,
+        room_id: &str,
+        body: Value,
+    ) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            &format!("/api/rooms/{room_id}/members"),
+            Some(bearer),
+            Some(body),
+        )
+        .await
+    }
+
+    pub async fn remove_room_member(
+        &self,
+        bearer: &str,
+        room_id: &str,
+        user_id: &str,
+    ) -> Result<Value, NetError> {
+        self.request_json(
+            Method::DELETE,
+            &format!("/api/rooms/{room_id}/members/{user_id}"),
+            Some(bearer),
+            None,
+        )
+        .await
+    }
+
+    pub async fn request_room_key(&self, bearer: &str, room_id: &str) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            &format!("/api/rooms/{room_id}/request-key"),
+            Some(bearer),
+            Some(json!({})),
+        )
+        .await
+    }
+
+    pub async fn share_room_key(
+        &self,
+        bearer: &str,
+        room_id: &str,
+        body: Value,
+    ) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            &format!("/api/rooms/{room_id}/share-key"),
+            Some(bearer),
+            Some(body),
+        )
+        .await
+    }
+
+    pub async fn delete_room(&self, bearer: &str, room_id: &str) -> Result<Value, NetError> {
+        self.request_json(Method::DELETE, &format!("/api/rooms/{room_id}"), Some(bearer), None)
+            .await
+    }
+
+    // ==================== RINGING ====================
+    pub async fn ring_user(&self, bearer: &str, body: Value) -> Result<Value, NetError> {
+        self.request_json(Method::POST, "/api/calls/ring", Some(bearer), Some(body)).await
+    }
+
+    pub async fn ring_group(&self, bearer: &str, body: Value) -> Result<Value, NetError> {
+        self.request_json(Method::POST, "/api/calls/ring-group", Some(bearer), Some(body)).await
+    }
+
+    pub async fn answer_call(&self, bearer: &str, call_id: &str) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            "/api/calls/answer",
+            Some(bearer),
+            Some(json!({ "callId": call_id })),
+        )
+        .await
+    }
+
+    pub async fn decline_call(&self, bearer: &str, call_id: &str) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            "/api/calls/decline",
+            Some(bearer),
+            Some(json!({ "callId": call_id })),
+        )
+        .await
+    }
+
+    pub async fn cancel_call(&self, bearer: &str, call_id: &str) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            "/api/calls/cancel",
+            Some(bearer),
+            Some(json!({ "callId": call_id })),
+        )
+        .await
+    }
+
+    // ==================== COMPANION E2EE DM ====================
+    pub async fn publish_dm_pubkey(
+        &self,
+        bearer: &str,
+        pub_key_jwk: &PublicJwk,
+    ) -> Result<Value, NetError> {
+        self.request_json(
+            Method::POST,
+            "/api/messages/pubkey",
+            Some(bearer),
+            Some(json!({ "pubKeyJwk": pub_key_jwk })),
+        )
+        .await
+    }
+
+    pub async fn list_dm_peers(&self, bearer: &str) -> Result<Value, NetError> {
+        self.request_json(Method::GET, "/api/messages/peers", Some(bearer), None).await
+    }
+
+    pub async fn send_dm(&self, bearer: &str, body: Value) -> Result<Value, NetError> {
+        self.request_json(Method::POST, "/api/messages/send", Some(bearer), Some(body)).await
+    }
+
+    pub async fn fetch_dm_inbox(
+        &self,
+        bearer: &str,
+        peer_id: &str,
+        since: u64,
+    ) -> Result<Value, NetError> {
+        let encoded: String = url::form_urlencoded::byte_serialize(peer_id.as_bytes()).collect();
+        self.request_json(
+            Method::GET,
+            &format!("/api/messages/inbox?with={encoded}&since={since}"),
+            Some(bearer),
+            None,
+        )
+        .await
+    }
+
+    // ==================== MEDIA SESSIONS ====================
     pub async fn request_turn_session(
         &self,
         bearer: Option<&str>,
@@ -261,13 +572,21 @@ impl ApiClient {
         Ok((val, E2eeKeySize::from_bits(ks_bits)?))
     }
 
-    /// Connects to `/events` authenticating via `Authorization: Bearer <token>` header
-    /// (keeps session token out of query strings & Nginx access logs!).
+    // ==================== /events WS (BEARER HEADER) ====================
     pub async fn connect_events_ws(
         &self,
         events_ws_url: &str,
         bearer_token: &str,
     ) -> Result<mpsc::Receiver<Value>, NetError> {
+        let (rx, _handle) = self.connect_events_ws_managed(events_ws_url, bearer_token).await?;
+        Ok(rx)
+    }
+
+    pub async fn connect_events_ws_managed(
+        &self,
+        events_ws_url: &str,
+        bearer_token: &str,
+    ) -> Result<(mpsc::Receiver<Value>, EventsWsHandle), NetError> {
         let mut req = events_ws_url
             .into_client_request()
             .map_err(|e| NetError::WebSocket(e.to_string()))?;
@@ -278,24 +597,44 @@ impl ApiClient {
         let (ws_stream, _resp) = connect_async(req)
             .await
             .map_err(|e| NetError::WebSocket(e.to_string()))?;
-        let (_write, mut read) = ws_stream.split();
-        let (tx, rx) = mpsc::channel(64);
+        let (mut write, mut read) = ws_stream.split();
+        let (tx, rx) = mpsc::channel(128);
+        let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+
         tokio::spawn(async move {
-            while let Some(msg) = read.next().await {
-                match msg {
-                    Ok(Message::Text(txt)) => {
-                        if let Ok(val) = serde_json::from_str::<Value>(&txt) {
-                            if tx.send(val).await.is_err() {
-                                break;
+            let mut ping = tokio::time::interval(std::time::Duration::from_secs(20));
+            ping.tick().await;
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => {
+                        let _ = write.close().await;
+                        break;
+                    }
+                    _ = ping.tick() => {
+                        let _ = write.send(Message::Text(r#"{"t":"ping"}"#.into())).await;
+                    }
+                    msg = read.next() => {
+                        match msg {
+                            Some(Ok(Message::Text(txt))) => {
+                                if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+                                    if tx.send(val).await.is_err() {
+                                        break;
+                                    }
+                                }
                             }
+                            Some(Ok(Message::Ping(p))) => {
+                                let _ = write.send(Message::Pong(p)).await;
+                            }
+                            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                            _ => {}
                         }
                     }
-                    Ok(Message::Close(_)) | Err(_) => break,
-                    _ => {}
                 }
             }
+            let _ = tx.send(json!({ "t": "events:closed" })).await;
         });
-        Ok(rx)
+
+        Ok((rx, EventsWsHandle { stop_tx: Some(stop_tx) }))
     }
 }
 
