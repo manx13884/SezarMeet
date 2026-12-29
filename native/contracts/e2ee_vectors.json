@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "passphrase": "sezarmeet-interop-test-passphrase-2026",
+  "roomName": "interop-room",
+  "plaintextUtf8": "{\"t\":\"chat\",\"text\":\"سلام SezarMeet\"}",
+  "ivBase64": "AAECAwQFBgcICQoL",
+  "sas": "0110-0EBF-5978-7426",
+  "livekit": {
+    "salt": "LKFrameEncryptionKey",
+    "iterations": 100000,
+    "key128Hex": "d9847a56ecdec7a9ba84af475dd500c1",
+    "key256Hex": "d9847a56ecdec7a9ba84af475dd500c1675baa1906937e41270a75df02395164",
+    "ct128Base64": "Unobs476EYsquz6t77ajerQg1f6PrS3v9M4mc8zzClX0XL62ZBzYkmmLGK8ZkrvxxZ5MQuvxBmE=",
+    "ct256Base64": "2y4fiDgp3IfsRFfoT9n2+H8dXLw6bCfnhbKJIgCHj2ssHb2D8hZ8pc78dK+fT6hvThZkggIxigI="
+  },
+  "turnMesh": {
+    "salt": "turn-e2ee-v2:interop-room",
+    "iterations": 100000,
+    "key128Hex": "e48d14a3e8562a8cff5478a0fecb6603",
+    "key256Hex": "e48d14a3e8562a8cff5478a0fecb6603d699278219cb71394d478b209ff58d06",
+    "ct128Base64": "LfUSqKJdMA37mjFEioE5WhhwsPWPtcvjCrXFknQK+HPbNjntBTye+Bwo6GjgwlhRzqKPtLD8fyc=",
+    "ct256Base64": "aA+KEAwh8Sq83odWH7lnMF2D0C9Kdnm/DGqr9Lx/siK+odxUULtPrVNpxcRMLXOiCKROcnHr9FM="
+  },
+  "companionDm": {
+    "salt": "secure-room-dm-v2",
+    "info": "aes-256-gcm-companion",
+    "alicePubJwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "ERmyidajJCu71ck3wywBQlZXS9aHKixTcyuf1137s2M",
+      "y": "4TGCn-tsYAR-4DgIPHX6TrC8yoAeOByai5SKQwuf-Zg"
+    },
+    "alicePrivJwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "ERmyidajJCu71ck3wywBQlZXS9aHKixTcyuf1137s2M",
+      "y": "4TGCn-tsYAR-4DgIPHX6TrC8yoAeOByai5SKQwuf-Zg",
+      "d": "6UYNbLwRVHE_GFdKrKJvp3rKSVOel-C2QmBfLtBYyFw"
+    },
+    "bobPubJwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "o01IZfXNLwMys1ypVUNhbpnI3R4lDC7_rjwTHbF3qdQ",
+      "y": "xcoyTMnkqlI8AJcTnHJFdrOMq8W771EmtF3XAvjafWM"
+    },
+    "bobPrivJwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "o01IZfXNLwMys1ypVUNhbpnI3R4lDC7_rjwTHbF3qdQ",
+      "y": "xcoyTMnkqlI8AJcTnHJFdrOMq8W771EmtF3XAvjafWM",
+      "d": "rGk4n4xTypLJeRheDP3Loio95AQjWvMnaYR-PFr2Qnk"
+    },
+    "derivedKey256Hex": "542b84a4a1dc0d6773be471e1fd173a47d0bb03261e5cc695b1a0e9915ba3fd0",
+    "plaintextUtf8": "companion-dm-secret-hello-سلام",
+    "ivBase64": "AAECAwQFBgcICQoL",
+    "ciphertextBase64": "JOefL2ivfk/43/EC9ZWc888gXAs0pWcIx4Mu/DQ5pSgc3IPD1XFtsQYwNfphBA+yz9s="
+  },
+  "sasInput": "lk-e2ee-v2:interop-room:sezarmeet-interop-test-passphrase-2026"
+}
