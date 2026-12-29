@@ -8,11 +8,22 @@ import 'package:sezarmeet_app/screens/lobby_screen.dart';
 import 'package:sezarmeet_app/theme/sezar_theme.dart';
 import 'package:sezarmeet_app/widgets/incoming_ring_overlay.dart';
 
+String? _findCoreLib() {
+  final name = Platform.isWindows
+      ? 'sezarmeet_core.dll'
+      : (Platform.isMacOS ? 'libsezarmeet_core.dylib' : 'libsezarmeet_core.so');
+  for (final rel in ['../rust_core/target/release/$name', '../rust_core/target/debug/$name']) {
+    final f = File(rel);
+    if (f.existsSync()) return f.absolute.path;
+  }
+  return null;
+}
+
 void main() {
-  test('Dart FFI bridge calls real libsezarmeet_core.so and matches JS SAS vector', () async {
-    final soPath = '${Directory.current.path}/../rust_core/target/debug/libsezarmeet_core.so';
-    expect(File(soPath).existsSync(), isTrue, reason: 'Run cargo build --lib first');
-    final bridge = SezarCoreBridge.open(overridePath: soPath);
+  test('Dart FFI bridge calls real Rust core library and matches JS SAS vector', () async {
+    final soPath = _findCoreLib();
+    expect(soPath, isNotNull, reason: 'Run cargo build --lib (debug or release) first');
+    final bridge = SezarCoreBridge.open(overridePath: soPath!);
     expect(bridge.isAvailable, isTrue);
 
     final gen = await bridge.call('crypto.gen_passphrase');

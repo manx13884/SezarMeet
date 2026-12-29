@@ -10,15 +10,26 @@ import 'package:sezarmeet_app/modals/screen_picker_modal.dart';
 import 'package:sezarmeet_app/screens/room_screen.dart';
 import 'package:sezarmeet_app/theme/sezar_theme.dart';
 
-const _artifactDir =
-    '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/40f21879-231f-48b6-b247-6b1244de57f3';
-
 Future<void> _saveRepaintBoundary(GlobalKey key, String fileName) async {
+  final outDir = Platform.environment['SEZAR_PREVIEW_DIR'];
+  if (outDir == null || outDir.isEmpty) return;
   final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
   final img = await boundary.toImage(pixelRatio: 1.0);
   final data = await img.toByteData(format: ui.ImageByteFormat.png);
-  final out = File('$_artifactDir/$fileName');
+  final out = File('$outDir/$fileName');
+  await out.parent.create(recursive: true);
   await out.writeAsBytes(data!.buffer.asUint8List());
+}
+
+String? _findCoreLib() {
+  final name = Platform.isWindows
+      ? 'sezarmeet_core.dll'
+      : (Platform.isMacOS ? 'libsezarmeet_core.dylib' : 'libsezarmeet_core.so');
+  for (final rel in ['../rust_core/target/release/$name', '../rust_core/target/debug/$name']) {
+    final f = File(rel);
+    if (f.existsSync()) return f.absolute.path;
+  }
+  return null;
 }
 
 List<RoomParticipant> _samplePeers(int count) {
@@ -323,10 +334,10 @@ void main() {
     expect(find.text('Peek preview'), findsNothing);
   });
 
-  test('Dart FFI calls Phase 3/4 Rust core commands over libsezarmeet_core.so', () async {
-    final soPath = '${Directory.current.path}/../rust_core/target/debug/libsezarmeet_core.so';
-    expect(File(soPath).existsSync(), true, reason: 'libsezarmeet_core.so must be built');
-    final bridge = SezarCoreBridge.open(overridePath: soPath);
+  test('Dart FFI calls Phase 3/4 Rust core commands over sezarmeet_core', () async {
+    final soPath = _findCoreLib();
+    expect(soPath, isNotNull, reason: 'sezarmeet_core library must be built (debug or release)');
+    final bridge = SezarCoreBridge.open(overridePath: soPath!);
 
     final q = await bridge.call('media.set_screen_quality', {'quality': 'high'});
     expect(q['ok'], true);
@@ -339,7 +350,10 @@ void main() {
 
     final lb = await bridge.call('media.loopback_status');
     expect(lb['ok'], true);
-    expect(lb['data']['backend'], 'pipewire-pulse');
+    expect(
+      lb['data']['backend'],
+      Platform.isWindows ? 'wasapi-process-loopback' : 'pipewire-pulse',
+    );
 
     final st = await bridge.call('media.stats');
     expect(st['ok'], true);

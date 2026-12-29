@@ -4,6 +4,9 @@
 
 #include <windows.h>
 
+#include <flutter_plugin_registrar.h>
+#include <flutter_texture_registrar.h>
+
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -15,7 +18,6 @@ constexpr DWORD kWdaNone = 0x00000000;
 constexpr DWORD kWdaExcludeFromCapture = 0x00000011;
 
 struct SurfaceEntry {
-  std::unique_ptr<flutter::TextureVariant> variant;
   FlutterDesktopGpuSurfaceDescriptor desc{};
   HANDLE shared_handle = nullptr;
   std::mutex mu;
@@ -23,7 +25,7 @@ struct SurfaceEntry {
 
 struct RegistryState {
   std::mutex mu;
-  flutter::TextureRegistrar* registrar = nullptr;
+  FlutterDesktopTextureRegistrarRef registrar = nullptr;
   HWND hwnd = nullptr;
   std::unordered_map<int64_t, std::unique_ptr<SurfaceEntry>> entries;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel;
@@ -34,12 +36,29 @@ RegistryState& State() {
   return s;
 }
 
+const FlutterDesktopGpuSurfaceDescriptor* AcquireGpuSurface(size_t,
+                                                            size_t,
+                                                            void* user_data) {
+  auto* entry = static_cast<SurfaceEntry*>(user_data);
+  if (!entry) return nullptr;
+  std::lock_guard<std::mutex> elock(entry->mu);
+  if (!entry->shared_handle) return nullptr;
+  return &entry->desc;
+}
+
+void DeleteSurfaceEntry(void* user_data) {
+  delete static_cast<SurfaceEntry*>(user_data);
+}
+
 }  // namespace
 
 void RegisterVideoTextureChannel(flutter::FlutterEngine* engine, HWND hwnd) {
   if (!engine) return;
   auto& st = State();
-  st.registrar = engine->texture_registrar();
+  auto plugin_registrar = engine->GetRegistrarForPlugin("SezarVideoTexturePlugin");
+  st.registrar = plugin_registrar
+                     ? FlutterDesktopRegistrarGetTextureRegistrar(plugin_registrar)
+                     : nullptr;
   st.hwnd = hwnd;
 
   st.channel = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -59,16 +78,15 @@ void RegisterVideoTextureChannel(flutter::FlutterEngine* engine, HWND hwnd) {
             return;
           }
           auto entry = std::make_unique<SurfaceEntry>();
-          SurfaceEntry* raw_entry = entry.get();
-          entry->variant = std::make_unique<flutter::TextureVariant>(
-              flutter::GpuSurfaceTexture(
-                  kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle,
-                  [raw_entry](size_t, size_t) -> const FlutterDesktopGpuSurfaceDescriptor* {
-                    std::lock_guard<std::mutex> elock(raw_entry->mu);
-                    if (!raw_entry->shared_handle) return nullptr;
-                    return &raw_entry->desc;
-                  }));
-          int64_t id = st.registrar->RegisterTexture(entry->variant.get());
+          FlutterDesktopTextureInfo info{};
+          info.type = kFlutterDesktopGpuSurfaceTexture;
+          info.gpu_surface_config.struct_size =
+              sizeof(FlutterDesktopGpuSurfaceTextureConfig);
+          info.gpu_surface_config.type = kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle;
+          info.gpu_surface_config.callback = AcquireGpuSurface;
+          info.gpu_surface_config.user_data = entry.get();
+          int64_t id = FlutterDesktopTextureRegistrarRegisterExternalTexture(
+              st.registrar, &info);
           st.entries[id] = std::move(entry);
           result->Success(flutter::EncodableValue(id));
         } else if (method == "unregisterSurface") {
@@ -82,9 +100,15 @@ void RegisterVideoTextureChannel(flutter::FlutterEngine* engine, HWND hwnd) {
           }
           std::lock_guard<std::mutex> lock(st.mu);
           auto it = st.entries.find(id);
-          if (it != st.entries.end() && st.registrar) {
-            st.registrar->UnregisterTexture(id);
+          if (it != st.entries.end()) {
+            SurfaceEntry* raw = it->second.release();
             st.entries.erase(it);
+            if (st.registrar) {
+              FlutterDesktopTextureRegistrarUnregisterExternalTexture(
+                  st.registrar, id, DeleteSurfaceEntry, raw);
+            } else {
+              delete raw;
+            }
           }
           result->Success();
         } else if (method == "setDisplayAffinity") {
@@ -128,7 +152,8 @@ bool UpdateDxgiSharedHandle(int64_t texture_id,
     entry->desc.visible_height = height;
     entry->desc.format = kFlutterDesktopPixelFormatBGRA8888;
   }
-  return st.registrar->MarkTextureFrameAvailable(texture_id);
+  return FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(
+      st.registrar, texture_id);
 }
 
 }  // namespace sezarmeet

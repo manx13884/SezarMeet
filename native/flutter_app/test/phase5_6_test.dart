@@ -19,14 +19,26 @@ import 'package:sezarmeet_app/theme/sezar_theme.dart';
 import 'package:sezarmeet_app/whiteboard/inkzero_engine.dart';
 import 'package:sezarmeet_app/whiteboard/inkzero_panel.dart';
 
-const _artifactDir =
-    '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/40f21879-231f-48b6-b247-6b1244de57f3';
-
 Future<void> _saveRepaintBoundary(GlobalKey key, String fileName) async {
+  final outDir = Platform.environment['SEZAR_PREVIEW_DIR'];
+  if (outDir == null || outDir.isEmpty) return;
   final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
   final img = await boundary.toImage(pixelRatio: 1.0);
   final data = await img.toByteData(format: ui.ImageByteFormat.png);
-  await File('$_artifactDir/$fileName').writeAsBytes(data!.buffer.asUint8List());
+  final out = File('$outDir/$fileName');
+  await out.parent.create(recursive: true);
+  await out.writeAsBytes(data!.buffer.asUint8List());
+}
+
+String? _findCoreLib() {
+  final name = Platform.isWindows
+      ? 'sezarmeet_core.dll'
+      : (Platform.isMacOS ? 'libsezarmeet_core.dylib' : 'libsezarmeet_core.so');
+  for (final rel in ['../rust_core/target/release/$name', '../rust_core/target/debug/$name']) {
+    final f = File(rel);
+    if (f.existsSync()) return f.absolute.path;
+  }
+  return null;
 }
 
 void main() {
@@ -322,11 +334,11 @@ void main() {
   });
 
   test('Rust FFI wb.encode_inkz / decode_inkz / export_svg / chunk_image round-trip', () async {
-    final soFile = File('../rust_core/target/debug/libsezarmeet_core.so');
-    if (!soFile.existsSync()) {
+    final soPath = _findCoreLib();
+    if (soPath == null) {
       return;
     }
-    final bridge = SezarCoreBridge.open(overridePath: soFile.absolute.path);
+    final bridge = SezarCoreBridge.open(overridePath: soPath);
     expect(bridge.isAvailable, isTrue);
     addTearDown(bridge.dispose);
 
