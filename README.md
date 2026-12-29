@@ -1,23 +1,24 @@
 <div align="center">
 
-# 🔒 SezarMeet — E2EE Webinar Platform (v3.0)
+# 🔒 SezarMeet — E2EE Webinar Platform (v4.1)
 
-**Lightweight, ultra-low-latency, zero-knowledge End-to-End Encrypted webinar platform for Web, Windows & Linux**  
-Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS) WebRTC Mesh** — built to run smoothly on a **2 vCPU / 4 GB RAM** VPS alongside Matrix Synapse, coturn, Element LiveKit, and Nginx with **zero conflicts**.
+**Lightweight, ultra-low-latency, zero-knowledge End-to-End Encrypted webinar platform for Web, Electron Desktop & Native Rust + Flutter (Windows & Linux)**  
+Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS) WebRTC Mesh** + optional **1:1 P2P** — built to run smoothly on a **2 vCPU / 4 GB RAM** VPS alongside Matrix Synapse, coturn, Element LiveKit, and Nginx with **zero conflicts**.
 
 <p>
   <a href="README.md"><strong>🇬🇧 English</strong></a> •
   <a href="README.fa.md"><strong>🇮🇷 فارسی (Persian)</strong></a> •
-  <a href="MANUAL_SETUP_FA.md"><strong>📖 راهنمای کامل دستی (فارسی)</strong></a>
+  <a href="MANUAL_SETUP_FA.md"><strong>📖 راهنمای کامل دستی (فارسی)</strong></a> •
+  <a href="native/flutter_app/README.md"><strong>🦀 Native (Rust + Flutter)</strong></a>
 </p>
 
 <p>
   <a href="https://github.com/manx13884/SezarMeet/releases/latest">
-    <img src="https://img.shields.io/badge/Download-v3.2.0_Installers-14b8a6?style=for-the-badge&logo=github" alt="Download v3.2.0" />
+    <img src="https://img.shields.io/badge/Download-v4.1.0_Installers-14b8a6?style=for-the-badge&logo=github" alt="Download v4.1.0" />
   </a>
-  <img src="https://img.shields.io/badge/E2EE-AES--256--GCM-0d9488?style=for-the-badge" alt="AES-256-GCM" />
-  <img src="https://img.shields.io/badge/Max_Users-4_Concurrent-334155?style=for-the-badge" alt="Max 4 Users" />
-  <img src="https://img.shields.io/badge/Deploy-Docker_Compose-2496ed?style=for-the-badge&logo=docker&logoColor=white" alt="Docker" />
+  <img src="https://img.shields.io/badge/E2EE-AES--128_%2F_256--GCM-0d9488?style=for-the-badge" alt="AES-128/256-GCM" />
+  <img src="https://img.shields.io/badge/Max_Users-10_Concurrent-334155?style=for-the-badge" alt="Max 10 Users" />
+  <img src="https://img.shields.io/badge/Clients-Web_%7C_Electron_%7C_Rust%2BFlutter-2496ed?style=for-the-badge" alt="Clients" />
   <img src="https://img.shields.io/badge/Desktop-Windows_%7C_Linux-475569?style=for-the-badge" alt="Windows and Linux" />
 </p>
 
@@ -30,12 +31,12 @@ Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS) We
 2. [🏗️ Architecture & Traffic Flow](#️-architecture--traffic-flow)
 3. [🛡️ Security & End-to-End Encryption (E2EE)](#️-security--end-to-end-encryption-e2ee)
 4. [🔌 Completely Isolated Port Plan](#-completely-isolated-port-plan)
-5. [⚙️ Key Features (v3.0)](#️-key-features-v30)
+5. [⚙️ Key Features (v4.1)](#️-key-features-v41)
 6. [🚀 Zero-to-Hero Deployment Guide](#-zero-to-hero-deployment-guide)
 7. [🔄 Dual-Engine Toggles (LiveKit / TURN / Web Client)](#-dual-engine-toggles-livekit--turn--web-client)
 8. [🌐 Transport Modes Explained (Auto / UDP / TCP / TURNS TLS)](#-transport-modes-explained-auto--udp--tcp--turns-tls)
 9. [👤 Admin Setup Wizard & CLI (Users, Setup Code & Invites)](#-admin-setup-wizard--cli-users-setup-code--invites)
-10. [💻 Desktop Apps (Windows & Linux Downloads)](#-desktop-apps-windows--linux-downloads)
+10. [💻 Desktop Apps (Electron & Native Rust+Flutter)](#-desktop-apps-electron--native-rustflutter)
 11. [🧪 Automated E2EE Verification](#-automated-e2ee-verification)
 12. [🧰 Maintenance, Backup & Troubleshooting](#-maintenance-backup--troubleshooting)
 13. [🧹 Clean Uninstall](#-clean-uninstall)
@@ -44,13 +45,13 @@ Powered by **LiveKit SFU** + an **isolated Docker `coturn` (TURN / TURNS TLS) We
 
 ## 🎯 What Is SezarMeet?
 
-**SezarMeet** is a minimal, zero-bloat private webinar workspace designed for small teams (**up to 4 concurrent participants**).
+**SezarMeet** is a minimal, zero-bloat private webinar workspace designed for small teams (**up to 10 concurrent participants**), with **1:1 visual parity** across its **Web**, **Electron Desktop**, and **Native Rust + Flutter** clients.
 
-Instead of heavy suites like BigBlueButton, it ships as **3 lightweight Docker containers** (2 of which can be toggled off independently to save RAM and ports):
+Instead of heavy suites like BigBlueButton, the backend ships as **3 lightweight Docker containers** (2 of which can be toggled off independently to save RAM and ports):
 
-- **🧠 `webinar-lk-web`** — Node.js 22 API, hot-reloading user/room store, graphical Admin backend, `/events` presence & call-ringing WebSocket, `/turn-rtc` signaling, and optional browser client (`192 MB` RAM limit).
-- **⚡ `webinar-lk-sfu`** — LiveKit SFU for ultra-low-latency calls with encoded-frame `AES-256-GCM` E2EE (`512 MB` RAM limit).
-- **🔁 `webinar-turn`** — Isolated `coturn/coturn:4.6.3` container on non-default ports with **TLS** support for fallback relaying and standalone TURN/TURNS Mesh calls (`384 MB` RAM limit, `1.25` CPUs).
+- **🧠 `webinar-lk-web`** — Node.js 22 API, hot-reloading user/room store, graphical Admin backend, `/events` presence & call-ringing WebSocket, `/turn-rtc` signaling, avatars (`≤4 MB`), and optional browser client (`192 MB` RAM limit).
+- **⚡ `webinar-lk-sfu`** — LiveKit SFU for ultra-low-latency calls with encoded-frame **`AES-128-GCM` / `AES-256-GCM`** E2EE (`512 MB` RAM limit).
+- **🔁 `webinar-turn`** — Isolated `coturn` container on non-default ports with **TLS** support for fallback relaying and standalone TURN/TURNS Mesh calls up to 3 peers (auto-escalates to LiveKit SFU at 4+ peers; `384 MB` RAM limit).
 
 ---
 
@@ -119,16 +120,16 @@ flowchart LR
 
 ---
 
-## ⚙️ Key Features (v3.0)
+## ⚙️ Key Features (v4.1)
 
-- 🚀 **First-Run Admin Setup Wizard (UI):** On a fresh server (`0` users), enter the one-time verification code inside the client and create the first Admin account graphically — no CLI required.
-- 👤 **Simple User Login & Graphical Admin Panel:** Regular users sign in with **`username` + `password` only** (no pairing code!). Admins create/list/reset-password/delete users and rotate the setup code right inside the app.
-- 🔄 **Zero-Restart Hot Reload:** `state.json` automatically detects CLI edits (`mtimeMs` + `size`) with atomic writes — adding users via CLI takes effect immediately without restarting Docker!
-- 📞 **1:1 Ringing Calls & Escalate to Group:** Online presence over `/events` WebSocket, ringing overlay + ringtone + native OS notifications, in-call **`+ Add`** button to ring teammates into a live call, and persistent Group Webinar Rooms.
-- 🔐 **Automatic Zero-Knowledge E2EE Key Wrapping:** Calls and groups automatically share room keys via ECDH P-256 + HKDF-SHA256 + AES-256-GCM envelopes — zero manual passphrase sharing!
-- 🔁 **Dual Call Engines with Auto Conflict Sync:** Switch between **LiveKit SFU** and **TURN / TURNS Mesh** in the lobby; if another user already started the room on a different engine, the client automatically switches seamlessly (HTTP `409 engineConflict`).
-- ⚡ **Low-Latency Media & Transport Overhaul:** Single lean video stream (disabled 3-layer simulcast for max 4-user webinars to eliminate 12× wasted upload & startup freeze), strict bidirectional **ICE/TCP** filtering (`tcp` mode blocks `prflx` UDP bypass), and halved `coturn` allocations (`≤12` vs `24` for 4-peer TURN/TLS).
-- 🌐 **Toggleable Web Client** (`WEB_CLIENT_ENABLED=false`), **Guest Invite Links**, **Screen / Single-Window / Standalone Desktop Audio Share** (keeps microphone live!), **E2EE Companion DMs**, **Embedded 2-Player E2EE Chess (`chess.js`)** (fixed `Slate`/`Wood`/`Emerald` themes on Desktop!), and **collaborative whiteboard**.
+- 🗂️ **3-Section Hub (Max 10 Peers):** `1) CONTACTS / DIRECT CALL`, `2) GROUP CALL` (reusable ring profiles), and `3) GROUP WEBINAR ROOMS` (persistent joinable rooms) with creator-only RBAC member editing and optional `P2P 1:1`.
+- 🦀 **Two Desktop Clients — 1:1 Visual Parity:** Choose between **Electron Desktop** (`desktop/`) and **Native Rust + Flutter** (`native/flutter_app/`) — identical layouts, themes, icons, and protocols connected to the exact same backend.
+- 🔐 **Dynamic E2EE (`AES-128-GCM` / `AES-256-GCM`) & Auto Key Wrapping:** Server-configurable cipher synced across Web, Electron, and Rust + Flutter; automatic ECDH P-256 + HKDF-SHA256 + AES-GCM room key exchange with zero manual passphrases.
+- 🚀 **First-Run Admin Setup Wizard & Hot Reload:** Create the first Admin graphically inside the client; `state.json` hot-reloads CLI edits with zero restarts; Admins manage users (`User` / `Host` / `Admin`), reset passwords, and copy/rotate the setup code.
+- 🎨 **InkZero Whiteboard (`.inkz v3`):** Zero-rebuild dual-layer canvas, 3 pen slots, high-DPI PNG export, FA/EN physical keybindings, `Transform.scale` Zoom controls, sticky notes, peer cursors, and custom in-app Clear confirmation.
+- 🕰️ **6 Analog Wall Clocks & 2-Player E2EE Chess:** Draggable/resizable real-time clocks (`Vintage`, `Bronze`, `Quartz`, `School`, `Yin-Yang`, `Oak`) with `SWP`/`TCK`/`S`/`×` controls; Chess (`Slate`, `Wood`, `Emerald`) with high-contrast `1–8` / `a–h` coordinates.
+- 🖥️ **Screen Share, Mirror Shield & RTL Chat:** Two-step Screen Picker (`720p·15fps` / `1080p·30fps` / `1440p·60fps`), Mirror Shield (`Off` / `Blur` / `SezarMeet`) with `Stop Sharing` buttons, `Vazirmatn` RTL/LTR Room Chat with Markdown & SFX reactions, and Companion E2EE DMs.
+- 🔁 **Dual Call Engines with Auto-Escalation:** Switch between **LiveKit SFU** and **TURN/TURNS Mesh** (auto-escalates from TURN Mesh to LiveKit SFU at 4+ peers); strict bidirectional ICE/TCP filtering; automatic `409 engineConflict` sync; `Switch Protocol` banner button.
 
 ---
 
@@ -272,25 +273,27 @@ docker exec -it webinar-lk-web node scripts/admin.js revoke-invite <INVITE_ID>
 
 ---
 
-## 💻 Desktop Apps (Windows & Linux Downloads)
+## 💻 Desktop Apps (Electron & Native Rust+Flutter)
 
-Prebuilt, checksum-verified installers are automatically built on GitHub Actions and attached to **[GitHub Releases](https://github.com/manx13884/SezarMeet/releases/latest)**:
+Prebuilt, checksum-verified installers for **both clients** are automatically built on GitHub Actions and attached to **[GitHub Releases](https://github.com/manx13884/SezarMeet/releases/latest)**:
 
-| Platform | File | Notes |
-| :--- | :--- | :--- |
-| 🪟 **Windows (Installer)** | `SezarMeet-3.2.0-x64-Setup.exe` | NSIS installer with Desktop & Start Menu shortcuts |
-| 🪟 **Windows (Portable)** | `SezarMeet-3.2.0-x64-Portable.exe` | Single standalone `.exe`, no installation needed |
-| 🐧 **Linux (AppImage)** | `SezarMeet-3.2.0-x86_64.AppImage` | `chmod +x` and run on any x64 distro |
-| 🐧 **Linux (Debian/Ubuntu)** | `SezarMeet-3.2.0-amd64.deb` | `sudo apt install ./SezarMeet-3.2.0-amd64.deb` |
-| 🔍 **Checksums** | `SHA256SUMS.txt` | Verify file integrity |
+| Client | Platform | File | Notes |
+| :--- | :--- | :--- | :--- |
+| **Electron** | 🪟 Windows (Installer) | `SezarMeet-4.1.0-x64-Setup.exe` | NSIS installer with shortcuts |
+| **Electron** | 🪟 Windows (Portable) | `SezarMeet-4.1.0-x64-Portable.exe` | Standalone `.exe`, no install |
+| **Electron** | 🐧 Linux (AppImage) | `SezarMeet-4.1.0-x86_64.AppImage` | `chmod +x` and run |
+| **Electron** | 🐧 Linux (Debian/Ubuntu) | `SezarMeet-4.1.0-amd64.deb` | `sudo apt install ./SezarMeet-4.1.0-amd64.deb` |
+| **Native (Rust+Flutter)** | 🪟 Windows (x64) | `SezarMeet-native-windows-x64.zip` | Extract & run `sezarmeet_app.exe` |
+| **Native (Rust+Flutter)** | 🐧 Linux (x86_64) | `SezarMeet-native-linux-x86_64.tar.gz` | Extract & run `./sezarmeet_app` |
+| **Verification** | 🔍 Checksums | `SHA256SUMS.txt` / `SHA256SUMS-native.txt` | Verify download integrity |
 
 **Desktop Features & Shortcuts:**
-- Enter your **Server URL once** (editable anytime in Settings)
+- Enter your **Server URL once** (editable anytime in **Settings → General**)
 - Custom `30px` frameless titlebar, System Tray & native incoming call notifications
 - Global shortcuts: `Ctrl+Shift+M` (Mute/Unmute), `Ctrl+Shift+V` (Camera On/Off)
 - Push-to-Talk: Hold `Space` while muted
 - Deep links: `sezarmeet://join?server=https://...&room=...#k=...`
-- Build from source instructions: [desktop/README.md](desktop/README.md)
+- Build from source: [desktop/README.md](desktop/README.md) · [native/flutter_app/README.md](native/flutter_app/README.md)
 
 ---
 

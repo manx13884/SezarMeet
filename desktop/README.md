@@ -1,21 +1,13 @@
-# SezarMeet Desktop v3.0 (Windows & Linux)
+# SezarMeet Desktop v4.1 (Electron — Windows & Linux)
 
-A fast, dense, native-feeling **Electron** desktop client for **SezarMeet v3.0**, supporting **dual selectable call engines** (**LiveKit SFU** and **isolated Docker `coturn` TURN/TURNS WebRTC Mesh**), **1:1 ringing calls**, **automatic E2EE key wrapping**, and **in-client Admin User Management**.
+A fast, dense, native-feeling **Electron** desktop client for **SezarMeet v4.1.0**, maintaining **strict 1:1 UI parity** with both the **Web client** and the **Native Rust + Flutter** client (`native/flutter_app/`).
 
-## Highlights (v3.0)
-- **First-run Admin Setup Wizard (No CLI needed):** On a fresh server, enter the server verification code once inside the desktop client and create the first Admin account graphically.
-- **Simple User Login:** Regular teammates sign in directly with **username + password** only (no pairing code required).
-- **Graphical Admin Panel:** Admins can create/list/reset-password/delete users and view/rotate the setup code right inside the app.
-- **1:1 Ringing Calls & Group Escalation:** Real-time presence via `/events` WebSocket, incoming ring overlay + ringtone + native OS notifications, in-call **`+ Add`** button to ring teammates into a live call, and persistent Group Webinar Rooms.
-- **Automatic Zero-Knowledge E2EE Key Wrapping:** Calls and groups automatically wrap room keys via non-extractable **ECDH P-256 + HKDF-SHA256 + AES-256-GCM** — no manual key copy/paste needed!
-- **Dual Call Engines with Auto Conflict Sync:** Switch between **LiveKit SFU** and **TURN / TURNS Mesh** right from the lobby; joining an active room on a different engine automatically switches cleanly (HTTP `409 engineConflict` auto-sync).
-- **Lower Latency & Fixed Transport Modes:** Single lean video stream (no 3-layer simulcast upload explosion), strict bidirectional **ICE/TCP** filtering (`tcp` mode actually uses TCP without `prflx` UDP bypass), and halved `coturn` allocations (`≤12` for 4-peer mesh).
-- **Desktop Polish & Bug Fixes:**
-  - Restored missing Chess `Slate`, `Wood`, and `Emerald` board theme CSS variables (no more black boards!).
-  - Balanced tabbed **Screen Share Picker** (`Screens` / `Windows`) with sleek thin dark scrollbars and fast `240×135` JPEG thumbnails.
-  - Fixed standalone **Desktop Audio Share** so microphone audio stays active.
-  - In-memory static asset caching and reduced heavy blur/drop-shadow rendering for snappy clicks.
-- **One-time Server URL setup**, **desktop-only server support** (`WEB_CLIENT_ENABLED=false`), **E2EE companion DMs**, **embedded 2-player E2EE Chess (`chess.js`)**, **collaborative whiteboard**, custom frameless titlebar (`30px`), system tray, global shortcuts (`Ctrl+Shift+M`, `Ctrl+Shift+V`), Push-to-Talk (`Space`), and `sezarmeet://` deep links.
+## Highlights (v4.1.0)
+- **Strict 1:1 UI Parity with Flutter Native:** 3-tab **Settings** (`General | Audio & Video | Account`), two-step **Screen Picker** with live resolution/bitrate hint (`720p·15fps` / `1080p·30fps` / `1440p·60fps`), `Decline | Audio Only | Accept Video` incoming video ring, password visibility eye toggles, masked invite keys (`#k=••••••••••••`), `Room: Open` / `Room: Locked`, `Switch Protocol` banner button, Mirror Shield `Stop Sharing` buttons, monochrome SVG dock icons, and `32×32` modal close buttons.
+- **3-Section Hub (Max 10 Peers):** `1) CONTACTS / DIRECT CALL`, `2) GROUP CALL`, and `3) GROUP WEBINAR ROOMS` with creator-only RBAC editing and optional `P2P 1:1`.
+- **Dynamic E2EE (`AES-128-GCM` / `AES-256-GCM`):** Server-configurable cipher synced automatically across Web, Electron, and Rust + Flutter clients.
+- **Built-in Room Apps:** Zero-lag **InkZero Whiteboard** (`.inkz v3`, high-DPI PNG export, FA/EN physical keybindings, Zoom & Close controls), **6 Analog Wall Clocks**, **2-Player E2EE Chess** (`Slate`/`Wood`/`Emerald` with `1–8` / `a–h` coordinates), **RTL/LTR Room Chat** (`Vazirmatn`), and **Companion E2EE DMs**.
+- **Desktop Integration:** Custom `30px` frameless titlebar, system tray, global shortcuts (`Ctrl+Shift+M`, `Ctrl+Shift+V`), Push-to-Talk (`Space`), and `sezarmeet://` deep links.
 
 ## Build Commands
 
@@ -23,6 +15,7 @@ First install web dependencies once so shared `livekit-client` + `e2ee.worker` +
 ```bash
 cd ../app && npm ci --omit=dev
 cd ../desktop && npm install
+npm run sync-assets
 ```
 
 ### Run in dev mode
@@ -34,17 +27,17 @@ npm start
 ```bash
 npm run build:linux
 # Outputs in desktop/dist/:
-#   SezarMeet-3.2.0-x86_64.AppImage
-#   SezarMeet-3.2.0-amd64.deb
+#   SezarMeet-4.1.0-x86_64.AppImage
+#   SezarMeet-4.1.0-amd64.deb
 ```
 
 ### Build Windows packages (`NSIS` installer & `Portable` `.exe`)
 ```bash
 npm run build:win
 # Outputs in desktop/dist/:
-#   SezarMeet-3.2.0-x64-Setup.exe
-#   SezarMeet-3.2.0-x64-Portable.exe
+#   SezarMeet-4.1.0-x64-Setup.exe
+#   SezarMeet-4.1.0-x64-Portable.exe
 ```
 
 ## Automated Releases (GitHub Actions)
-Pushing a `v*` tag triggers [.github/workflows/desktop-build.yml](../.github/workflows/desktop-build.yml) to build native Windows and Linux installers and publish them + `SHA256SUMS.txt` directly to the **[GitHub Releases](https://github.com/manx13884/SezarMeet/releases)** page.
+Pushing a `v*` tag triggers both [.github/workflows/desktop-build.yml](../.github/workflows/desktop-build.yml) (Electron) and [.github/workflows/native-build.yml](../.github/workflows/native-build.yml) (Rust + Flutter) to build Windows and Linux packages and publish them + SHA256 checksums directly to the **[GitHub Releases](https://github.com/manx13884/SezarMeet/releases)** page.
