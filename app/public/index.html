@@ -92,7 +92,7 @@
 
         <div class="lobby-hint-row">
           <span id="transport-summary-chip" class="tiny-chip">Auto (UDP Direct)</span>
-          <span class="tiny-chip">AES-256-GCM</span>
+          <span id="e2ee-cipher-chip" class="tiny-chip">AES-256-GCM</span>
         </div>
       </section>
 
@@ -687,7 +687,7 @@
       </div>
       <p class="muted-text">Compare this code with participants to verify there is no MITM substitution.</p>
       <div id="modal-sas-code" class="sas-box">---- ---- ---- ----</div>
-      <p class="muted-text">Audio, camera, screen share, standalone desktop audio, whiteboard, and chat are encrypted client-side with <code>AES-256-GCM</code>.</p>
+      <p class="muted-text">Audio, camera, screen share, standalone desktop audio, whiteboard, and chat are encrypted client-side with <code id="security-modal-cipher-code">AES-256-GCM</code>.</p>
     </div>
   </div>
 

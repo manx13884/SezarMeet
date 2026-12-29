@@ -106,7 +106,11 @@ export function attachEventsHub(server, { path = '/events', verifyUserSession })
     }
     if (url.pathname !== path) return;
 
-    const token = url.searchParams.get('token') || '';
+    const authHeader = req.headers.authorization;
+    const headerToken = typeof authHeader === 'string' && /^Bearer\s+/i.test(authHeader)
+      ? authHeader.replace(/^Bearer\s+/i, '').trim()
+      : '';
+    const token = headerToken || url.searchParams.get('token') || '';
     const user = verifyUserSession(token);
     if (!user) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');

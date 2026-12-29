@@ -171,12 +171,14 @@
     if (state.callEngine === 'livekit' && !lkOn) state.callEngine = turnOn ? 'turn' : (p2pOn ? 'p2p' : 'livekit');
     if (state.callEngine === 'turn' && !turnOn) state.callEngine = lkOn ? 'livekit' : (p2pOn ? 'p2p' : 'turn');
     if (state.callEngine === 'p2p' && !p2pOn) state.callEngine = lkOn ? 'livekit' : 'turn';
+    const keySize = Number(state.activeKeySize || state.config?.e2eeKeySize) === 128 ? 128 : 256;
+    const cipherLabel = `AES-${keySize}-GCM`;
     const lkBtn = $('engine-livekit-btn');
     const turnBtn = $('engine-turn-btn');
     const p2pBtn = $('engine-p2p-btn');
     if (lkBtn) {
       lkBtn.disabled = !lkOn;
-      lkBtn.title = lkOn ? 'LiveKit SFU (up to 10 peers · AES-256-GCM E2EE)' : 'Disabled on this server';
+      lkBtn.title = lkOn ? `LiveKit SFU (up to 10 peers · ${cipherLabel} E2EE)` : 'Disabled on this server';
       lkBtn.classList.toggle('active', state.callEngine === 'livekit' && lkOn);
       lkBtn.textContent = lkOn ? 'LiveKit' : 'LiveKit (Off)';
     }
@@ -231,7 +233,7 @@
     const chip = $('e2ee-support-chip');
     if (support.supported) {
       chip.className = 'status-chip ok';
-      chip.textContent = 'E2EE Ready (AES-256-GCM)';
+      chip.textContent = 'E2EE Ready';
     } else {
       chip.className = 'status-chip err';
       chip.textContent = 'E2EE Unsupported';
@@ -257,6 +259,15 @@
     } catch {
       showLobbyError('Unable to reach server.');
     }
+
+    state.activeKeySize = Number(state.config.e2eeKeySize) === 128 ? 128 : 256;
+    if (support.supported) {
+      chip.textContent = `E2EE Ready (AES-${state.activeKeySize}-GCM)`;
+    }
+    const cipherChip = $('e2ee-cipher-chip');
+    if (cipherChip) cipherChip.textContent = `AES-${state.activeKeySize}-GCM`;
+    const secCipherCode = $('security-modal-cipher-code');
+    if (secCipherCode) secCipherCode.textContent = `AES-${state.activeKeySize}-GCM`;
 
     state.callEngine = state.config.defaultEngine === 'turn' ? 'turn' : 'livekit';
 
@@ -828,6 +839,21 @@
         toast(`Synced with room protocol: ${engLabel} · ${modeLabel}`, 'ok');
       }
 
+      const rawRoomKeySize = data.roomSettings?.e2eeKeySize ?? data.e2eeKeySize ?? state.config.e2eeKeySize ?? 256;
+      const roomKeySize = E2EE.normalizeKeySize(rawRoomKeySize);
+      if (opts.preserveState && state.activeKeySize && state.activeKeySize !== roomKeySize) {
+        throw new Error(`Room cipher mismatch (expected AES-${state.activeKeySize}-GCM, server returned AES-${roomKeySize}-GCM).`);
+      }
+      state.activeKeySize = roomKeySize;
+      const cipherChip = $('e2ee-cipher-chip');
+      if (cipherChip) cipherChip.textContent = `AES-${roomKeySize}-GCM`;
+      const secCipherCode = $('security-modal-cipher-code');
+      if (secCipherCode) secCipherCode.textContent = `AES-${roomKeySize}-GCM`;
+      const supportChip = $('e2ee-support-chip');
+      if (supportChip && supportChip.classList.contains('ok')) {
+        supportChip.textContent = `E2EE Ready (AES-${roomKeySize}-GCM)`;
+      }
+
       let activeRoom;
       let e2eeCtx = null;
 
@@ -840,6 +866,7 @@
           uid: state.user?.id || '',
           engineMode: isP2p ? 'p2p' : 'turn',
           passphrase: e2eeKey,
+          e2eeKeySize: roomKeySize,
           iceServers: data.iceServers || [],
           transportMode: effMode,
           audioCaptureDefaults: { deviceId: selectedMic },
@@ -868,7 +895,7 @@
           audioCaptureDefaults: { deviceId: selectedMic, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           videoCaptureDefaults: { deviceId: selectedCam, resolution: LK.VideoPresets.h540.resolution },
           publishDefaults,
-        });
+        }, roomKeySize);
         activeRoom = new LK.Room(e2eeCtx.roomOptions);
         await activeRoom.setE2EEEnabled(true);
         activeRoom._lkConnectOptions = connectOptions;

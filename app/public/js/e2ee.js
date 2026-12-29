@@ -83,7 +83,14 @@
     return `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`;
   }
 
-  async function createEncryptedRoomSetup(passphrase, roomOptions = {}) {
+  function normalizeKeySize(value = 256) {
+    if (value == null || value === '') return 256;
+    const n = Number(value);
+    if (n === 128 || n === 256) return n;
+    throw new Error(`Unsupported E2EE key size: ${value}. Expected 128 or 256.`);
+  }
+
+  async function createEncryptedRoomSetup(passphrase, roomOptions = {}, keySize = 256) {
     const support = checkSupport();
     if (!support.supported) {
       throw new Error(support.reason);
@@ -92,10 +99,11 @@
     if (cleanKey.length < MIN_KEY_LENGTH) {
       throw new Error(`E2EE key must be at least ${MIN_KEY_LENGTH} characters.`);
     }
+    const validKeySize = normalizeKeySize(keySize);
 
     const { ExternalE2EEKeyProvider } = LK();
     const keyProvider = new ExternalE2EEKeyProvider({
-      keySize: 256,
+      keySize: validKeySize,
     });
     const worker = new Worker('/vendor/livekit-client.e2ee.worker.js');
 
@@ -111,6 +119,7 @@
 
     return {
       keyProvider,
+      keySize: validKeySize,
       worker,
       roomOptions: mergedOptions,
       cleanup() {
@@ -264,6 +273,7 @@
 
   global.WebinarE2EE = {
     MIN_KEY_LENGTH,
+    normalizeKeySize,
     checkSupport,
     generatePassphrase,
     readInviteFromUrl,

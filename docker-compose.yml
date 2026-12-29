@@ -105,6 +105,8 @@ services:
       # Optional 1:1 direct P2P mode (default OFF; uses internal coturn STUN only)
       P2P_DIRECT_ENABLED: "${P2P_DIRECT_ENABLED:-false}"
       P2P_STUN_URLS: "${P2P_STUN_URLS:-}"
+      # Room media/data E2EE cipher key size (256 or 128; DM envelopes stay AES-256-GCM)
+      E2EE_KEY_SIZE: "${E2EE_KEY_SIZE:-256}"
       # Session limits (optimized for 2 vCPU / 4 GB RAM with adaptive bitrate)
       MAX_PARTICIPANTS: "${MAX_PARTICIPANTS:-10}"
       DEFAULT_ROOM: "${DEFAULT_ROOM:-team-room}"

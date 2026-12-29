@@ -91,6 +91,13 @@ const TURN_MESH_CAP = Math.min(3, MAX_PARTICIPANTS);
 const DEFAULT_ROOM = sanitizeRoom(process.env.DEFAULT_ROOM || 'team-room') || 'team-room';
 const ALLOW_CUSTOM_ROOMS = (process.env.ALLOW_CUSTOM_ROOMS || 'true').toLowerCase() === 'true';
 
+const rawE2eeKeySize = String(process.env.E2EE_KEY_SIZE || '256').trim();
+const E2EE_KEY_SIZE = Number.parseInt(rawE2eeKeySize, 10);
+if (rawE2eeKeySize !== String(E2EE_KEY_SIZE) || (E2EE_KEY_SIZE !== 128 && E2EE_KEY_SIZE !== 256)) {
+  console.error(`FATAL: E2EE_KEY_SIZE must be 128 or 256 (got "${process.env.E2EE_KEY_SIZE}").`);
+  process.exit(1);
+}
+
 const store = new StateStore();
 const SESSION_SECRET = store.getSessionSecret();
 const HOST_SESSION_SECRET = crypto.randomBytes(32);
@@ -412,16 +419,26 @@ function sanitizeEngine(value, fallback = DEFAULT_CALL_ENGINE) {
   return fallback;
 }
 
+function sanitizeKeySize(value, fallback = E2EE_KEY_SIZE) {
+  const n = Number(value);
+  return (n === 128 || n === 256) ? n : fallback;
+}
+
 function getRoomActiveSettings(room) {
   const entry = activeRoomSettings.get(room);
   if (entry && Date.now() - entry.updatedAt < 4 * 60 * 60 * 1000) {
-    return { engine: entry.engine, transportMode: entry.transportMode };
+    return {
+      engine: entry.engine,
+      transportMode: entry.transportMode,
+      e2eeKeySize: sanitizeKeySize(entry.e2eeKeySize, E2EE_KEY_SIZE),
+    };
   }
   const stored = store.getRoom(room);
   if (stored?.engine) {
     return {
       engine: sanitizeEngine(stored.engine, DEFAULT_CALL_ENGINE),
       transportMode: sanitizeTransportMode(stored.transportMode, DEFAULT_TRANSPORT_MODE),
+      e2eeKeySize: E2EE_KEY_SIZE,
     };
   }
   return null;
@@ -431,11 +448,13 @@ function getRoomActiveEngine(room) {
   return getRoomActiveSettings(room)?.engine || null;
 }
 
-function markRoomSettings(room, engine, transportMode) {
+function markRoomSettings(room, engine, transportMode, e2eeKeySize = null) {
   const prev = activeRoomSettings.get(room);
+  const keepActive = prev && Date.now() - prev.updatedAt < 4 * 60 * 60 * 1000;
   activeRoomSettings.set(room, {
     engine: sanitizeEngine(engine, 'livekit'),
     transportMode: sanitizeTransportMode(transportMode, prev?.transportMode || DEFAULT_TRANSPORT_MODE),
+    e2eeKeySize: sanitizeKeySize(e2eeKeySize, keepActive ? sanitizeKeySize(prev.e2eeKeySize, E2EE_KEY_SIZE) : E2EE_KEY_SIZE),
     updatedAt: Date.now(),
   });
 }
@@ -638,7 +657,7 @@ app.get('/api/config', (req, res) => {
     allowCustomRooms: ALLOW_CUSTOM_ROOMS,
     maxParticipants: MAX_PARTICIPANTS,
     e2eeRequired: true,
-    e2eeKeySize: 256,
+    e2eeKeySize: E2EE_KEY_SIZE,
     e2eeMinKeyLength: 16,
     defaultEngine: DEFAULT_CALL_ENGINE,
     eventsWsUrl: resolveEventsWsUrl(req),
@@ -1006,7 +1025,7 @@ app.post('/api/token', async (req, res) => {
   } else if (existingSettings.engine !== 'livekit') {
     markRoomSettings(room, 'livekit', existingSettings.transportMode || reqTransportMode || DEFAULT_TRANSPORT_MODE);
   }
-  const canonicalSettings = getRoomActiveSettings(room) || { engine: 'livekit', transportMode: DEFAULT_TRANSPORT_MODE };
+  const canonicalSettings = getRoomActiveSettings(room) || { engine: 'livekit', transportMode: DEFAULT_TRANSPORT_MODE, e2eeKeySize: E2EE_KEY_SIZE };
 
   const identity = `${isHost ? 'h' : 'u'}-${crypto.randomBytes(5).toString('hex')}`;
   const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
@@ -1038,6 +1057,7 @@ app.post('/api/token', async (req, res) => {
     role,
     locked: lockedRooms.has(room),
     maxParticipants: MAX_PARTICIPANTS,
+    e2eeKeySize: canonicalSettings.e2eeKeySize,
     hostToken,
     roomSettings: canonicalSettings,
     roomHasActivePeers: currentCount > 0,
@@ -1165,7 +1185,7 @@ app.post('/api/turn/session', async (req, res) => {
   if (currentCount === 0 || !existingSettings) {
     markRoomSettings(room, effectiveEngine, resolvedTransport);
   }
-  const canonicalSettings = getRoomActiveSettings(room) || { engine: effectiveEngine, transportMode: DEFAULT_TRANSPORT_MODE };
+  const canonicalSettings = getRoomActiveSettings(room) || { engine: effectiveEngine, transportMode: DEFAULT_TRANSPORT_MODE, e2eeKeySize: E2EE_KEY_SIZE };
 
   const identity = `${isHost ? 'h' : 'u'}-${crypto.randomBytes(5).toString('hex')}`;
   const ticket = signTurnTicket({
@@ -1188,6 +1208,7 @@ app.post('/api/turn/session', async (req, res) => {
     role,
     locked: lockedRooms.has(room),
     maxParticipants: engineCap,
+    e2eeKeySize: canonicalSettings.e2eeKeySize,
     hostToken,
     iceServers: effectiveEngine === 'p2p' ? buildP2pIceServers() : buildMeshIceServers(identity),
     roomSettings: canonicalSettings,
@@ -1809,7 +1830,7 @@ app.use((err, _req, res, _next) => {
 server.listen(PORT, HOST, () => {
   console.log(
     `webinar-lk-web v${VERSION} listening on http://${HOST}:${PORT} ` +
-    `(mode=${AUTH_MODE}, webClient=${WEB_CLIENT_ENABLED}, livekit=${LIVEKIT_ENABLED}, turn=${TURN_ENABLED}, p2p=${P2P_DIRECT_ENABLED}, maxP=${MAX_PARTICIPANTS}, turnCap=${TURN_MESH_CAP}, defaultEngine=${DEFAULT_CALL_ENGINE}, needsAdminSetup=${!store.hasUsers()})`
+    `(mode=${AUTH_MODE}, webClient=${WEB_CLIENT_ENABLED}, livekit=${LIVEKIT_ENABLED}, turn=${TURN_ENABLED}, p2p=${P2P_DIRECT_ENABLED}, maxP=${MAX_PARTICIPANTS}, turnCap=${TURN_MESH_CAP}, e2eeKeySize=${E2EE_KEY_SIZE}, defaultEngine=${DEFAULT_CALL_ENGINE}, needsAdminSetup=${!store.hasUsers()})`
   );
   if (AUTH_MODE !== 'guest' && !store.hasUsers()) {
     console.log(`Initial Admin Setup Pairing Code: ${store.getPairingCode()} (enter once in the client UI to create the admin account)`);

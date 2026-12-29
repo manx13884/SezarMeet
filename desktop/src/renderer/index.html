@@ -115,7 +115,7 @@
           <div class="lobby-hint-row">
             <span id="transport-summary-chip" class="tiny-chip">Auto (UDP Direct)</span>
             <span id="desktop-only-chip" class="tiny-chip ok hidden">Desktop-only</span>
-            <span class="tiny-chip">AES-256-GCM</span>
+            <span id="e2ee-cipher-chip" class="tiny-chip">AES-256-GCM</span>
           </div>
         </section>
 
@@ -307,7 +307,7 @@
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
               </svg>
-              <span>Zero-knowledge E2EE · AES-256-GCM.</span>
+              <span id="desktop-zk-cipher-note">Zero-knowledge E2EE · AES-256-GCM.</span>
             </div>
           </form>
         </section>
@@ -762,7 +762,7 @@
       </div>
       <p class="muted-text">Compare this code with participants to verify there is no MITM substitution.</p>
       <div id="modal-sas-code" class="sas-box">---- ---- ---- ----</div>
-      <p class="muted-text">Audio, camera, screen share, standalone desktop audio, whiteboard, and chat are encrypted locally with <code>AES-256-GCM</code>.</p>
+      <p class="muted-text">Audio, camera, screen share, standalone desktop audio, whiteboard, and chat are encrypted locally with <code id="security-modal-cipher-code">AES-256-GCM</code>.</p>
     </div>
   </div>
 

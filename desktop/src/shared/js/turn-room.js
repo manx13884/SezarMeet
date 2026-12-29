@@ -1,7 +1,7 @@
 /* Zero-knowledge WebRTC Mesh engine over isolated Docker coturn (TURN / TURNS TLS+DTLS)
  * Implements a LiveKit-compatible interface so web and desktop UI share controls seamlessly.
  * - Media: Peer-to-peer DTLS-SRTP (coturn is strictly a blind encrypted relay)
- * - Data (chat/whiteboard/hands/reactions/track-meta): PBKDF2-SHA256 + AES-256-GCM from #k=
+ * - Data (chat/whiteboard/hands/reactions/track-meta): PBKDF2-SHA256 + AES-128/256-GCM from #k=
  */
 (function (global) {
   'use strict';
@@ -22,7 +22,15 @@
     return out;
   }
 
-  async function deriveRoomAesKey(roomName, passphrase) {
+  function normalizeKeySize(value = 256) {
+    if (value == null || value === '') return 256;
+    const n = Number(value);
+    if (n === 128 || n === 256) return n;
+    throw new Error(`Unsupported E2EE key size: ${value}. Expected 128 or 256.`);
+  }
+
+  async function deriveRoomAesKey(roomName, passphrase, keySize = 256) {
+    const validKeySize = normalizeKeySize(keySize);
     const baseKey = await crypto.subtle.importKey(
       'raw',
       enc.encode(passphrase),
@@ -38,7 +46,7 @@
         hash: 'SHA-256',
       },
       baseKey,
-      { name: 'AES-GCM', length: 256 },
+      { name: 'AES-GCM', length: validKeySize },
       false,
       ['encrypt', 'decrypt']
     );
@@ -139,10 +147,11 @@
   }
 
   class TurnMeshRoom {
-    constructor({ roomName, identity, name, role, uid = '', engineMode = 'turn', passphrase, iceServers, transportMode, audioCaptureDefaults, videoCaptureDefaults }) {
+    constructor({ roomName, identity, name, role, uid = '', engineMode = 'turn', passphrase, e2eeKeySize = 256, iceServers, transportMode, audioCaptureDefaults, videoCaptureDefaults }) {
       this.roomName = roomName;
       this.engineMode = engineMode === 'p2p' ? 'p2p' : 'turn';
       this.passphrase = passphrase;
+      this.e2eeKeySize = normalizeKeySize(e2eeKeySize);
       this.transportMode = transportMode || 'auto';
       this.audioCaptureDefaults = audioCaptureDefaults || {};
       this.videoCaptureDefaults = videoCaptureDefaults || {};
@@ -408,7 +417,7 @@
     async connect(wsUrl, ticket) {
       // Never let a leftover LiveKit tcp filter strip UDP candidates from TURN Mesh
       global.WebinarTransport?.clearCandidateFilter?.();
-      this.aesKey = await deriveRoomAesKey(this.roomName, this.passphrase);
+      this.aesKey = await deriveRoomAesKey(this.roomName, this.passphrase, this.e2eeKeySize);
       await new Promise((resolve, reject) => {
         const u = new URL(wsUrl);
         u.searchParams.set('ticket', ticket);
