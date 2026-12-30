@@ -7,9 +7,11 @@
 //! - `key_size` (`128` | `256`): plumbed directly into `libwebrtc::KeyProviderOptions::key_size`
 //!   via `scripts/prepare-patches.sh` (drop once upstream `livekit/rust-sdks` exposes `key_size`).
 
+use crate::capture::stream::{CameraCaptureWorker, LoopbackCaptureWorker, ScreenCaptureWorker};
 use crate::capture::ScreenQuality;
 use crate::crypto::{E2eeKeySize, LIVEKIT_KEY_SALT, MIN_KEY_LENGTH};
 use crate::media::transport::{clean_livekit_turn_servers, get_bitrate_tier, IcePolicy};
+use crate::media::video_frames;
 use crate::media::{
     ConnectParams, EngineKind, IceGatheringPolicy, MediaError, MediaEvent, MediaStatsSnapshot,
     RtcEngine, TransportMode,
@@ -17,18 +19,28 @@ use crate::media::{
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use futures_util::StreamExt;
 use livekit::e2ee::key_provider::{KeyDerivationAlgorithm, KeyProvider, KeyProviderOptions};
 use livekit::e2ee::{E2eeOptions, EncryptionType};
-use livekit::options::TrackPublishOptions;
-use livekit::prelude::{PlatformAudio, PlayoutDeviceId, RecordingDeviceId};
-use livekit::track::{LocalAudioTrack, LocalTrack, TrackSource};
+use livekit::options::{TrackPublishOptions, VideoEncoding};
+use livekit::prelude::{PlatformAudio, PlayoutDeviceId, RecordingDeviceId, TrackSid};
+use livekit::track::{LocalAudioTrack, LocalTrack, LocalVideoTrack, RemoteTrack, TrackSource};
+use livekit::webrtc::audio_source::native::NativeAudioSource;
+use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::webrtc::peer_connection_factory::{
     ContinualGatheringPolicy, IceServer, IceTransportsType, RtcConfiguration,
 };
+use livekit::webrtc::stats::{IceCandidatePairState, RtcStats};
+use livekit::webrtc::video_source::native::NativeVideoSource;
+use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
+use livekit::webrtc::video_stream::native::NativeVideoStream;
 use livekit::{DataPacket, Room, RoomEvent, RoomOptions};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::{mpsc, Mutex};
+use tokio::task::JoinHandle;
 
 /// Exact match to `livekit-client` JS `ExternalE2EEKeyProvider({ keySize })`:
 /// `shared_key = true`, `ratchet_salt = "LKFrameEncryptionKey"`,
@@ -96,12 +108,24 @@ fn source_label(src: TrackSource) -> &'static str {
     }
 }
 
+struct StatsBaseline {
+    at: Instant,
+    bytes_sent: u64,
+    bytes_received: u64,
+}
+
 /// Official LiveKit SFU engine adapter implementing the normalized `RtcEngine` trait.
 pub struct LiveKitEngine {
     room: Arc<Room>,
     guard: Arc<LiveKitLifecycleGuard>,
     platform_audio: Mutex<Option<PlatformAudio>>,
     mic_published: AtomicBool,
+    cam_worker: Mutex<Option<(CameraCaptureWorker, TrackSid)>>,
+    cam_device_id: Mutex<Option<String>>,
+    screen_worker: Mutex<Option<(ScreenCaptureWorker, TrackSid)>>,
+    loopback_worker: Mutex<Option<(LoopbackCaptureWorker, TrackSid)>>,
+    remote_video_tasks: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
+    stats_baseline: Mutex<Option<StatsBaseline>>,
     transport_mode: TransportMode,
     key_size: E2eeKeySize,
     active_key_index: AtomicI32,
@@ -185,6 +209,9 @@ impl LiveKitEngine {
             })
             .await;
 
+        let remote_video_tasks: Arc<Mutex<HashMap<String, JoinHandle<()>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let rvt_for_task = remote_video_tasks.clone();
         let count_for_task = peer_count.clone();
         let tx_task = tx.clone();
         tokio::spawn(async move {
@@ -206,13 +233,26 @@ impl LiveKitEngine {
                             .await;
                     }
                     RoomEvent::ParticipantDisconnected(p) => {
+                        let id = p.identity().to_string();
                         let _ = count_for_task.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                             Some(v.saturating_sub(1).max(1))
                         });
+                        let prefix = format!("{id}:");
+                        let mut map = rvt_for_task.lock().await;
+                        let keys: Vec<String> = map
+                            .keys()
+                            .filter(|k| k.starts_with(&prefix))
+                            .cloned()
+                            .collect();
+                        for k in keys {
+                            if let Some(h) = map.remove(&k) {
+                                h.abort();
+                            }
+                        }
+                        drop(map);
+                        video_frames::remove_participant_streams(&id);
                         let _ = tx_task
-                            .send(MediaEvent::ParticipantLeft {
-                                identity: p.identity().to_string(),
-                            })
+                            .send(MediaEvent::ParticipantLeft { identity: id })
                             .await;
                     }
                     RoomEvent::TrackMuted { participant, publication } => {
@@ -237,11 +277,50 @@ impl LiveKitEngine {
                             })
                             .await;
                     }
-                    RoomEvent::TrackSubscribed { publication, participant, .. } => {
+                    RoomEvent::TrackSubscribed { track, publication, participant } => {
+                        let identity = participant.identity().to_string();
+                        let src_str = source_label(publication.source()).to_string();
+                        if let RemoteTrack::Video(video_track) = track {
+                            let stream_key = format!("{identity}:{src_str}");
+                            let is_screen = src_str == "screen_share";
+                            let (max_w, max_h) = if is_screen { (1280, 720) } else { (640, 360) };
+                            let tx_v = tx_task.clone();
+                            let id_v = identity.clone();
+                            let src_v = src_str.clone();
+                            let sk_v = stream_key.clone();
+                            let jh = tokio::spawn(async move {
+                                let mut stream = NativeVideoStream::new(video_track.rtc_track());
+                                let mut last_dims = (0u32, 0u32);
+                                while let Some(frame) = stream.next().await {
+                                    let (w, h, rgba) = video_frames::video_buffer_to_rgba_scaled(
+                                        frame.buffer.as_ref(),
+                                        max_w,
+                                        max_h,
+                                    );
+                                    video_frames::put_rgba_frame(&sk_v, w, h, rgba);
+                                    if (w, h) != last_dims {
+                                        last_dims = (w, h);
+                                        let _ = tx_v
+                                            .send(MediaEvent::VideoTextureBound {
+                                                identity: id_v.clone(),
+                                                source: src_v.clone(),
+                                                texture_id: 0,
+                                                width: w,
+                                                height: h,
+                                            })
+                                            .await;
+                                    }
+                                }
+                                video_frames::remove_stream(&sk_v);
+                            });
+                            if let Some(prev) = rvt_for_task.lock().await.insert(stream_key, jh) {
+                                prev.abort();
+                            }
+                        }
                         let _ = tx_task
                             .send(MediaEvent::TrackStateChanged {
-                                identity: participant.identity().to_string(),
-                                source: source_label(publication.source()).into(),
+                                identity,
+                                source: src_str,
                                 muted: publication.is_muted(),
                                 active: true,
                                 track_sid: publication.sid().to_string(),
@@ -249,10 +328,17 @@ impl LiveKitEngine {
                             .await;
                     }
                     RoomEvent::TrackUnsubscribed { publication, participant, .. } => {
+                        let identity = participant.identity().to_string();
+                        let src_str = source_label(publication.source()).to_string();
+                        let stream_key = format!("{identity}:{src_str}");
+                        if let Some(prev) = rvt_for_task.lock().await.remove(&stream_key) {
+                            prev.abort();
+                        }
+                        video_frames::remove_stream(&stream_key);
                         let _ = tx_task
                             .send(MediaEvent::TrackStateChanged {
-                                identity: participant.identity().to_string(),
-                                source: source_label(publication.source()).into(),
+                                identity,
+                                source: src_str,
                                 muted: true,
                                 active: false,
                                 track_sid: publication.sid().to_string(),
@@ -291,6 +377,10 @@ impl LiveKitEngine {
                         }
                     }
                     RoomEvent::Disconnected { reason } => {
+                        for (_, h) in rvt_for_task.lock().await.drain() {
+                            h.abort();
+                        }
+                        video_frames::clear_streams(false);
                         let _ = tx_task
                             .send(MediaEvent::Disconnected {
                                 reason: format!("{reason:?}"),
@@ -315,6 +405,12 @@ impl LiveKitEngine {
             guard: Arc::new(LiveKitLifecycleGuard::new()),
             platform_audio: Mutex::new(platform_audio),
             mic_published: AtomicBool::new(false),
+            cam_worker: Mutex::new(None),
+            cam_device_id: Mutex::new(None),
+            screen_worker: Mutex::new(None),
+            loopback_worker: Mutex::new(None),
+            remote_video_tasks,
+            stats_baseline: Mutex::new(None),
             transport_mode: params.transport_mode,
             key_size: params.e2ee_key_size,
             active_key_index: AtomicI32::new(0),
@@ -400,43 +496,230 @@ impl RtcEngine for LiveKitEngine {
     }
 
     async fn set_cam(&self, enabled: bool) -> Result<(), MediaError> {
-        let room = self.room.clone();
-        self.guard
-            .run_serialized(|| async move {
-                for (_sid, pub_track) in room.local_participant().track_publications() {
-                    if pub_track.source() == TrackSource::Camera {
-                        if enabled {
-                            pub_track.unmute();
-                        } else {
-                            pub_track.mute();
-                        }
-                    }
+        if enabled {
+            if self.cam_worker.lock().await.is_some() {
+                *self.cam_enabled.lock().await = true;
+                return Ok(());
+            }
+            let dev_id = self.cam_device_id.lock().await.clone();
+            let vsrc = NativeVideoSource::new(VideoResolution { width: 1280, height: 720 }, false);
+            let worker = CameraCaptureWorker::start(dev_id, vsrc.clone(), "local:camera".into())
+                .map_err(MediaError::ConnectFailed)?;
+            let room = self.room.clone();
+            let pub_res = self
+                .guard
+                .run_serialized(|| async move {
+                    let track = LocalVideoTrack::create_video_track(
+                        "camera",
+                        RtcVideoSource::Native(vsrc),
+                    );
+                    let opts = TrackPublishOptions {
+                        source: TrackSource::Camera,
+                        simulcast: false,
+                        video_encoding: Some(VideoEncoding {
+                            max_bitrate: 1_200_000,
+                            max_framerate: 30.0,
+                        }),
+                        ..Default::default()
+                    };
+                    room.local_participant()
+                        .publish_track(LocalTrack::Video(track), opts)
+                        .await
+                        .map_err(|e| MediaError::ConnectFailed(format!("Camera publish failed: {e}")))
+                })
+                .await;
+            match pub_res {
+                Ok(publication) => {
+                    *self.cam_worker.lock().await = Some((worker, publication.sid()));
+                    *self.cam_enabled.lock().await = true;
+                    Ok(())
                 }
-            })
-            .await;
-        *self.cam_enabled.lock().await = enabled;
+                Err(e) => {
+                    worker.stop();
+                    Err(e)
+                }
+            }
+        } else {
+            if let Some((worker, sid)) = self.cam_worker.lock().await.take() {
+                worker.stop();
+                let room = self.room.clone();
+                self.guard
+                    .run_serialized(|| async move {
+                        let _ = room.local_participant().unpublish_track(&sid).await;
+                    })
+                    .await;
+            }
+            video_frames::remove_stream("local:camera");
+            *self.cam_enabled.lock().await = false;
+            Ok(())
+        }
+    }
+
+    async fn set_cam_device(&self, device_id: &str) -> Result<(), MediaError> {
+        let clean = device_id.trim();
+        let next = if clean.is_empty() || clean == "default" {
+            None
+        } else {
+            Some(clean.to_string())
+        };
+        *self.cam_device_id.lock().await = next;
+        if *self.cam_enabled.lock().await {
+            self.set_cam(false).await?;
+            self.set_cam(true).await?;
+        }
         Ok(())
     }
 
     async fn set_screen_share(
         &self,
         enabled: bool,
-        _source_id: Option<String>,
+        source_id: Option<String>,
         quality: ScreenQuality,
-        _include_audio: bool,
+        include_audio: bool,
     ) -> Result<(), MediaError> {
-        *self.screen_enabled.lock().await = enabled;
         *self.screen_quality.lock().await = quality;
-        Ok(())
+        if enabled {
+            if let Some((old_worker, old_sid)) = self.screen_worker.lock().await.take() {
+                old_worker.stop();
+                let room = self.room.clone();
+                self.guard
+                    .run_serialized(|| async move {
+                        let _ = room.local_participant().unpublish_track(&old_sid).await;
+                    })
+                    .await;
+            }
+            let preset = quality.preset();
+            let vsrc = NativeVideoSource::new(
+                VideoResolution {
+                    width: preset.width,
+                    height: preset.height,
+                },
+                true,
+            );
+            let worker = ScreenCaptureWorker::start(
+                source_id,
+                quality,
+                vsrc.clone(),
+                "local:screen_share".into(),
+            )
+            .map_err(MediaError::ConnectFailed)?;
+            let room = self.room.clone();
+            let pub_res = self
+                .guard
+                .run_serialized(|| async move {
+                    let track = LocalVideoTrack::create_video_track(
+                        "screen",
+                        RtcVideoSource::Native(vsrc),
+                    );
+                    let opts = TrackPublishOptions {
+                        source: TrackSource::Screenshare,
+                        simulcast: false,
+                        video_encoding: Some(VideoEncoding {
+                            max_bitrate: preset.max_bitrate,
+                            max_framerate: preset.frame_rate as f64,
+                        }),
+                        ..Default::default()
+                    };
+                    room.local_participant()
+                        .publish_track(LocalTrack::Video(track), opts)
+                        .await
+                        .map_err(|e| MediaError::ConnectFailed(format!("Screen share publish failed: {e}")))
+                })
+                .await;
+            match pub_res {
+                Ok(publication) => {
+                    *self.screen_worker.lock().await = Some((worker, publication.sid()));
+                    *self.screen_enabled.lock().await = true;
+                    if include_audio {
+                        let vol = self.desktop_audio.lock().await.1;
+                        let _ = self.set_desktop_audio(true, vol).await;
+                    }
+                    Ok(())
+                }
+                Err(e) => {
+                    worker.stop();
+                    Err(e)
+                }
+            }
+        } else {
+            if let Some((worker, sid)) = self.screen_worker.lock().await.take() {
+                worker.stop();
+                let room = self.room.clone();
+                self.guard
+                    .run_serialized(|| async move {
+                        let _ = room.local_participant().unpublish_track(&sid).await;
+                    })
+                    .await;
+            }
+            video_frames::remove_stream("local:screen_share");
+            *self.screen_enabled.lock().await = false;
+            if include_audio {
+                let _ = self.set_desktop_audio(false, self.desktop_audio.lock().await.1).await;
+            }
+            Ok(())
+        }
     }
 
     async fn set_desktop_audio(&self, enabled: bool, volume: f32) -> Result<(), MediaError> {
-        *self.desktop_audio.lock().await = (enabled, volume.clamp(0.0, 1.0));
-        Ok(())
+        let vol = volume.clamp(0.0, 1.0);
+        *self.desktop_audio.lock().await = (enabled, vol);
+        if enabled {
+            if let Some((ref worker, _)) = *self.loopback_worker.lock().await {
+                worker.set_volume(vol);
+                return Ok(());
+            }
+            let asrc = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 2, 200);
+            let worker = LoopbackCaptureWorker::start(vol, asrc.clone())
+                .map_err(MediaError::ConnectFailed)?;
+            let room = self.room.clone();
+            let pub_res = self
+                .guard
+                .run_serialized(|| async move {
+                    let track = LocalAudioTrack::create_audio_track(
+                        "desktop-audio",
+                        RtcAudioSource::Native(asrc),
+                    );
+                    let opts = TrackPublishOptions {
+                        source: TrackSource::ScreenshareAudio,
+                        dtx: false,
+                        red: true,
+                        ..Default::default()
+                    };
+                    room.local_participant()
+                        .publish_track(LocalTrack::Audio(track), opts)
+                        .await
+                        .map_err(|e| MediaError::ConnectFailed(format!("Desktop audio publish failed: {e}")))
+                })
+                .await;
+            match pub_res {
+                Ok(publication) => {
+                    *self.loopback_worker.lock().await = Some((worker, publication.sid()));
+                    Ok(())
+                }
+                Err(e) => {
+                    worker.stop();
+                    Err(e)
+                }
+            }
+        } else {
+            if let Some((worker, sid)) = self.loopback_worker.lock().await.take() {
+                worker.stop();
+                let room = self.room.clone();
+                self.guard
+                    .run_serialized(|| async move {
+                        let _ = room.local_participant().unpublish_track(&sid).await;
+                    })
+                    .await;
+            }
+            Ok(())
+        }
     }
 
     async fn set_screen_quality(&self, quality: ScreenQuality) -> Result<(), MediaError> {
         *self.screen_quality.lock().await = quality;
+        if let Some((ref worker, _)) = *self.screen_worker.lock().await {
+            worker.set_quality(quality);
+        }
         Ok(())
     }
 
@@ -518,20 +801,98 @@ impl RtcEngine for LiveKitEngine {
             TransportMode::Tcp => "LiveKit TCP",
             TransportMode::Tls => "LiveKit TLS",
         };
+
+        let mut rtt_ms: Option<u32> = None;
+        let mut bytes_sent: u64 = 0;
+        let mut bytes_received: u64 = 0;
+        let mut packets_recv: u64 = 0;
+        let mut packets_lost: u64 = 0;
+        if let Ok(sess) = self.room.get_stats().await {
+            for s in sess.publisher_stats.iter().chain(sess.subscriber_stats.iter()) {
+                match s {
+                    RtcStats::CandidatePair(cp) => {
+                        if cp.candidate_pair.state == Some(IceCandidatePairState::Succeeded)
+                            || cp.candidate_pair.nominated
+                        {
+                            let ms = (cp.candidate_pair.current_round_trip_time * 1000.0).round();
+                            if ms > 0.0 && ms < 30_000.0 {
+                                rtt_ms = Some(ms as u32);
+                            }
+                        }
+                    }
+                    RtcStats::OutboundRtp(o) => {
+                        bytes_sent = bytes_sent.saturating_add(o.sent.bytes_sent);
+                    }
+                    RtcStats::InboundRtp(i) => {
+                        bytes_received = bytes_received.saturating_add(i.inbound.bytes_received);
+                        packets_recv = packets_recv.saturating_add(i.received.packets_received);
+                        if i.received.packets_lost > 0 {
+                            packets_lost = packets_lost.saturating_add(i.received.packets_lost as u64);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let now = Instant::now();
+        let (uplink_kbps, downlink_kbps) = {
+            let mut base = self.stats_baseline.lock().await;
+            let res = if let Some(ref prev) = *base {
+                let dt = now.duration_since(prev.at).as_secs_f64();
+                if dt > 0.1 {
+                    let tx = bytes_sent.saturating_sub(prev.bytes_sent) as f64 * 8.0 / 1000.0 / dt;
+                    let rx = bytes_received.saturating_sub(prev.bytes_received) as f64 * 8.0 / 1000.0 / dt;
+                    (tx, rx)
+                } else {
+                    (0.0, 0.0)
+                }
+            } else {
+                (
+                    (tier.max_bitrate as f64) / 1000.0,
+                    ((tier.max_bitrate * count.saturating_sub(1).max(1) as u64) as f64) / 1000.0,
+                )
+            };
+            *base = Some(StatsBaseline {
+                at: now,
+                bytes_sent,
+                bytes_received,
+            });
+            res
+        };
+        let total_pkts = packets_recv + packets_lost;
+        let loss_pct = if total_pkts > 0 {
+            (packets_lost as f64 * 100.0) / total_pkts as f64
+        } else {
+            0.0
+        };
+
         Ok(MediaStatsSnapshot {
-            rtt_ms: None,
+            rtt_ms,
             transport_label: transport_label.into(),
             selected_mode: mode_str.into(),
             engine: "livekit".into(),
             cipher: self.key_size.label().into(),
-            packet_loss_pct: 0.0,
-            uplink_kbps: (tier.max_bitrate as f64) / 1000.0,
-            downlink_kbps: ((tier.max_bitrate * count.saturating_sub(1).max(1) as u64) as f64)
-                / 1000.0,
+            packet_loss_pct: (loss_pct * 10.0).round() / 10.0,
+            uplink_kbps: (uplink_kbps * 10.0).round() / 10.0,
+            downlink_kbps: (downlink_kbps * 10.0).round() / 10.0,
         })
     }
 
     async fn disconnect(&self) -> Result<(), MediaError> {
+        if let Some((worker, _)) = self.cam_worker.lock().await.take() {
+            worker.stop();
+        }
+        if let Some((worker, _)) = self.screen_worker.lock().await.take() {
+            worker.stop();
+        }
+        if let Some((worker, _)) = self.loopback_worker.lock().await.take() {
+            worker.stop();
+        }
+        for (_, h) in self.remote_video_tasks.lock().await.drain() {
+            h.abort();
+        }
+        video_frames::clear_streams(true);
         if let Some(audio) = self.platform_audio.lock().await.take() {
             let _ = audio.stop_recording();
         }

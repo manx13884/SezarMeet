@@ -11,6 +11,7 @@ import 'package:sezarmeet_app/chess/chess_board_panel.dart';
 import 'package:sezarmeet_app/clock/analog_clock.dart';
 import 'package:sezarmeet_app/core/sezar_core_bridge.dart';
 import 'package:sezarmeet_app/core/sezar_sfx.dart';
+import 'package:sezarmeet_app/core/sezar_window_channel.dart';
 import 'package:sezarmeet_app/modals/dm_modal.dart';
 import 'package:sezarmeet_app/modals/room_modals.dart';
 import 'package:sezarmeet_app/modals/screen_picker_modal.dart';
@@ -1487,6 +1488,103 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(ChessBoardPanel), findsNothing);
       // Verify no overflow or runtime exceptions occurred across all interactions
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('6) Full Migration Parity: Binary Video, Deep Links, Tray & Global Shortcuts', () {
+    test('Rust FFI exposes binary copyVideoFrame & media.list_video_streams cleanly', () async {
+      final coreLib = _findCoreLib();
+      expect(coreLib, isNotNull);
+      final bridge = SezarCoreBridge.open(overridePath: coreLib);
+      try {
+        expect(bridge.hasVideoFrameApi, isTrue,
+            reason: 'libsezarmeet_core must export sezar_core_copy_video_frame!');
+        expect(bridge.copyVideoFrame('nonexistent:camera', 0), isNull);
+        final res = await bridge.call('media.list_video_streams');
+        expect(res['ok'], isTrue, reason: res.toString());
+        expect(res['data']['streams'], isA<List>());
+      } finally {
+        bridge.dispose();
+      }
+    });
+
+    testWidgets('LobbyScreen auto-switches to Guest tab & loads sezarmeet:// launch deep link', (tester) async {
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      SezarWindowChannel.initialDeepLink =
+          'sezarmeet://join?room=migration-room&invite=inv_99#k=deep-link-e2ee-key-256';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SezarTheme.dark(),
+          home: LobbyScreen(
+            themeMode: SezarThemeMode.dark,
+            onThemeModeChanged: (_) {},
+            initialServerConnected: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(SezarWindowChannel.initialDeepLink, isNull);
+      expect(find.text('Invite loaded · #migration-room'), findsOneWidget);
+      expect(find.text('Join Webinar'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4)); // flush toast
+    });
+
+    testWidgets('RoomScreen responds to OS global shortcuts & tray actions (toggleMic / toggleCam)', (tester) async {
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SezarTheme.dark(),
+          home: RoomScreen(
+            themeMode: SezarThemeMode.dark,
+            onThemeModeChanged: (_) {},
+            onLeave: () {},
+            session: const RoomSessionConfig(
+              roomId: 'hotkey-room',
+              displayName: 'Alice',
+              serverUrl: 'https://meet.example',
+              engine: 'livekit',
+              transportMode: 'auto',
+              roomKey: 'hotkey-room-key-123456',
+              e2eeKeySize: 256,
+              sasCode: 'ABCD-1234-EFGH-5678',
+              localIdentity: 'alice_id',
+              isHost: true,
+              initialMicOn: false,
+              initialCamOn: false,
+            ),
+            initialParticipants: const [
+              RoomParticipant(identity: 'alice_id', name: 'Alice', role: 'host', isLocal: true, micMuted: true, camOn: false),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(SezarWindowChannel.onGlobalShortcut, isNotNull);
+      expect(SezarWindowChannel.onTrayAction, isNotNull);
+
+      // Ctrl+Shift+M -> toggles mic ON
+      SezarWindowChannel.onGlobalShortcut!('toggleMic');
+      await tester.pump();
+      expect(_findIcon('ui_19_dock-mic-btn'), findsOneWidget);
+
+      // Tray menu Mute / Unmute -> toggles mic back OFF
+      SezarWindowChannel.onTrayAction!('toggleMic');
+      await tester.pump();
+      expect(_findIcon('tile_mic_off'), findsNWidgets(2));
+
+      // Ctrl+Shift+V -> toggles cam ON
+      SezarWindowChannel.onGlobalShortcut!('toggleCam');
+      await tester.pump();
+      expect(_findIcon('ui_21_dock-cam-btn'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

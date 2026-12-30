@@ -296,6 +296,7 @@ Prebuilt, checksum-verified installers for **both clients** are automatically bu
 - Global shortcuts: `Ctrl+Shift+M` (Mute/Unmute), `Ctrl+Shift+V` (Camera On/Off)
 - Push-to-Talk: Hold `Space` while muted
 - Deep links: `sezarmeet://join?server=https://...&room=...#k=...`
+- Native Rust+Flutter client now includes live camera/screen-share capture, binary RGBA video rendering (`LiveKit` & `TURN/P2P`), real `get_stats()`, Linux `parec` desktop audio loopback, system tray + menu, notifications, and `sezarmeet://` CLI launch handling *(honest caveats: Windows WASAPI loopback PCM publishing and Linux unfocused global shortcuts are not yet wired; Linux camera capture uses `ffmpeg`)*.
 - Build from source: [desktop/README.md](desktop/README.md) · [native/flutter_app/README.md](native/flutter_app/README.md)
 
 ---

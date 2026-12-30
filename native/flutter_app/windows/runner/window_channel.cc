@@ -3,18 +3,31 @@
 #ifdef _WIN32
 
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
+#include <cwchar>
 #include <memory>
 #include <string>
 
 namespace sezarmeet {
 namespace {
 
+constexpr UINT kTrayCallbackMsg = WM_APP + 101;
+constexpr UINT kTrayIconId = 1001;
+constexpr UINT kTrayCmdShow = 2001;
+constexpr UINT kTrayCmdToggleMic = 2002;
+constexpr UINT kTrayCmdQuit = 2003;
+constexpr int kHotkeyToggleMic = 3001;
+constexpr int kHotkeyToggleCam = 3002;
+
 struct WindowChannelState {
   HWND hwnd = nullptr;
   bool last_maximized = false;
+  bool tray_added = false;
+  bool hotkeys_registered = false;
+  NOTIFYICONDATAW nid{};
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel;
 };
 
@@ -30,6 +43,48 @@ std::wstring Utf8ToWide(const std::string& s) {
   std::wstring out(static_cast<size_t>(len), L'\0');
   ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len);
   return out;
+}
+
+void CopyWideTrunc(wchar_t* dst, size_t dst_cap, const std::wstring& src) {
+  if (!dst || dst_cap == 0) return;
+  size_t n = src.size() < (dst_cap - 1) ? src.size() : (dst_cap - 1);
+  if (n > 0) wcsncpy_s(dst, dst_cap, src.c_str(), n);
+  dst[n] = L'\0';
+}
+
+void EnsureTrayIcon(HWND hwnd) {
+  auto& st = State();
+  if (!hwnd || st.tray_added) return;
+  st.nid = {};
+  st.nid.cbSize = sizeof(NOTIFYICONDATAW);
+  st.nid.hWnd = hwnd;
+  st.nid.uID = kTrayIconId;
+  st.nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+  st.nid.uCallbackMessage = kTrayCallbackMsg;
+  st.nid.hIcon = reinterpret_cast<HICON>(
+      ::LoadImageW(::GetModuleHandleW(nullptr), L"IDI_APP_ICON", IMAGE_ICON, 16, 16, 0));
+  if (!st.nid.hIcon) {
+    st.nid.hIcon = ::LoadIconW(nullptr, IDI_APPLICATION);
+  }
+  CopyWideTrunc(st.nid.szTip, sizeof(st.nid.szTip) / sizeof(wchar_t), L"SezarMeet");
+  if (::Shell_NotifyIconW(NIM_ADD, &st.nid)) {
+    st.tray_added = true;
+  }
+}
+
+void ShowTrayContextMenu(HWND hwnd) {
+  HMENU menu = ::CreatePopupMenu();
+  if (!menu) return;
+  ::AppendMenuW(menu, MF_STRING, kTrayCmdShow, L"Show SezarMeet");
+  ::AppendMenuW(menu, MF_STRING, kTrayCmdToggleMic, L"Mute / Unmute Mic (Ctrl+Shift+M)");
+  ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  ::AppendMenuW(menu, MF_STRING, kTrayCmdQuit, L"Quit");
+
+  POINT pt{};
+  ::GetCursorPos(&pt);
+  ::SetForegroundWindow(hwnd);
+  ::TrackPopupMenu(menu, TPM_BOTTOMALIGN | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+  ::DestroyMenu(menu);
 }
 
 }  // namespace
@@ -49,8 +104,6 @@ bool HandleFramelessNcCalcSize(HWND hwnd, WPARAM wparam, LPARAM lparam, LRESULT*
   if (!wparam || !out_result) return false;
   auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
   if (::IsZoomed(hwnd)) {
-    // When maximized, Windows extends the frame off-screen by frame+padding thickness.
-    // Inset the client area so the titlebar and edges align pixel-perfectly with the monitor.
     UINT dpi = ::GetDpiForWindow(hwnd);
     if (dpi == 0) dpi = 96;
     int frame_x = ::GetSystemMetricsForDpi(SM_CXFRAME, dpi) +
@@ -130,11 +183,84 @@ void NotifyWindowMaximizeState(HWND hwnd) {
       std::make_unique<flutter::EncodableValue>(maximized));
 }
 
+bool HandleTrayAndHotkeyMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+  auto& st = State();
+  if (message == WM_HOTKEY) {
+    if (!st.channel) return false;
+    if (wparam == kHotkeyToggleMic) {
+      st.channel->InvokeMethod("onGlobalShortcut",
+                               std::make_unique<flutter::EncodableValue>(std::string("toggleMic")));
+      return true;
+    }
+    if (wparam == kHotkeyToggleCam) {
+      st.channel->InvokeMethod("onGlobalShortcut",
+                               std::make_unique<flutter::EncodableValue>(std::string("toggleCam")));
+      return true;
+    }
+    return false;
+  }
+  if (message == kTrayCallbackMsg) {
+    if (lparam == WM_LBUTTONDBLCLK || lparam == WM_LBUTTONUP) {
+      if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
+      ::ShowWindow(hwnd, SW_SHOW);
+      ::SetForegroundWindow(hwnd);
+      return true;
+    }
+    if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
+      ShowTrayContextMenu(hwnd);
+      return true;
+    }
+  }
+  if (message == WM_COMMAND) {
+    UINT cmd = LOWORD(wparam);
+    if (cmd == kTrayCmdShow) {
+      if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
+      ::ShowWindow(hwnd, SW_SHOW);
+      ::SetForegroundWindow(hwnd);
+      return true;
+    }
+    if (cmd == kTrayCmdToggleMic) {
+      if (st.channel) {
+        st.channel->InvokeMethod("onTrayAction",
+                                 std::make_unique<flutter::EncodableValue>(std::string("toggleMic")));
+      }
+      return true;
+    }
+    if (cmd == kTrayCmdQuit) {
+      ::PostMessage(hwnd, WM_CLOSE, 0, 0);
+      return true;
+    }
+  }
+  return false;
+}
+
+void ShutdownWindowChannel(HWND hwnd) {
+  auto& st = State();
+  if (st.hotkeys_registered && hwnd) {
+    ::UnregisterHotKey(hwnd, kHotkeyToggleMic);
+    ::UnregisterHotKey(hwnd, kHotkeyToggleCam);
+    st.hotkeys_registered = false;
+  }
+  if (st.tray_added) {
+    ::Shell_NotifyIconW(NIM_DELETE, &st.nid);
+    st.tray_added = false;
+  }
+}
+
 void RegisterWindowChannel(flutter::FlutterEngine* engine, HWND hwnd) {
   if (!engine) return;
   auto& st = State();
   st.hwnd = hwnd;
   st.last_maximized = hwnd ? (::IsZoomed(hwnd) != FALSE) : false;
+
+  if (hwnd) {
+    EnsureTrayIcon(hwnd);
+    if (!st.hotkeys_registered) {
+      ::RegisterHotKey(hwnd, kHotkeyToggleMic, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'M');
+      ::RegisterHotKey(hwnd, kHotkeyToggleCam, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'V');
+      st.hotkeys_registered = true;
+    }
+  }
 
   st.channel = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       engine->messenger(),
@@ -165,6 +291,7 @@ void RegisterWindowChannel(flutter::FlutterEngine* engine, HWND hwnd) {
           ::PostMessage(hwnd, WM_CLOSE, 0, 0);
           result->Success(flutter::EncodableValue(true));
         } else if (method == "hide") {
+          EnsureTrayIcon(hwnd);
           ::ShowWindow(hwnd, SW_HIDE);
           result->Success(flutter::EncodableValue(true));
         } else if (method == "show") {
@@ -189,6 +316,29 @@ void RegisterWindowChannel(flutter::FlutterEngine* engine, HWND hwnd) {
             }
           }
           result->Success(flutter::EncodableValue(true));
+        } else if (method == "showNotification") {
+          std::wstring title = L"SezarMeet";
+          std::wstring body;
+          if (const auto* map = std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto ti = map->find(flutter::EncodableValue("title"));
+            if (ti != map->end()) {
+              if (const auto* s = std::get_if<std::string>(&ti->second)) title = Utf8ToWide(*s);
+            }
+            auto bi = map->find(flutter::EncodableValue("body"));
+            if (bi != map->end()) {
+              if (const auto* s = std::get_if<std::string>(&bi->second)) body = Utf8ToWide(*s);
+            }
+          }
+          EnsureTrayIcon(hwnd);
+          auto& st = State();
+          if (st.tray_added) {
+            st.nid.uFlags |= NIF_INFO;
+            st.nid.dwInfoFlags = NIIF_INFO;
+            CopyWideTrunc(st.nid.szInfoTitle, sizeof(st.nid.szInfoTitle) / sizeof(wchar_t), title);
+            CopyWideTrunc(st.nid.szInfo, sizeof(st.nid.szInfo) / sizeof(wchar_t), body);
+            ::Shell_NotifyIconW(NIM_MODIFY, &st.nid);
+          }
+          result->Success(flutter::EncodableValue(st.tray_added));
         } else {
           result->NotImplemented();
         }

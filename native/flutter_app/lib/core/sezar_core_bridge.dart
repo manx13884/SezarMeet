@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 typedef _CallNative = Pointer<Utf8> Function(Pointer<Utf8>);
@@ -11,6 +12,38 @@ typedef _PollNative = Pointer<Utf8> Function(Uint32);
 typedef _PollDart = Pointer<Utf8> Function(int);
 typedef _FreeNative = Void Function(Pointer<Utf8>);
 typedef _FreeDart = void Function(Pointer<Utf8>);
+typedef _CopyVideoNative = Int32 Function(
+  Pointer<Utf8>,
+  Uint64,
+  Pointer<Uint8>,
+  IntPtr,
+  Pointer<Uint64>,
+  Pointer<Uint32>,
+  Pointer<Uint32>,
+);
+typedef _CopyVideoDart = int Function(
+  Pointer<Utf8>,
+  int,
+  Pointer<Uint8>,
+  int,
+  Pointer<Uint64>,
+  Pointer<Uint32>,
+  Pointer<Uint32>,
+);
+
+/// Snapshot returned by `SezarCoreBridge.copyVideoFrame`.
+class VideoFramePacket {
+  final int seq;
+  final int width;
+  final int height;
+  final Uint8List rgba;
+  const VideoFramePacket({
+    required this.seq,
+    required this.width,
+    required this.height,
+    required this.rgba,
+  });
+}
 
 /// Upgrade-friendly Dart facade over `libsezarmeet_core.so` / `sezarmeet_core.dll`.
 /// Uses ONE persistent background worker isolate for commands (zero per-click isolate
@@ -20,6 +53,7 @@ class SezarCoreBridge {
   final DynamicLibrary? _lib;
   final _CallDart? _callFn;
   final _FreeDart? _freeFn;
+  final _CopyVideoDart? _copyVideoFn;
   final StreamController<Map<String, dynamic>> _eventsCtrl =
       StreamController<Map<String, dynamic>>.broadcast();
   Isolate? _eventIsolate;
@@ -35,7 +69,17 @@ class SezarCoreBridge {
 
   SezarCoreBridge._ready(this._lib, this._libPath)
       : _callFn = _lib?.lookupFunction<_CallNative, _CallDart>('sezar_core_call'),
-        _freeFn = _lib?.lookupFunction<_FreeNative, _FreeDart>('sezar_core_free_string');
+        _freeFn = _lib?.lookupFunction<_FreeNative, _FreeDart>('sezar_core_free_string'),
+        _copyVideoFn = _tryLookupCopyVideo(_lib);
+
+  static _CopyVideoDart? _tryLookupCopyVideo(DynamicLibrary? lib) {
+    if (lib == null) return null;
+    try {
+      return lib.lookupFunction<_CopyVideoNative, _CopyVideoDart>('sezar_core_copy_video_frame');
+    } catch (_) {
+      return null;
+    }
+  }
 
   static DynamicLibrary? _tryOpen(String path) {
     try {
@@ -81,6 +125,46 @@ class SezarCoreBridge {
   }
 
   bool get isAvailable => _lib != null && _callFn != null && _freeFn != null;
+
+  bool get hasVideoFrameApi => _copyVideoFn != null;
+
+  Pointer<Uint8>? _videoScratch;
+  int _videoScratchCap = 0;
+
+  /// Copies the latest RGBA8888 frame for [streamKey] if newer than [minSeq].
+  /// Returns null if unchanged or unavailable.
+  VideoFramePacket? copyVideoFrame(String streamKey, int minSeq) {
+    final fn = _copyVideoFn;
+    if (fn == null) return null;
+    final keyPtr = streamKey.toNativeUtf8();
+    final outSeq = calloc<Uint64>();
+    final outW = calloc<Uint32>();
+    final outH = calloc<Uint32>();
+    try {
+      int rc = fn(keyPtr, minSeq, _videoScratch ?? nullptr, _videoScratchCap, outSeq, outW, outH);
+      if (rc == -1) {
+        final w = outW.value;
+        final h = outH.value;
+        final needed = w * h * 4;
+        if (needed <= 0) return null;
+        if (_videoScratch != null) calloc.free(_videoScratch!);
+        _videoScratch = calloc<Uint8>(needed);
+        _videoScratchCap = needed;
+        rc = fn(keyPtr, minSeq, _videoScratch!, _videoScratchCap, outSeq, outW, outH);
+      }
+      if (rc != 1 || _videoScratch == null) return null;
+      final w = outW.value;
+      final h = outH.value;
+      final byteCount = w * h * 4;
+      final copy = Uint8List.fromList(_videoScratch!.asTypedList(byteCount));
+      return VideoFramePacket(seq: outSeq.value, width: w, height: h, rgba: copy);
+    } finally {
+      calloc.free(keyPtr);
+      calloc.free(outSeq);
+      calloc.free(outW);
+      calloc.free(outH);
+    }
+  }
 
   Stream<Map<String, dynamic>> get events => _eventsCtrl.stream;
 
@@ -239,6 +323,11 @@ class SezarCoreBridge {
     _eventIsolate = null;
     _eventPort?.close();
     _eventPort = null;
+    if (_videoScratch != null) {
+      calloc.free(_videoScratch!);
+      _videoScratch = null;
+      _videoScratchCap = 0;
+    }
     _eventsCtrl.close();
   }
 }

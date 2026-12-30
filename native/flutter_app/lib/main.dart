@@ -2,8 +2,17 @@ import 'package:material_ui/material_ui.dart';
 import 'screens/lobby_screen.dart';
 import 'theme/sezar_theme.dart';
 
-void main() {
+import 'core/sezar_window_channel.dart';
+
+void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
+  for (final a in args) {
+    final trimmed = a.trim();
+    if (trimmed.toLowerCase().startsWith('sezarmeet://')) {
+      SezarWindowChannel.initialDeepLink = trimmed;
+      break;
+    }
+  }
   runApp(const SezarMeetApp());
 }
 

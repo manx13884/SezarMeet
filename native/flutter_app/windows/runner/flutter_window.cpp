@@ -49,6 +49,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  sezarmeet::ShutdownWindowChannel(GetHandle());
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -78,6 +79,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (dpi == 0) dpi = 96;
     mmi->ptMinTrackSize.x = ::MulDiv(640, static_cast<int>(dpi), 96);
     mmi->ptMinTrackSize.y = ::MulDiv(480, static_cast<int>(dpi), 96);
+    return 0;
+  }
+  if (sezarmeet::HandleTrayAndHotkeyMessage(hwnd, message, wparam, lparam)) {
     return 0;
   }
   if (sezarmeet::HandlePointerUpdateForStylus(hwnd, message, wparam, lparam)) {

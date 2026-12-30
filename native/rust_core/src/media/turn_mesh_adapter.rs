@@ -9,12 +9,14 @@
 //! - TCP-mode UDP candidate stripping + 15-second ICE watchdog firing clear firewall errors.
 //! - Emits `MediaEvent::EscalationRequested` when server sends `room:escalate` (e.g. 4th peer).
 
+use crate::capture::stream::{CameraCaptureWorker, ScreenCaptureWorker};
 use crate::capture::ScreenQuality;
 use crate::crypto::{aes_gcm_decrypt, aes_gcm_encrypt_with_iv, derive_turn_room_key, E2eeKeySize, MIN_KEY_LENGTH};
 use crate::media::transport::{
     classify_network_error, filter_turn_ice_servers, get_bitrate_tier, is_udp_only_candidate,
     strip_udp_candidates_from_sdp, IcePolicy,
 };
+use crate::media::video_frames;
 use crate::media::{
     ConnectParams, EngineKind, IceGatheringPolicy, MediaError, MediaEvent, MediaStatsSnapshot,
     RtcEngine, TransportMode,
@@ -23,16 +25,26 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
+use livekit::prelude::{PlatformAudio, PlayoutDeviceId, RecordingDeviceId};
+use livekit::webrtc::audio_source::native::NativeAudioSource;
+use livekit::webrtc::audio_source::AudioSourceOptions;
 use livekit::webrtc::data_channel::{DataChannel, DataChannelInit, DataChannelState};
 use livekit::webrtc::ice_candidate::IceCandidate;
+use livekit::webrtc::media_stream_track::MediaStreamTrack;
 use livekit::webrtc::peer_connection::{
     AnswerOptions, IceConnectionState, OfferOptions, PeerConnection, SignalingState,
 };
+use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
 use livekit::webrtc::peer_connection_factory::{
     ContinualGatheringPolicy, IceServer, IceTransportsType, PeerConnectionFactory, RtcConfiguration,
 };
+use livekit::webrtc::rtp_sender::RtpSender;
 use livekit::webrtc::rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverInit};
 use livekit::webrtc::session_description::{SdpType, SessionDescription};
+use livekit::webrtc::stats::{IceCandidatePairState, RtcStats};
+use livekit::webrtc::video_source::native::NativeVideoSource;
+use livekit::webrtc::video_source::VideoResolution;
+use livekit::webrtc::video_stream::native::NativeVideoStream;
 use livekit::webrtc::MediaType;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -41,6 +53,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
+use tokio::task::JoinHandle;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use url::Url;
 use zeroize::Zeroizing;
@@ -85,6 +98,8 @@ pub fn decrypt_turn_envelope(raw_key: &[u8], wire_json: &str) -> Result<Value, M
 struct MeshPeer {
     pc: PeerConnection,
     dc: Option<DataChannel>,
+    audio_sender: Option<RtpSender>,
+    video_sender: Option<RtpSender>,
     polite: bool,
     pending_ice: Vec<(String, i32, String)>,
     reported_ice_error: bool,
@@ -100,6 +115,14 @@ struct MeshInner {
     ice_policy: IceTransportsType,
     raw_key: Zeroizing<Vec<u8>>,
     pcf: PeerConnectionFactory,
+    platform_audio: Option<PlatformAudio>,
+    mic_source: Option<NativeAudioSource>,
+    cam_worker: Option<CameraCaptureWorker>,
+    cam_source: Option<NativeVideoSource>,
+    cam_device_id: Option<String>,
+    screen_worker: Option<ScreenCaptureWorker>,
+    screen_source: Option<NativeVideoSource>,
+    remote_video_tasks: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
     peers: HashMap<String, MeshPeer>,
     ws_tx: mpsc::UnboundedSender<String>,
     events_tx: mpsc::Sender<MediaEvent>,
@@ -203,6 +226,21 @@ impl TurnMeshEngine {
         let (events_tx, events_rx) = mpsc::channel(256);
         let (ws_out_tx, mut ws_out_rx) = mpsc::unbounded_channel::<String>();
 
+        let platform_audio = PlatformAudio::new().ok().map(|audio| {
+            let _ = audio.set_echo_cancellation(true, true);
+            let _ = audio.set_noise_suppression(true, true);
+            let _ = audio.set_auto_gain_control(true, true);
+            audio
+        });
+        let mic_source = platform_audio.as_ref().and_then(|audio| {
+            let src = audio.rtc_source();
+            match src {
+                livekit::webrtc::audio_source::RtcAudioSource::Native(n) => Some(n),
+                _ => None,
+            }
+        });
+        let _ = AudioSourceOptions::default(); // keep import clean if unused on some targets
+
         let inner = Arc::new(Mutex::new(MeshInner {
             engine: params.engine,
             transport_mode: params.transport_mode,
@@ -213,6 +251,14 @@ impl TurnMeshEngine {
             ice_policy,
             raw_key,
             pcf: PeerConnectionFactory::default(),
+            platform_audio,
+            mic_source,
+            cam_worker: None,
+            cam_source: None,
+            cam_device_id: None,
+            screen_worker: None,
+            screen_source: None,
+            remote_video_tasks: Arc::new(Mutex::new(HashMap::new())),
             peers: HashMap::new(),
             ws_tx: ws_out_tx,
             events_tx: events_tx.clone(),
@@ -475,6 +521,9 @@ async fn ensure_mesh_peer(
         let polite = st.local_id < peer_id;
         let mut dc_opt = None;
 
+        let mut audio_sender: Option<RtpSender> = None;
+        let mut video_sender: Option<RtpSender> = None;
+
         if !polite {
             // Fixed m= order (0=audio, 1=video, 2=application) matches turn-room.js.
             let tx_init = RtpTransceiverInit {
@@ -482,8 +531,31 @@ async fn ensure_mesh_peer(
                 stream_ids: Vec::new(),
                 send_encodings: Vec::new(),
             };
-            let _ = pc.add_transceiver_for_media(MediaType::Audio, tx_init.clone());
-            let _ = pc.add_transceiver_for_media(MediaType::Video, tx_init);
+            if let Ok(atx) = pc.add_transceiver_for_media(MediaType::Audio, tx_init.clone()) {
+                let s = atx.sender();
+                if st.mic_enabled {
+                    if let Some(ref msrc) = st.mic_source {
+                        let t = st.pcf.create_audio_track("local-mic", msrc.clone());
+                        let _ = s.set_track(Some(MediaStreamTrack::Audio(t)));
+                    }
+                }
+                audio_sender = Some(s);
+            }
+            if let Ok(vtx) = pc.add_transceiver_for_media(MediaType::Video, tx_init) {
+                let s = vtx.sender();
+                if st.screen_enabled {
+                    if let Some(ref ssrc) = st.screen_source {
+                        let t = st.pcf.create_video_track("local-screen", ssrc.clone());
+                        let _ = s.set_track(Some(MediaStreamTrack::Video(t)));
+                    }
+                } else if st.cam_enabled {
+                    if let Some(ref csrc) = st.cam_source {
+                        let t = st.pcf.create_video_track("local-cam", csrc.clone());
+                        let _ = s.set_track(Some(MediaStreamTrack::Video(t)));
+                    }
+                }
+                video_sender = Some(s);
+            }
             if let Ok(dc) = pc.create_data_channel(
                 "e2ee-data",
                 DataChannelInit {
@@ -497,6 +569,50 @@ async fn ensure_mesh_peer(
                 dc_opt = Some(dc);
             }
         }
+
+        // Decode remote video frames arriving from this peer into the binary frame mailbox.
+        let rvt_on_track = st.remote_video_tasks.clone();
+        let pid_track = peer_id.clone();
+        let tx_track = st.events_tx.clone();
+        pc.on_track(Some(Box::new(move |ev| {
+            if let MediaStreamTrack::Video(vtrack) = ev.track {
+                let sk = format!("{pid_track}:camera");
+                let tx_v = tx_track.clone();
+                let pid_v = pid_track.clone();
+                let rvt_c = rvt_on_track.clone();
+                tokio::spawn(async move {
+                    let jh = tokio::spawn(async move {
+                        let mut stream = NativeVideoStream::new(vtrack);
+                        let mut last_dims = (0u32, 0u32);
+                        let sk_inner = format!("{pid_v}:camera");
+                        while let Some(frame) = stream.next().await {
+                            let (w, h, rgba) = video_frames::video_buffer_to_rgba_scaled(
+                                frame.buffer.as_ref(),
+                                640,
+                                360,
+                            );
+                            video_frames::put_rgba_frame(&sk_inner, w, h, rgba);
+                            if (w, h) != last_dims {
+                                last_dims = (w, h);
+                                let _ = tx_v
+                                    .send(MediaEvent::VideoTextureBound {
+                                        identity: pid_v.clone(),
+                                        source: "camera".into(),
+                                        texture_id: 0,
+                                        width: w,
+                                        height: h,
+                                    })
+                                    .await;
+                            }
+                        }
+                        video_frames::remove_stream(&sk_inner);
+                    });
+                    if let Some(prev) = rvt_c.lock().await.insert(sk, jh) {
+                        prev.abort();
+                    }
+                });
+            }
+        })));
 
         let inner_cand = inner.clone();
         let pid_cand = peer_id.clone();
@@ -562,6 +678,8 @@ async fn ensure_mesh_peer(
             MeshPeer {
                 pc: pc.clone(),
                 dc: dc_opt,
+                audio_sender,
+                video_sender,
                 polite,
                 pending_ice: Vec::new(),
                 reported_ice_error: false,
@@ -688,10 +806,49 @@ async fn handle_mesh_signal(inner: Arc<Mutex<MeshInner>>, from: String, data: Va
         }
 
         if sdp_type == SdpType::Offer {
-            // Ensure negotiated DataChannel exists on answerer side.
+            // Capture transceivers created by the remote offer on the polite answerer side
+            // so local mic/cam/screen toggles publish properly in both directions.
+            let transceivers = pc.transceivers();
             {
                 let mut st = inner.lock().await;
+                let pcf = st.pcf.clone();
+                let mic_enabled = st.mic_enabled;
+                let mic_src = st.mic_source.clone();
+                let screen_enabled = st.screen_enabled;
+                let screen_src = st.screen_source.clone();
+                let cam_enabled = st.cam_enabled;
+                let cam_src = st.cam_source.clone();
                 if let Some(p) = st.peers.get_mut(&from) {
+                    for tx in transceivers {
+                        let sender = tx.sender();
+                        match tx.receiver().track() {
+                            Some(MediaStreamTrack::Audio(_)) if p.audio_sender.is_none() => {
+                                if mic_enabled {
+                                    if let Some(ref msrc) = mic_src {
+                                        let t = pcf.create_audio_track("local-mic", msrc.clone());
+                                        let _ = sender.set_track(Some(MediaStreamTrack::Audio(t)));
+                                    }
+                                }
+                                p.audio_sender = Some(sender);
+                            }
+                            Some(MediaStreamTrack::Video(_)) if p.video_sender.is_none() => {
+                                if screen_enabled {
+                                    if let Some(ref ssrc) = screen_src {
+                                        let t = pcf.create_video_track("local-screen", ssrc.clone());
+                                        let _ = sender.set_track(Some(MediaStreamTrack::Video(t)));
+                                    }
+                                } else if cam_enabled {
+                                    if let Some(ref csrc) = cam_src {
+                                        let t = pcf.create_video_track("local-cam", csrc.clone());
+                                        let _ = sender.set_track(Some(MediaStreamTrack::Video(t)));
+                                    }
+                                }
+                                p.video_sender = Some(sender);
+                            }
+                            _ => {}
+                        }
+                    }
+                    // Ensure negotiated DataChannel exists on answerer side.
                     if p.dc.is_none() {
                         if let Ok(dc) = p.pc.create_data_channel(
                             "e2ee-data",
@@ -774,27 +931,192 @@ impl RtcEngine for TurnMeshEngine {
     async fn set_mic(&self, enabled: bool) -> Result<(), MediaError> {
         let mut st = self.inner.lock().await;
         st.mic_enabled = enabled;
+        if let Some(ref audio) = st.platform_audio {
+            if enabled {
+                let _ = audio.start_recording();
+            } else {
+                let _ = audio.stop_recording();
+            }
+        }
+        let mic_src = st.mic_source.clone();
+        let pcf = st.pcf.clone();
+        let senders: Vec<RtpSender> = st
+            .peers
+            .values()
+            .filter_map(|p| p.audio_sender.clone())
+            .collect();
+        for sender in senders {
+            if enabled {
+                if let Some(ref src) = mic_src {
+                    let track = pcf.create_audio_track("local-mic", src.clone());
+                    let _ = sender.set_track(Some(MediaStreamTrack::Audio(track)));
+                }
+            } else {
+                let _ = sender.set_track(None);
+            }
+        }
         st.broadcast_meta(None);
         Ok(())
     }
 
     async fn set_cam(&self, enabled: bool) -> Result<(), MediaError> {
         let mut st = self.inner.lock().await;
-        st.cam_enabled = enabled;
+        if enabled {
+            if st.cam_worker.is_none() {
+                let vsrc = NativeVideoSource::new(VideoResolution { width: 1280, height: 720 }, false);
+                let worker = CameraCaptureWorker::start(
+                    st.cam_device_id.clone(),
+                    vsrc.clone(),
+                    "local:camera".into(),
+                )
+                .map_err(MediaError::ConnectFailed)?;
+                st.cam_worker = Some(worker);
+                st.cam_source = Some(vsrc);
+            }
+            st.cam_enabled = true;
+            if !st.screen_enabled {
+                if let Some(ref csrc) = st.cam_source {
+                    let pcf = st.pcf.clone();
+                    let senders: Vec<RtpSender> = st
+                        .peers
+                        .values()
+                        .filter_map(|p| p.video_sender.clone())
+                        .collect();
+                    for sender in senders {
+                        let track = pcf.create_video_track("local-cam", csrc.clone());
+                        let _ = sender.set_track(Some(MediaStreamTrack::Video(track)));
+                    }
+                }
+            }
+        } else {
+            if let Some(worker) = st.cam_worker.take() {
+                worker.stop();
+            }
+            st.cam_source = None;
+            st.cam_enabled = false;
+            video_frames::remove_stream("local:camera");
+            if !st.screen_enabled {
+                for p in st.peers.values() {
+                    if let Some(ref sender) = p.video_sender {
+                        let _ = sender.set_track(None);
+                    }
+                }
+            }
+        }
         st.broadcast_meta(None);
+        Ok(())
+    }
+
+    async fn set_cam_device(&self, device_id: &str) -> Result<(), MediaError> {
+        let clean = device_id.trim();
+        let next = if clean.is_empty() || clean == "default" {
+            None
+        } else {
+            Some(clean.to_string())
+        };
+        let was_enabled = {
+            let mut st = self.inner.lock().await;
+            st.cam_device_id = next;
+            st.cam_enabled
+        };
+        if was_enabled {
+            self.set_cam(false).await?;
+            self.set_cam(true).await?;
+        }
+        Ok(())
+    }
+
+    async fn set_audio_device(&self, kind: &str, device_id: &str) -> Result<(), MediaError> {
+        let clean = device_id.trim();
+        let st = self.inner.lock().await;
+        let Some(ref audio) = st.platform_audio else {
+            return Ok(());
+        };
+        if kind == "input" || kind == "audioinput" {
+            let norm = clean.strip_prefix("winmm-in:").unwrap_or(clean);
+            let res = if norm.is_empty() || norm == "default" {
+                audio.switch_recording_device_by_index(0)
+            } else if let Ok(idx) = norm.parse::<usize>() {
+                audio.switch_recording_device_by_index(idx)
+            } else {
+                audio.switch_recording_device(&RecordingDeviceId::from_unchecked_guid(norm))
+            };
+            res.map_err(|e| MediaError::InvalidConfig(format!("Microphone switch failed: {e}")))?;
+        } else if kind == "output" || kind == "audiooutput" {
+            let norm = clean.strip_prefix("winmm-out:").unwrap_or(clean);
+            let res = if norm.is_empty() || norm == "default" {
+                audio.switch_playout_device_by_index(0)
+            } else if let Ok(idx) = norm.parse::<usize>() {
+                audio.switch_playout_device_by_index(idx)
+            } else {
+                audio.switch_playout_device(&PlayoutDeviceId::from_unchecked_guid(norm))
+            };
+            res.map_err(|e| MediaError::InvalidConfig(format!("Speaker switch failed: {e}")))?;
+        }
         Ok(())
     }
 
     async fn set_screen_share(
         &self,
         enabled: bool,
-        _source_id: Option<String>,
+        source_id: Option<String>,
         quality: ScreenQuality,
         _include_audio: bool,
     ) -> Result<(), MediaError> {
         let mut st = self.inner.lock().await;
-        st.screen_enabled = enabled;
         st.screen_quality = quality;
+        if enabled {
+            if let Some(old) = st.screen_worker.take() {
+                old.stop();
+            }
+            let preset = quality.preset();
+            let vsrc = NativeVideoSource::new(
+                VideoResolution {
+                    width: preset.width,
+                    height: preset.height,
+                },
+                true,
+            );
+            let worker = ScreenCaptureWorker::start(
+                source_id,
+                quality,
+                vsrc.clone(),
+                "local:screen_share".into(),
+            )
+            .map_err(MediaError::ConnectFailed)?;
+            st.screen_worker = Some(worker);
+            st.screen_source = Some(vsrc.clone());
+            st.screen_enabled = true;
+            let pcf = st.pcf.clone();
+            for p in st.peers.values() {
+                if let Some(ref sender) = p.video_sender {
+                    let track = pcf.create_video_track("local-screen", vsrc.clone());
+                    let _ = sender.set_track(Some(MediaStreamTrack::Video(track)));
+                }
+            }
+        } else {
+            if let Some(worker) = st.screen_worker.take() {
+                worker.stop();
+            }
+            st.screen_source = None;
+            st.screen_enabled = false;
+            video_frames::remove_stream("local:screen_share");
+            let cam_src = st.cam_source.clone();
+            let cam_on = st.cam_enabled;
+            let pcf = st.pcf.clone();
+            for p in st.peers.values() {
+                if let Some(ref sender) = p.video_sender {
+                    if cam_on {
+                        if let Some(ref cs) = cam_src {
+                            let track = pcf.create_video_track("local-cam", cs.clone());
+                            let _ = sender.set_track(Some(MediaStreamTrack::Video(track)));
+                            continue;
+                        }
+                    }
+                    let _ = sender.set_track(None);
+                }
+            }
+        }
         st.broadcast_meta(None);
         Ok(())
     }
@@ -807,7 +1129,11 @@ impl RtcEngine for TurnMeshEngine {
     }
 
     async fn set_screen_quality(&self, quality: ScreenQuality) -> Result<(), MediaError> {
-        self.inner.lock().await.screen_quality = quality;
+        let mut st = self.inner.lock().await;
+        st.screen_quality = quality;
+        if let Some(ref worker) = st.screen_worker {
+            worker.set_quality(quality);
+        }
         Ok(())
     }
 
@@ -838,8 +1164,14 @@ impl RtcEngine for TurnMeshEngine {
     }
 
     async fn get_stats(&self) -> Result<MediaStatsSnapshot, MediaError> {
-        let st = self.inner.lock().await;
-        let tier = get_bitrate_tier(self.transport_mode, 1 + st.peers.len());
+        let (pcs, peer_count) = {
+            let st = self.inner.lock().await;
+            (
+                st.peers.values().map(|p| p.pc.clone()).collect::<Vec<_>>(),
+                1 + st.peers.len(),
+            )
+        };
+        let tier = get_bitrate_tier(self.transport_mode, peer_count);
         let mode_str = match self.transport_mode {
             TransportMode::Auto => "auto",
             TransportMode::Tcp => "tcp",
@@ -852,20 +1184,71 @@ impl RtcEngine for TurnMeshEngine {
             (_, TransportMode::Tcp) => "TURN TCP",
             (_, TransportMode::Auto) => "TURN UDP",
         };
+
+        let mut rtt_ms: Option<u32> = None;
+        let mut packets_recv: u64 = 0;
+        let mut packets_lost: u64 = 0;
+        for pc in pcs {
+            if let Ok(stats) = pc.get_stats().await {
+                for s in stats {
+                    match s {
+                        RtcStats::CandidatePair(cp) => {
+                            if cp.candidate_pair.state == Some(IceCandidatePairState::Succeeded)
+                                || cp.candidate_pair.nominated
+                            {
+                                let ms = (cp.candidate_pair.current_round_trip_time * 1000.0).round();
+                                if ms > 0.0 && ms < 30_000.0 {
+                                    rtt_ms = Some(rtt_ms.map_or(ms as u32, |prev| prev.max(ms as u32)));
+                                }
+                            }
+                        }
+                        RtcStats::InboundRtp(i) => {
+                            packets_recv = packets_recv.saturating_add(i.received.packets_received);
+                            if i.received.packets_lost > 0 {
+                                packets_lost = packets_lost.saturating_add(i.received.packets_lost as u64);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let total = packets_recv + packets_lost;
+        let loss_pct = if total > 0 {
+            (packets_lost as f64 * 100.0) / total as f64
+        } else {
+            0.0
+        };
+
         Ok(MediaStatsSnapshot {
-            rtt_ms: None,
+            rtt_ms,
             transport_label: label.into(),
             selected_mode: mode_str.into(),
             engine: eng_str.into(),
             cipher: self.key_size.label().into(),
-            packet_loss_pct: 0.0,
+            packet_loss_pct: (loss_pct * 10.0).round() / 10.0,
             uplink_kbps: (tier.max_bitrate as f64) / 1000.0,
-            downlink_kbps: ((tier.max_bitrate * st.peers.len().max(1) as u64) as f64) / 1000.0,
+            downlink_kbps: ((tier.max_bitrate * peer_count.saturating_sub(1).max(1) as u64) as f64) / 1000.0,
         })
     }
 
     async fn disconnect(&self) -> Result<(), MediaError> {
         let mut st = self.inner.lock().await;
+        if let Some(worker) = st.cam_worker.take() {
+            worker.stop();
+        }
+        if let Some(worker) = st.screen_worker.take() {
+            worker.stop();
+        }
+        st.cam_source = None;
+        st.screen_source = None;
+        for (_, h) in st.remote_video_tasks.lock().await.drain() {
+            h.abort();
+        }
+        video_frames::clear_streams(true);
+        if let Some(audio) = st.platform_audio.take() {
+            let _ = audio.stop_recording();
+        }
         st.ws_send(json!({ "t": "bye" }));
         for (_, p) in st.peers.drain() {
             if let Some(dc) = p.dc {

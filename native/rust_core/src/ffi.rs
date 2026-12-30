@@ -120,6 +120,7 @@ struct CoreState {
     room_keys: Mutex<std::collections::HashMap<String, String>>,
     media_engine: Mutex<Option<Arc<dyn RtcEngine>>>,
     media_prefs: Mutex<MediaPrefs>,
+    lobby_cam_worker: Mutex<Option<(crate::capture::stream::CameraCaptureWorker, livekit::webrtc::video_source::native::NativeVideoSource)>>,
     escalation_ctx: Mutex<Option<EscalationContext>>,
     last_two: Arc<Mutex<LastTwoTracker>>,
 }
@@ -148,6 +149,7 @@ fn core() -> &'static CoreState {
             room_keys: Mutex::new(std::collections::HashMap::new()),
             media_engine: Mutex::new(None),
             media_prefs: Mutex::new(MediaPrefs::default()),
+            lobby_cam_worker: Mutex::new(None),
             escalation_ctx: Mutex::new(None),
             last_two: Arc::new(Mutex::new(LastTwoTracker::new(true))),
         }
@@ -1175,7 +1177,13 @@ fn dispatch(req: Value) -> Result<Value, String> {
                 )
             };
 
-            // Apply selected audio devices before starting initial capture so Lobby choice takes effect.
+            // Release any pre-call Lobby camera preview so the OS device isn't locked on call start.
+            if let Some((worker, _)) = c.lobby_cam_worker.lock().unwrap().take() {
+                worker.stop();
+                crate::media::video_frames::remove_stream("local:camera");
+            }
+
+            // Apply selected audio/video devices before starting initial capture so Lobby choice takes effect.
             if let Some(mic_id) = req["micDeviceId"].as_str().map(str::trim).filter(|s| !s.is_empty() && *s != "default") {
                 if let Err(e) = c.runtime.block_on(eng.set_audio_device("input", mic_id)) {
                     log::warn!("Initial mic device switch failed ({mic_id}): {e}");
@@ -1186,10 +1194,16 @@ fn dispatch(req: Value) -> Result<Value, String> {
                     log::warn!("Initial speaker device switch failed ({spk_id}): {e}");
                 }
             }
+            if let Some(cam_id) = req["camDeviceId"].as_str().map(str::trim).filter(|s| !s.is_empty() && *s != "default") {
+                let _ = c.runtime.block_on(eng.set_cam_device(cam_id));
+            }
 
-            // Apply initial microphone state so real audio publishes immediately on join!
+            // Apply initial microphone & camera state so real A/V publishes immediately on join!
             if want_mic {
                 let _ = c.runtime.block_on(eng.set_mic(true));
+            }
+            if req["cam"].as_bool().unwrap_or(false) {
+                let _ = c.runtime.block_on(eng.set_cam(true));
             }
 
             c.last_two
@@ -1302,6 +1316,54 @@ fn dispatch(req: Value) -> Result<Value, String> {
                     .map_err(|e| e.to_string())?;
             }
             Ok(json!({ "ok": true, "kind": kind, "deviceId": dev_id }))
+        }
+        "media.set_cam_device" => {
+            let dev_id = req["deviceId"].as_str().unwrap_or("default");
+            if let Some(eng) = c.media_engine.lock().unwrap().clone() {
+                c.runtime
+                    .block_on(eng.set_cam_device(dev_id))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(json!({ "ok": true, "deviceId": dev_id }))
+        }
+        "media.start_local_preview" => {
+            if let Some((old, _)) = c.lobby_cam_worker.lock().unwrap().take() {
+                old.stop();
+            }
+            let dev_id = req["deviceId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "default")
+                .map(str::to_string);
+            let _guard = c.runtime.enter();
+            let vsrc = livekit::webrtc::video_source::native::NativeVideoSource::new(
+                livekit::webrtc::video_source::VideoResolution {
+                    width: 640,
+                    height: 360,
+                },
+                false,
+            );
+            let worker = crate::capture::stream::CameraCaptureWorker::start(
+                dev_id,
+                vsrc.clone(),
+                "local:camera".into(),
+            )?;
+            *c.lobby_cam_worker.lock().unwrap() = Some((worker, vsrc));
+            Ok(json!({ "ok": true, "streamKey": "local:camera" }))
+        }
+        "media.stop_local_preview" => {
+            if let Some((worker, _)) = c.lobby_cam_worker.lock().unwrap().take() {
+                worker.stop();
+            }
+            crate::media::video_frames::remove_stream("local:camera");
+            Ok(json!({ "ok": true }))
+        }
+        "media.list_video_streams" => {
+            let streams: Vec<Value> = crate::media::video_frames::list_streams()
+                .into_iter()
+                .map(|(k, seq, w, h)| json!({ "key": k, "seq": seq, "width": w, "height": h }))
+                .collect();
+            Ok(json!({ "streams": streams }))
         }
         "media.set_mic" => {
             let enabled = req["enabled"].as_bool().unwrap_or(true);
@@ -1524,6 +1586,65 @@ pub extern "C" fn sezar_core_free_string(ptr: *mut c_char) {
     }
 }
 
+/// Copies the latest RGBA8888 frame for `stream_key` if its monotonic `seq > min_seq`.
+/// Return values:
+/// - `1`: new frame copied into `dst_rgba` (`out_seq`, `out_w`, `out_h` populated)
+/// - `0`: no frame or unchanged since `min_seq`
+/// - `-1`: `dst_cap` too small (`out_w`, `out_h` set to required dimensions)
+#[no_mangle]
+pub extern "C" fn sezar_core_copy_video_frame(
+    stream_key: *const c_char,
+    min_seq: u64,
+    dst_rgba: *mut u8,
+    dst_cap: usize,
+    out_seq: *mut u64,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> i32 {
+    let res = std::panic::catch_unwind(|| {
+        if stream_key.is_null() {
+            return 0;
+        }
+        let Ok(key) = unsafe { CStr::from_ptr(stream_key) }.to_str() else {
+            return 0;
+        };
+        if dst_rgba.is_null() || dst_cap == 0 {
+            return match crate::media::video_frames::get_frame_info(key) {
+                Some((seq, w, h)) if seq > min_seq => {
+                    unsafe {
+                        if !out_seq.is_null() { *out_seq = seq; }
+                        if !out_w.is_null() { *out_w = w; }
+                        if !out_h.is_null() { *out_h = h; }
+                    }
+                    -1
+                }
+                _ => 0,
+            };
+        }
+        let dst = unsafe { std::slice::from_raw_parts_mut(dst_rgba, dst_cap) };
+        match crate::media::video_frames::copy_frame_if_newer(key, min_seq, dst) {
+            Ok(Some((seq, w, h))) => {
+                unsafe {
+                    if !out_seq.is_null() { *out_seq = seq; }
+                    if !out_w.is_null() { *out_w = w; }
+                    if !out_h.is_null() { *out_h = h; }
+                }
+                1
+            }
+            Ok(None) => 0,
+            Err((seq, w, h, _needed)) => {
+                unsafe {
+                    if !out_seq.is_null() { *out_seq = seq; }
+                    if !out_w.is_null() { *out_w = w; }
+                    if !out_h.is_null() { *out_h = h; }
+                }
+                -1
+            }
+        }
+    });
+    res.unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1538,5 +1659,35 @@ mod tests {
         let parsed: Value = serde_json::from_str(&out_str).unwrap();
         assert_eq!(parsed["ok"], true);
         assert!(parsed["data"]["passphrase"].as_str().unwrap().len() >= 24);
+    }
+
+    #[test]
+    fn ffi_copies_binary_video_frame_and_reports_resize() {
+        let key = "ffi_unit_cam";
+        crate::media::video_frames::put_rgba_frame(key, 2, 2, vec![10u8; 16]);
+        let ckey = CString::new(key).unwrap();
+        let mut seq = 0u64;
+        let mut w = 0u32;
+        let mut h = 0u32;
+
+        // First probe with null buffer reports required dimensions (-1)
+        assert_eq!(
+            sezar_core_copy_video_frame(ckey.as_ptr(), 0, std::ptr::null_mut(), 0, &mut seq, &mut w, &mut h),
+            -1
+        );
+        assert_eq!((w, h), (2, 2));
+
+        let mut buf = [0u8; 16];
+        assert_eq!(
+            sezar_core_copy_video_frame(ckey.as_ptr(), 0, buf.as_mut_ptr(), buf.len(), &mut seq, &mut w, &mut h),
+            1
+        );
+        assert_eq!(&buf[0..4], &[10, 10, 10, 10]);
+        // Same sequence returns 0 (no redundant copy)
+        assert_eq!(
+            sezar_core_copy_video_frame(ckey.as_ptr(), seq, buf.as_mut_ptr(), buf.len(), &mut seq, &mut w, &mut h),
+            0
+        );
+        crate::media::video_frames::remove_stream(key);
     }
 }

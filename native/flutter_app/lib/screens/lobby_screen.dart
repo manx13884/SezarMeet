@@ -19,6 +19,7 @@ import '../widgets/sezar_icon.dart';
 import '../widgets/sezar_select.dart';
 import '../widgets/sezar_titlebar.dart';
 import '../widgets/sezar_toast.dart';
+import '../widgets/sezar_video_view.dart';
 import 'room_screen.dart';
 
 class LobbyUser {
@@ -181,10 +182,21 @@ class _LobbyScreenState extends State<LobbyScreen> {
         _loadDevices();
       }
     }
+
+    final dl = SezarWindowChannel.initialDeepLink;
+    if (dl != null && dl.isNotEmpty) {
+      SezarWindowChannel.initialDeepLink = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyInviteUrl(dl);
+      });
+    }
   }
 
   @override
   void dispose() {
+    if (_bridge.isAvailable && _activeRoom == null && _camOn) {
+      _bridge.call('media.stop_local_preview');
+    }
     _evSub?.cancel();
     _outgoingTimer?.cancel();
     _serverCtrl.dispose();
@@ -401,10 +413,15 @@ class _LobbyScreenState extends State<LobbyScreen> {
         );
         SezarSfx.play('chatPop');
       case 'call:ring':
+        final incoming = IncomingCallData.fromEvent(ev);
         setState(() {
           _answeringCall = false;
-          _incomingCall = IncomingCallData.fromEvent(ev);
+          _incomingCall = incoming;
         });
+        SezarWindowChannel.showNotification(
+          incoming.video ? 'Incoming Video Call' : 'Incoming Voice Call',
+          '${incoming.callerName} is calling you…',
+        );
       case 'call:cancel':
       case 'call:missed':
         if (_incomingCall?.callId == ev['callId']) {
@@ -794,6 +811,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
       'cam': video || _camOn,
       'micDeviceId': _selectedMic,
       'speakerDeviceId': _selectedSpeaker,
+      'camDeviceId': _selectedCam,
       if (password.isNotEmpty) 'password': password,
       if (inviteToken.isNotEmpty) 'inviteToken': inviteToken,
     });
@@ -1394,28 +1412,62 @@ class _LobbyScreenState extends State<LobbyScreen> {
                 border: Border.all(color: c.borderSubtle),
               ),
               child: Stack(
+                fit: StackFit.expand,
                 alignment: Alignment.center,
                 children: [
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const SezarIcon('ui_09_preview-placeholder', size: 32, color: Color(0xFF94A3B8)),
-                      const SizedBox(height: 6),
-                      Text(
-                        _camOn ? 'Camera ready' : 'Camera is off',
-                        style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11.5),
+                  if (_camOn && _bridge.isAvailable)
+                    SezarVideoView(
+                      bridge: _bridge,
+                      streamKey: 'local:camera',
+                      mirror: true,
+                      placeholder: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: const [
+                            SezarIcon('ui_11_preview-cam-btn', size: 32, color: Color(0xFF94A3B8)),
+                            SizedBox(height: 6),
+                            Text('Camera ready', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11.5)),
+                          ],
+                        ),
                       ),
-                    ],
-                  ),
+                    )
+                  else
+                    Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const SezarIcon('ui_09_preview-placeholder', size: 32, color: Color(0xFF94A3B8)),
+                          const SizedBox(height: 6),
+                          Text(
+                            _camOn ? 'Camera ready' : 'Camera is off',
+                            style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11.5),
+                          ),
+                        ],
+                      ),
+                    ),
                   Positioned(
                     bottom: 12,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _roundMediaBtn(c, _micOn ? 'ui_10_preview-mic-btn' : 'tile_mic_off', _micOn, () => setState(() => _micOn = !_micOn)),
-                        const SizedBox(width: 8),
-                        _roundMediaBtn(c, _camOn ? 'ui_11_preview-cam-btn' : 'ui_09_preview-placeholder', _camOn, () => setState(() => _camOn = !_camOn)),
-                      ],
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _roundMediaBtn(c, _micOn ? 'ui_10_preview-mic-btn' : 'tile_mic_off', _micOn, () => setState(() => _micOn = !_micOn)),
+                          const SizedBox(width: 8),
+                          _roundMediaBtn(c, _camOn ? 'ui_11_preview-cam-btn' : 'ui_09_preview-placeholder', _camOn, () {
+                            final next = !_camOn;
+                            setState(() => _camOn = next);
+                            if (_bridge.isAvailable) {
+                              if (next) {
+                                _bridge.call('media.start_local_preview', {'deviceId': _selectedCam});
+                              } else {
+                                _bridge.call('media.stop_local_preview');
+                              }
+                            }
+                          }),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -1457,6 +1509,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
                       onChanged: (v) {
                         setState(() => _selectedCam = v);
                         _persistPrefs();
+                        if (_camOn && _bridge.isAvailable) {
+                          _bridge.call('media.start_local_preview', {'deviceId': v});
+                        }
                       },
                     ),
                   ],
@@ -1920,15 +1975,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
     );
   }
 
-  Future<void> _pasteInviteLink() async {
-    final data = await Clipboard.getData('text/plain');
-    final raw = data?.text?.trim() ?? '';
-    if (raw.isEmpty || !mounted) {
-      if (mounted) showSezarToast(context, 'Clipboard is empty.', kind: SezarToastKind.info);
-      return;
-    }
+  void _applyInviteUrl(String raw) {
     try {
-      final uri = Uri.parse(raw);
+      final uri = Uri.parse(raw.trim());
       final room = uri.queryParameters['room']?.trim() ?? '';
       final inviteTok = (uri.queryParameters['invite'] ?? uri.queryParameters['token'] ?? '').trim();
       String key = uri.queryParameters['k']?.trim() ?? '';
@@ -1937,10 +1986,11 @@ class _LobbyScreenState extends State<LobbyScreen> {
         key = frag['k']?.trim() ?? '';
       }
       if (room.isEmpty && key.isEmpty && inviteTok.isEmpty) {
-        showSezarToast(context, 'No invite parameters found in clipboard.', kind: SezarToastKind.err);
+        showSezarToast(context, 'No invite parameters found in link.', kind: SezarToastKind.err);
         return;
       }
       setState(() {
+        _authTab = 'guest';
         if (room.isNotEmpty) _guestRoomCtrl.text = room;
         if (key.isNotEmpty) _guestKeyCtrl.text = key;
         _inviteToken = inviteTok;
@@ -1954,6 +2004,16 @@ class _LobbyScreenState extends State<LobbyScreen> {
     } catch (_) {
       showSezarToast(context, 'Invalid invite link format.', kind: SezarToastKind.err);
     }
+  }
+
+  Future<void> _pasteInviteLink() async {
+    final data = await Clipboard.getData('text/plain');
+    final raw = data?.text?.trim() ?? '';
+    if (raw.isEmpty || !mounted) {
+      if (mounted) showSezarToast(context, 'Clipboard is empty.', kind: SezarToastKind.info);
+      return;
+    }
+    _applyInviteUrl(raw);
   }
 
   Future<void> _rotateGuestKey() async {

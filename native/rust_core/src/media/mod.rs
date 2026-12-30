@@ -15,6 +15,7 @@ pub mod last_two_hangup;
 pub mod livekit_adapter;
 pub mod transport;
 pub mod turn_mesh_adapter;
+pub mod video_frames;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -185,6 +186,9 @@ pub trait RtcEngine: Send + Sync {
     async fn set_desktop_audio(&self, enabled: bool, volume: f32) -> Result<(), MediaError>;
     async fn set_screen_quality(&self, quality: crate::capture::ScreenQuality) -> Result<(), MediaError>;
     async fn set_audio_device(&self, _kind: &str, _device_id: &str) -> Result<(), MediaError> {
+        Ok(())
+    }
+    async fn set_cam_device(&self, _device_id: &str) -> Result<(), MediaError> {
         Ok(())
     }
     async fn publish_data(&self, payload: Vec<u8>) -> Result<(), MediaError>;

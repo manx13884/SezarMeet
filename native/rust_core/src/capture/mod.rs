@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod linux;
+pub mod stream;
 pub mod windows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

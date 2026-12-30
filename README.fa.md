@@ -370,6 +370,7 @@ docker exec -it webinar-lk-web node scripts/admin.js revoke-invite <INVITE_ID>
 | **راستی‌آزمایی** | 🔍 چک‌سام | `SHA256SUMS.txt` / `SHA256SUMS-native.txt` | بررسی سلامت فایل‌ها |
 
 **میانبرهای سریع دسکتاپ:** `Ctrl+Shift+M` (میوت میکروفون) ‏· `Ctrl+Shift+V` (قطع/وصل دوربین) · نگه‌داشتن `Space` (‏Push-to-Talk هنگام میوت).
+**وضعیت نسخه بومی (‏Rust + Flutter)‏:** ضبط و نمایش زنده دوربین و اشتراک صفحه (در هر دو موتور `LiveKit` و `TURN/P2P`‏)، آمار واقعی `get_stats()`‏، لوپ‌بک صدای دسکتاپ روی لینوکس (`parec`)‏، آیکون Tray با منو، نوتیفیکیشن دسکتاپ و بازشدن خودکار لینک‌های `sezarmeet://` پیاده‌سازی شده‌اند *(محدودیت‌های باقی‌مانده: ارسال PCM لوپ‌بک WASAPI روی ویندوز و میانبر سراسری خارج از فوکوس روی لینوکس هنوز پیاده‌سازی نشده‌اند؛ دوربین لینوکس نیازمند `ffmpeg` است)*.
 **راهنمای بیلد از سورس:** [desktop/README.md](desktop/README.md) · [native/flutter_app/README.md](native/flutter_app/README.md)
 
 ---

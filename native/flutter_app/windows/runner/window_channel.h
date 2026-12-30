@@ -10,6 +10,12 @@ namespace sezarmeet {
 /// actions (minimize, maximize/restore, close, drag, maximize state notifications).
 void RegisterWindowChannel(flutter::FlutterEngine* engine, HWND hwnd);
 
+/// Handles WM_HOTKEY (Ctrl+Shift+M/V) and tray icon messages; returns true if consumed.
+bool HandleTrayAndHotkeyMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+
+/// Cleans up tray icon and global hotkeys on window destruction.
+void ShutdownWindowChannel(HWND hwnd);
+
 /// Emits updated maximize state to Dart when the window is resized/restored/maximized.
 void NotifyWindowMaximizeState(HWND hwnd);
 

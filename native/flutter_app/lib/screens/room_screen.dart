@@ -21,6 +21,7 @@ import '../widgets/sezar_extra_controls.dart';
 import '../widgets/sezar_icon.dart';
 import '../widgets/sezar_titlebar.dart';
 import '../widgets/sezar_toast.dart';
+import '../widgets/sezar_video_view.dart';
 import '../widgets/video_surface.dart';
 import 'chat_drawer.dart';
 
@@ -198,6 +199,7 @@ class _RoomScreenState extends State<RoomScreen> {
   late bool _screenSharing;
   late bool _screenShareSelf;
   late String _screenShareLabel;
+  String _screenShareIdentity = '';
   bool _desktopAudioOn = false;
   double _desktopAudioVol = 1.0;
   late String _screenQuality;
@@ -301,6 +303,9 @@ class _RoomScreenState extends State<RoomScreen> {
         );
 
     HardwareKeyboard.instance.addHandler(_handlePttKey);
+    SezarWindowChannel.ensureInitialized();
+    SezarWindowChannel.onGlobalShortcut = _handleOsShortcut;
+    SezarWindowChannel.onTrayAction = _handleOsShortcut;
 
     if (!_isPreviewOnly) {
       _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -312,6 +317,15 @@ class _RoomScreenState extends State<RoomScreen> {
         _statsTimer = Timer.periodic(const Duration(seconds: 4), (_) => _pollStats());
         _pollStats();
       }
+    }
+  }
+
+  void _handleOsShortcut(String action) {
+    if (!mounted) return;
+    if (action == 'toggleMic') {
+      _toggleMic();
+    } else if (action == 'toggleCam') {
+      _toggleCam();
     }
   }
 
@@ -339,6 +353,12 @@ class _RoomScreenState extends State<RoomScreen> {
 
   @override
   void dispose() {
+    if (SezarWindowChannel.onGlobalShortcut == _handleOsShortcut) {
+      SezarWindowChannel.onGlobalShortcut = null;
+    }
+    if (SezarWindowChannel.onTrayAction == _handleOsShortcut) {
+      SezarWindowChannel.onTrayAction = null;
+    }
     HardwareKeyboard.instance.removeHandler(_handlePttKey);
     _evSub?.cancel();
     _clockTimer?.cancel();
@@ -402,6 +422,7 @@ class _RoomScreenState extends State<RoomScreen> {
           if (src == 'screen_share' && id != widget.session.localIdentity) {
             _screenSharing = active && !muted;
             _screenShareSelf = false;
+            _screenShareIdentity = _screenSharing ? id : '';
             final peer = _participants.where((p) => p.identity == id).firstOrNull;
             _screenShareLabel = '${peer?.name ?? 'Participant'} is sharing';
           } else {
@@ -737,6 +758,7 @@ class _RoomScreenState extends State<RoomScreen> {
       'cam': _camOn,
       'micDeviceId': _selectedMic,
       'speakerDeviceId': _selectedSpeaker,
+      'camDeviceId': _selectedCam,
     });
     if (!mounted) return;
     if (res['ok'] != true) {
@@ -776,6 +798,12 @@ class _RoomScreenState extends State<RoomScreen> {
         }
         if (next.selectedSpeaker != _selectedSpeaker && _bridge.isAvailable && !_isPreviewOnly) {
           await _bridge.call('media.set_audio_device', {'kind': 'output', 'deviceId': next.selectedSpeaker});
+        }
+        if (next.selectedCam != _selectedCam && _bridge.isAvailable && !_isPreviewOnly) {
+          await _bridge.call('media.set_cam_device', {'deviceId': next.selectedCam});
+        }
+        if (next.osExcludeCapture != _osExclude && !_isPreviewOnly) {
+          await SezarWindowChannel.setDisplayAffinity(next.osExcludeCapture);
         }
         setState(() {
           _selectedMic = next.selectedMic;
@@ -1474,23 +1502,37 @@ class _RoomScreenState extends State<RoomScreen> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          VideoSurface(
-            fit: BoxFit.contain,
-            fallback: Container(
-              color: const Color(0xFF0B1018),
-              alignment: Alignment.center,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SezarIcon('ui_23_dock-screen-btn', size: 42, color: c.textDim),
-                  const SizedBox(height: 10),
-                  Text(
-                    _screenShareLabel,
-                    style: TextStyle(color: c.textMuted, fontSize: 12.5, fontWeight: FontWeight.w500),
+          Builder(
+            builder: (_) {
+              final fallback = VideoSurface(
+                fit: BoxFit.contain,
+                fallback: Container(
+                  color: const Color(0xFF0B1018),
+                  alignment: Alignment.center,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SezarIcon('ui_23_dock-screen-btn', size: 42, color: c.textDim),
+                      const SizedBox(height: 10),
+                      Text(
+                        _screenShareLabel,
+                        style: TextStyle(color: c.textMuted, fontSize: 12.5, fontWeight: FontWeight.w500),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            ),
+                ),
+              );
+              final sk = _screenShareSelf
+                  ? 'local:screen_share'
+                  : (_screenShareIdentity.isNotEmpty ? '$_screenShareIdentity:screen_share' : '');
+              if (sk.isEmpty || !_bridge.hasVideoFrameApi || _isPreviewOnly) return fallback;
+              return SezarVideoView(
+                bridge: _bridge,
+                streamKey: sk,
+                fit: BoxFit.contain,
+                placeholder: fallback,
+              );
+            },
           ),
           if (shieldActive)
             ClipRect(
@@ -1652,6 +1694,8 @@ class _RoomScreenState extends State<RoomScreen> {
       c: c,
       p: p,
       pinned: pinned,
+      bridge: _bridge,
+      live: !_isPreviewOnly,
       onTogglePin: () => setState(() => _pinnedIdentity = pinned ? null : p.identity),
     );
   }
@@ -2252,10 +2296,16 @@ class _RoomScreenState extends State<RoomScreen> {
                 c,
                 d['label']?.toString() ?? 'Camera',
                 selected: _selectedCam == d['id']?.toString(),
-                onTap: () => setState(() {
-                  _selectedCam = d['id']?.toString() ?? 'default';
-                  _openPopover = null;
-                }),
+                onTap: () {
+                  final id = d['id']?.toString() ?? 'default';
+                  setState(() {
+                    _selectedCam = id;
+                    _openPopover = null;
+                  });
+                  if (_bridge.isAvailable && !_isPreviewOnly) {
+                    _bridge.call('media.set_cam_device', {'deviceId': id});
+                  }
+                },
               ),
         ],
       );
@@ -2370,12 +2420,16 @@ class _RoomParticipantTile extends StatefulWidget {
   final SezarColors c;
   final RoomParticipant p;
   final bool pinned;
+  final SezarCoreBridge bridge;
+  final bool live;
   final VoidCallback onTogglePin;
 
   const _RoomParticipantTile({
     required this.c,
     required this.p,
     required this.pinned,
+    required this.bridge,
+    required this.live,
     required this.onTogglePin,
   });
 
@@ -2394,6 +2448,20 @@ class _RoomParticipantTileState extends State<_RoomParticipantTile> {
     final tileBg = c.isDark ? const Color(0xFF0A0D12) : const Color(0xFFE2E8F0);
     final fallbackBg = c.isDark ? const Color(0xFF0F141C) : const Color(0xFFEEF2F6);
     final showPin = pinned || _hovered;
+    final fallbackWidget = VideoSurface(
+      textureId: p.camOn ? p.videoTextureId : null,
+      mirror: p.isLocal,
+      fallback: Container(
+        color: fallbackBg,
+        alignment: Alignment.center,
+        child: SezarAvatar(
+          displayName: p.name,
+          size: pinned ? 76 : 50,
+          base64Data: p.avatarBase64,
+          online: !p.micMuted,
+        ),
+      ),
+    );
 
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
@@ -2411,20 +2479,16 @@ class _RoomParticipantTileState extends State<_RoomParticipantTile> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            VideoSurface(
-              textureId: p.camOn ? p.videoTextureId : null,
-              mirror: p.isLocal,
-              fallback: Container(
-                color: fallbackBg,
-                alignment: Alignment.center,
-                child: SezarAvatar(
-                  displayName: p.name,
-                  size: pinned ? 76 : 50,
-                  base64Data: p.avatarBase64,
-                  online: !p.micMuted,
-                ),
-              ),
-            ),
+            if (p.camOn && widget.live && widget.bridge.hasVideoFrameApi)
+              SezarVideoView(
+                bridge: widget.bridge,
+                streamKey: p.isLocal ? 'local:camera' : '${p.identity}:camera',
+                mirror: p.isLocal,
+                fit: BoxFit.cover,
+                placeholder: fallbackWidget,
+              )
+            else
+              fallbackWidget,
             if (p.handRaised)
               Positioned(
                 top: 6,

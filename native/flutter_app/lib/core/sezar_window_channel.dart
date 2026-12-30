@@ -6,7 +6,11 @@ import 'package:flutter/services.dart';
 /// - Linux: `linux/runner/window_channel.cc` (undecorated GTK window, drag, maximize events)
 class SezarWindowChannel {
   static const MethodChannel _channel = MethodChannel('sezarmeet/window');
+  static const MethodChannel _videoTexChannel = MethodChannel('sezarmeet/video_texture');
   static final ValueNotifier<bool> isMaximized = ValueNotifier<bool>(false);
+  static ValueChanged<String>? onGlobalShortcut;
+  static ValueChanged<String>? onTrayAction;
+  static String? initialDeepLink;
   static bool _initialized = false;
 
   static void ensureInitialized() {
@@ -15,6 +19,10 @@ class SezarWindowChannel {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'onMaximizeChanged' && call.arguments is bool) {
         isMaximized.value = call.arguments as bool;
+      } else if (call.method == 'onGlobalShortcut' && call.arguments is String) {
+        onGlobalShortcut?.call(call.arguments as String);
+      } else if (call.method == 'onTrayAction' && call.arguments is String) {
+        onTrayAction?.call(call.arguments as String);
       }
       return null;
     });
@@ -73,5 +81,28 @@ class SezarWindowChannel {
     try {
       await _channel.invokeMethod<bool>('setTitle', {'title': title});
     } catch (_) {}
+  }
+
+  static Future<bool> showNotification(String title, String body) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('showNotification', {
+        'title': title,
+        'body': body,
+      });
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> setDisplayAffinity(bool exclude) async {
+    try {
+      final ok = await _videoTexChannel.invokeMethod<bool>('setDisplayAffinity', {
+        'exclude': exclude,
+      });
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 }
