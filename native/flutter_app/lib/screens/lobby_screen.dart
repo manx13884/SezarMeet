@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../core/sezar_core_bridge.dart';
@@ -95,6 +97,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
   final TextEditingController _guestRoomCtrl = TextEditingController(text: 'team-room');
   final TextEditingController _guestNameCtrl = TextEditingController();
   final TextEditingController _guestKeyCtrl = TextEditingController();
+  final TextEditingController _guestPwCtrl = TextEditingController();
+  bool _guestAdvOpen = false;
+  String? _inviteLoadedLabel;
+  String _inviteToken = '';
 
   late SezarCoreBridge _bridge;
   StreamSubscription<Map<String, dynamic>>? _evSub;
@@ -124,6 +130,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
   bool _osExcludeCapture = false;
   bool _sfxEnabled = true;
   List<Map<String, dynamic>> _devices = const [];
+  bool _refreshingDevices = false;
   bool _micOn = true;
   bool _camOn = false;
   bool _hideGuestKey = true;
@@ -166,9 +173,13 @@ class _LobbyScreenState extends State<LobbyScreen> {
     _onlineIds = {for (final p in _peers) if (p.online) p.id};
     _bridge = widget.bridge ?? SezarCoreBridge.open();
 
-    if (_bridge.isAvailable && widget.initialUser == null && !widget.initialServerConnected) {
-      _evSub = _bridge.events.listen(_handleServerEvent);
-      _bootstrap();
+    if (_bridge.isAvailable) {
+      if (widget.initialUser == null && !widget.initialServerConnected) {
+        _evSub = _bridge.events.listen(_handleServerEvent);
+        _bootstrap();
+      } else {
+        _loadDevices();
+      }
     }
   }
 
@@ -186,6 +197,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
     _guestRoomCtrl.dispose();
     _guestNameCtrl.dispose();
     _guestKeyCtrl.dispose();
+    _guestPwCtrl.dispose();
     super.dispose();
   }
 
@@ -241,14 +253,22 @@ class _LobbyScreenState extends State<LobbyScreen> {
     });
   }
 
-  Future<void> _loadDevices() async {
-    if (!_bridge.isAvailable) return;
+  Future<List<Map<String, dynamic>>> _loadDevices() async {
+    if (!_bridge.isAvailable) return _devices;
+    if (mounted) setState(() => _refreshingDevices = true);
     final res = await _bridge.call('media.list_devices');
-    if (!mounted || res['ok'] != true) return;
+    if (!mounted) return _devices;
+    if (res['ok'] != true) {
+      setState(() => _refreshingDevices = false);
+      return _devices;
+    }
     final raw = (res['data']['devices'] as List?) ?? const [];
+    final list = raw.map((e) => (e as Map).cast<String, dynamic>()).toList();
     setState(() {
-      _devices = raw.map((e) => (e as Map).cast<String, dynamic>()).toList();
+      _devices = list;
+      _refreshingDevices = false;
     });
+    return list;
   }
 
   Future<void> _bootstrap() async {
@@ -754,6 +774,8 @@ class _LobbyScreenState extends State<LobbyScreen> {
     required String transportMode,
     required String roomKey,
     bool video = false,
+    String password = '',
+    String inviteToken = '',
   }) async {
     final displayName = _user?.displayName ?? (_guestNameCtrl.text.trim().isNotEmpty ? _guestNameCtrl.text.trim() : 'Guest');
     var effectiveKey = roomKey.isNotEmpty ? roomKey : (_roomKeysCache[roomId] ?? '');
@@ -770,6 +792,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
       'passphrase': effectiveKey,
       'mic': _micOn,
       'cam': video || _camOn,
+      'micDeviceId': _selectedMic,
+      'speakerDeviceId': _selectedSpeaker,
+      if (password.isNotEmpty) 'password': password,
+      if (inviteToken.isNotEmpty) 'inviteToken': inviteToken,
     });
     if (!mounted) return;
     if (res['ok'] != true) {
@@ -795,6 +821,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
         initialCamOn: video || _camOn,
         initialScreenQuality: _screenQuality,
         initialMirrorShield: _mirrorShield,
+        initialMicId: _selectedMic,
+        initialCamId: _selectedCam,
+        initialSpeakerId: _selectedSpeaker,
+        initialDevices: List.of(_devices),
+        signedIn: _user != null,
+        availablePeers: List.of(_peers),
       );
     });
   }
@@ -943,9 +975,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
         sfxEnabled: _sfxEnabled,
       ),
       devices: _devices,
+      onRefreshDevices: _bridge.isAvailable ? _loadDevices : null,
       signedIn: _user != null,
       userDisplayName: _user?.displayName,
       userAvatarBase64: _user?.avatarBase64,
+      onUploadAvatar: _user == null ? null : _uploadAvatar,
+      onDeleteAvatar: _user == null ? null : _deleteAvatar,
       onSave: (next) async {
         widget.onThemeModeChanged(next.themeMode);
         SezarSfx.enabled = next.sfxEnabled;
@@ -972,6 +1007,149 @@ class _LobbyScreenState extends State<LobbyScreen> {
       },
       onLogout: _logout,
     );
+  }
+
+  int _countDeviceKind(String kind) {
+    final matching = _devices.where((d) => d['kind'] == kind).toList();
+    final realCount = matching.where((d) => d['id'] != 'default').length;
+    return realCount > 0 ? realCount : matching.length;
+  }
+
+  Future<String?> _uploadAvatar() async {
+    final path = await showSezarPrompt(
+      context,
+      title: 'Upload Profile Photo',
+      message: 'Enter path to a JPEG, PNG, WebP, or GIF image (max 4 MB).',
+      hint: Platform.isWindows ? r'C:\Users\you\Pictures\avatar.png' : '/home/user/avatar.png',
+      confirmLabel: 'Upload',
+    );
+    if (path == null || path.trim().isEmpty || !mounted) return null;
+    final file = File(path.trim());
+    if (!file.existsSync()) {
+      showSezarToast(context, 'File not found.', kind: SezarToastKind.err);
+      return 'File not found.';
+    }
+    final bytes = await file.readAsBytes();
+    if (bytes.length > 4 * 1024 * 1024) {
+      if (mounted) showSezarToast(context, 'Image exceeds 4 MB limit.', kind: SezarToastKind.err);
+      return 'Image exceeds 4 MB limit.';
+    }
+    final lower = path.toLowerCase();
+    final mime = lower.endsWith('.png')
+        ? 'image/png'
+        : lower.endsWith('.webp')
+            ? 'image/webp'
+            : lower.endsWith('.gif')
+                ? 'image/gif'
+                : (lower.endsWith('.jpg') || lower.endsWith('.jpeg'))
+                    ? 'image/jpeg'
+                    : null;
+    if (mime == null) {
+      if (mounted) showSezarToast(context, 'Unsupported image format (use JPEG/PNG/WebP/GIF).', kind: SezarToastKind.err);
+      return 'Unsupported image format.';
+    }
+    final b64 = base64Encode(bytes);
+    if (_bridge.isAvailable) {
+      final res = await _bridge.call('profile.upload_avatar', {'dataBase64': b64, 'mime': mime});
+      if (!mounted) return null;
+      if (res['ok'] != true) {
+        final err = res['error']?.toString() ?? 'Upload failed.';
+        showSezarToast(context, err, kind: SezarToastKind.err);
+        return err;
+      }
+    }
+    if (mounted && _user != null) {
+      setState(() {
+        _user = LobbyUser(
+          id: _user!.id,
+          username: _user!.username,
+          displayName: _user!.displayName,
+          role: _user!.role,
+          avatarBase64: b64,
+        );
+      });
+      showSezarToast(context, 'Profile photo updated.', kind: SezarToastKind.ok);
+    }
+    return null;
+  }
+
+  Future<String?> _deleteAvatar() async {
+    if (_bridge.isAvailable) {
+      final res = await _bridge.call('profile.delete_avatar');
+      if (!mounted) return null;
+      if (res['ok'] != true) {
+        final err = res['error']?.toString() ?? 'Remove failed.';
+        showSezarToast(context, err, kind: SezarToastKind.err);
+        return err;
+      }
+    }
+    if (mounted && _user != null) {
+      setState(() {
+        _user = LobbyUser(
+          id: _user!.id,
+          username: _user!.username,
+          displayName: _user!.displayName,
+          role: _user!.role,
+          avatarBase64: null,
+        );
+      });
+      showSezarToast(context, 'Profile photo removed.', kind: SezarToastKind.info);
+    }
+    return null;
+  }
+
+  Future<void> _openAvatarMenu() async {
+    final hasPhoto = _user?.avatarBase64 != null && _user!.avatarBase64!.isNotEmpty;
+    final action = await showDialog<String>(
+      context: context,
+      barrierColor: const Color(0x99020617),
+      builder: (ctx) {
+        final c = SezarColors.of(ctx);
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          insetPadding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320),
+            child: SezarPanel(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('Profile Photo', style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 10),
+                  SezarButton(
+                    variant: SezarButtonVariant.primary,
+                    onPressed: () => Navigator.of(ctx).pop('upload'),
+                    child: const Center(child: Text('Upload photo (max 4 MB)')),
+                  ),
+                  if (hasPhoto) ...[
+                    const SizedBox(height: 8),
+                    SezarButton(
+                      variant: SezarButtonVariant.danger,
+                      onPressed: () => Navigator.of(ctx).pop('remove'),
+                      child: const Center(child: Text('Remove photo')),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  SezarButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: const Center(child: Text('Cancel')),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted) return;
+    if (action == 'upload') {
+      await _uploadAvatar();
+    } else if (action == 'remove') {
+      await _deleteAvatar();
+    }
   }
 
   Future<void> _copyRoomInvite(HubRoom room) async {
@@ -1287,17 +1465,45 @@ class _LobbyScreenState extends State<LobbyScreen> {
             ],
           ),
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
+          Row(
             children: [
-              SezarStatusChip(
-                label: 'Transport: ${_effectiveTransport == 'tls' ? 'TLS/DTLS' : (_effectiveTransport == 'tcp' ? 'TCP Only' : 'Auto (UDP Direct)')}',
-                tiny: true,
+              Expanded(
+                child: Wrap(
+                  spacing: 5,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SezarStatusChip(
+                      label: _effectiveTransport == 'tls'
+                          ? 'TLS/DTLS'
+                          : (_effectiveTransport == 'tcp' ? 'TCP Only' : 'Auto (UDP)'),
+                      tiny: true,
+                    ),
+                    if (!_webClientEnabled)
+                      const SezarStatusChip(label: 'Desktop', variant: SezarChipVariant.ok, tiny: true),
+                    SezarStatusChip(label: _cipherLabel, tiny: true),
+                    SezarStatusChip(
+                      label: '${_countDeviceKind('audioinput')} mic · ${_countDeviceKind('videoinput')} cam · ${_countDeviceKind('audiooutput')} spk',
+                      tiny: true,
+                    ),
+                  ],
+                ),
               ),
-              if (!_webClientEnabled)
-                const SezarStatusChip(label: 'Desktop-only', variant: SezarChipVariant.ok, tiny: true),
-              SezarStatusChip(label: _cipherLabel, tiny: true),
+              const SizedBox(width: 6),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _refreshingDevices ? null : _loadDevices,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                    child: Text(
+                      _refreshingDevices ? 'Scanning…' : 'Refresh devices',
+                      style: TextStyle(color: c.accentText, fontSize: 10.2, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
         ],
@@ -1714,49 +1920,216 @@ class _LobbyScreenState extends State<LobbyScreen> {
     );
   }
 
+  Future<void> _pasteInviteLink() async {
+    final data = await Clipboard.getData('text/plain');
+    final raw = data?.text?.trim() ?? '';
+    if (raw.isEmpty || !mounted) {
+      if (mounted) showSezarToast(context, 'Clipboard is empty.', kind: SezarToastKind.info);
+      return;
+    }
+    try {
+      final uri = Uri.parse(raw);
+      final room = uri.queryParameters['room']?.trim() ?? '';
+      final inviteTok = (uri.queryParameters['invite'] ?? uri.queryParameters['token'] ?? '').trim();
+      String key = uri.queryParameters['k']?.trim() ?? '';
+      if (key.isEmpty && uri.fragment.isNotEmpty) {
+        final frag = Uri.splitQueryString(uri.fragment);
+        key = frag['k']?.trim() ?? '';
+      }
+      if (room.isEmpty && key.isEmpty && inviteTok.isEmpty) {
+        showSezarToast(context, 'No invite parameters found in clipboard.', kind: SezarToastKind.err);
+        return;
+      }
+      setState(() {
+        if (room.isNotEmpty) _guestRoomCtrl.text = room;
+        if (key.isNotEmpty) _guestKeyCtrl.text = key;
+        _inviteToken = inviteTok;
+        _inviteLoadedLabel = room.isNotEmpty
+            ? 'Invite loaded · #$room'
+            : inviteTok.isNotEmpty
+                ? 'Signed invite loaded'
+                : 'Invite key loaded';
+      });
+      showSezarToast(context, 'Invite loaded.', kind: SezarToastKind.ok);
+    } catch (_) {
+      showSezarToast(context, 'Invalid invite link format.', kind: SezarToastKind.err);
+    }
+  }
+
+  Future<void> _rotateGuestKey() async {
+    if (!_bridge.isAvailable) return;
+    final kRes = await _bridge.call('crypto.gen_passphrase');
+    if (mounted && kRes['ok'] == true) {
+      setState(() => _guestKeyCtrl.text = kRes['data']['passphrase']?.toString() ?? '');
+      showSezarToast(context, 'Rotated E2EE key.', kind: SezarToastKind.ok);
+    }
+  }
+
   Widget _buildGuestJoinForm(SezarColors c) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Display name', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
-        const SizedBox(height: 4),
-        SezarInput(controller: _guestNameCtrl, hint: 'Your name'),
-        const SizedBox(height: 8),
-        Text('Room ID', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
-        const SizedBox(height: 4),
-        SezarInput(controller: _guestRoomCtrl, mono: true, hint: 'team-room'),
+        if (_inviteLoadedLabel != null) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+            margin: const EdgeInsets.only(bottom: 8),
+            decoration: BoxDecoration(
+              color: c.accentSoft,
+              borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+              border: Border.all(color: c.accentBorder),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(_inviteLoadedLabel!, style: TextStyle(color: c.accentText, fontSize: 11.0, fontWeight: FontWeight.w600)),
+                ),
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => setState(() {
+                      _inviteLoadedLabel = null;
+                      _inviteToken = '';
+                    }),
+                    child: Text('Clear', style: TextStyle(color: c.dangerText, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Display name', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+                  const SizedBox(height: 4),
+                  SezarInput(controller: _guestNameCtrl, hint: 'Your name'),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Room ID', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+                  const SizedBox(height: 4),
+                  SezarInput(controller: _guestRoomCtrl, mono: true, hint: 'team-room'),
+                ],
+              ),
+            ),
+          ],
+        ),
         const SizedBox(height: 8),
         Row(
           children: [
-            Expanded(child: Text('E2EE key (auto-generated)', style: TextStyle(color: c.textMuted, fontSize: 11.0))),
-            GestureDetector(
-              onTap: () => setState(() => _hideGuestKey = !_hideGuestKey),
-              child: Text(_hideGuestKey ? 'Show' : 'Hide', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w600)),
+            Expanded(child: Text('Room password (optional)', style: TextStyle(color: c.textMuted, fontSize: 11.0))),
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _pasteInviteLink,
+                child: Text('Paste Invite', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w600)),
+              ),
             ),
           ],
         ),
         const SizedBox(height: 4),
-        SezarInput(controller: _guestKeyCtrl, mono: true, obscureText: _hideGuestKey),
+        SezarInput(controller: _guestPwCtrl, mono: true, obscureText: true, hint: 'Leave blank if open'),
+        const SizedBox(height: 8),
+        MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() => _guestAdvOpen = !_guestAdvOpen),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+              decoration: BoxDecoration(
+                color: c.bgElevated.withValues(alpha: 0.6),
+                borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+                border: Border.all(color: c.borderSubtle),
+              ),
+              child: Row(
+                children: [
+                  Text(_guestAdvOpen ? '▾' : '▸', style: TextStyle(color: c.textMuted, fontSize: 11.0)),
+                  const SizedBox(width: 6),
+                  Text('Advanced E2EE key', style: TextStyle(color: c.textMuted, fontSize: 11.0, fontWeight: FontWeight.w600)),
+                  const Spacer(),
+                  Text(_cipherLabel, style: TextStyle(color: c.accentText, fontSize: 9.8, fontFamilyFallback: SezarTheme.monoFallback)),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (_guestAdvOpen) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(child: Text('E2EE key (auto-generated)', style: TextStyle(color: c.textMuted, fontSize: 10.5))),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _rotateGuestKey,
+                  child: Text('Rotate', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                ),
+              ),
+              const SizedBox(width: 10),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _hideGuestKey = !_hideGuestKey),
+                  child: Text(_hideGuestKey ? 'Show' : 'Hide', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          SezarInput(controller: _guestKeyCtrl, mono: true, obscureText: _hideGuestKey),
+        ],
         const SizedBox(height: 10),
         _buildProtocolBar(c),
         const SizedBox(height: 10),
-        SezarButton(
-          variant: SezarButtonVariant.primary,
-          onPressed: () {
-            final room = _guestRoomCtrl.text.trim();
-            if (room.isEmpty) {
-              showSezarToast(context, 'Enter a room ID.', kind: SezarToastKind.err);
-              return;
-            }
-            _enterRoom(
-              roomId: room,
-              engine: _engine,
-              transportMode: _effectiveTransport,
-              roomKey: _guestKeyCtrl.text.trim(),
-              video: _camOn,
-            );
-          },
-          child: const Center(child: Text('Join Webinar')),
+        Row(
+          children: [
+            SezarButton(
+              onPressed: () async {
+                final room = _guestRoomCtrl.text.trim();
+                final base = _serverCtrl.text.trim().replaceAll(RegExp(r'/$'), '');
+                final link = '$base/?room=${Uri.encodeComponent(room.isEmpty ? 'team-room' : room)}#k=${Uri.encodeComponent(_guestKeyCtrl.text.trim())}';
+                await Clipboard.setData(ClipboardData(text: link));
+                if (mounted) showSezarToast(context, 'Invite link copied.', kind: SezarToastKind.ok);
+              },
+              child: const Text('Copy Invite'),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: SezarButton(
+                variant: SezarButtonVariant.primary,
+                onPressed: () {
+                  final room = _guestRoomCtrl.text.trim();
+                  if (room.isEmpty) {
+                    showSezarToast(context, 'Enter a room ID.', kind: SezarToastKind.err);
+                    return;
+                  }
+                  _enterRoom(
+                    roomId: room,
+                    engine: _engine,
+                    transportMode: _effectiveTransport,
+                    roomKey: _guestKeyCtrl.text.trim(),
+                    video: _camOn,
+                    password: _guestPwCtrl.text,
+                    inviteToken: _inviteToken,
+                  );
+                },
+                child: const Center(child: Text('Join Webinar')),
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -1808,7 +2181,17 @@ class _LobbyScreenState extends State<LobbyScreen> {
           ),
           child: Row(
             children: [
-              SezarAvatar(displayName: u.displayName, size: 32, online: true, base64Data: u.avatarBase64, fallbackTint: const Color(0xFF7F1D1D)),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _openAvatarMenu,
+                  child: Tooltip(
+                    message: 'Change profile photo',
+                    child: SezarAvatar(displayName: u.displayName, size: 32, online: true, base64Data: u.avatarBase64, fallbackTint: const Color(0xFF7F1D1D)),
+                  ),
+                ),
+              ),
               const SizedBox(width: 9),
               Expanded(
                 child: Wrap(

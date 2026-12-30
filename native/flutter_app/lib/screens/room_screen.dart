@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../chess/chess_board_panel.dart';
 import '../clock/analog_clock.dart';
@@ -8,6 +9,7 @@ import '../core/sezar_core_bridge.dart';
 import '../core/sezar_sfx.dart';
 import '../core/sezar_window_channel.dart';
 import '../modals/room_diagnostics_modals.dart';
+import '../modals/room_modals.dart';
 import '../modals/screen_picker_modal.dart';
 import '../modals/settings_modal.dart';
 import '../theme/sezar_colors.dart';
@@ -92,6 +94,12 @@ class RoomSessionConfig {
   final bool initialCamOn;
   final String initialScreenQuality;
   final String initialMirrorShield;
+  final String initialMicId;
+  final String initialCamId;
+  final String initialSpeakerId;
+  final List<Map<String, dynamic>> initialDevices;
+  final bool signedIn;
+  final List<HubPeer> availablePeers;
 
   const RoomSessionConfig({
     required this.roomId,
@@ -110,6 +118,12 @@ class RoomSessionConfig {
     this.initialCamOn = false,
     this.initialScreenQuality = 'medium',
     this.initialMirrorShield = 'blur',
+    this.initialMicId = 'default',
+    this.initialCamId = 'default',
+    this.initialSpeakerId = 'default',
+    this.initialDevices = const [],
+    this.signedIn = false,
+    this.availablePeers = const [],
   });
 }
 
@@ -205,6 +219,8 @@ class _RoomScreenState extends State<RoomScreen> {
   int _unreadChat = 0;
   String? _openPopover; // 'mic' | 'cam' | 'screen' | 'react' | null
 
+  bool _pttActive = false;
+  bool _chessActive = false;
   String _selectedMic = 'default';
   String _selectedSpeaker = 'default';
   String _selectedCam = 'default';
@@ -241,6 +257,10 @@ class _RoomScreenState extends State<RoomScreen> {
     _bridge = widget.bridge ?? SezarCoreBridge.open();
     _micOn = widget.session.initialMicOn;
     _camOn = widget.session.initialCamOn;
+    _selectedMic = widget.session.initialMicId;
+    _selectedCam = widget.session.initialCamId;
+    _selectedSpeaker = widget.session.initialSpeakerId;
+    _devices = List.of(widget.session.initialDevices);
     _screenSharing = widget.initialScreenSharing;
     _screenShareSelf = widget.initialScreenShareSelf;
     _screenShareLabel = widget.initialScreenShareLabel;
@@ -280,6 +300,8 @@ class _RoomScreenState extends State<RoomScreen> {
           cipher: widget.session.e2eeKeySize == 128 ? 'AES-128-GCM' : 'AES-256-GCM',
         );
 
+    HardwareKeyboard.instance.addHandler(_handlePttKey);
+
     if (!_isPreviewOnly) {
       _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
         if (mounted) setState(() => _elapsedSec += 1);
@@ -293,8 +315,31 @@ class _RoomScreenState extends State<RoomScreen> {
     }
   }
 
+  bool _handlePttKey(KeyEvent event) {
+    if (!mounted || event.physicalKey != PhysicalKeyboardKey.space) return false;
+    // Do not intercept Space when typing in a TextField or when Whiteboard has focus
+    if (_whiteboardOpen) return false;
+    final primaryFocus = FocusManager.instance.primaryFocus;
+    if (primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null ||
+        primaryFocus?.context?.widget is EditableText) {
+      return false;
+    }
+    if (event is KeyDownEvent && !_micOn && !_pttActive) {
+      _pttActive = true;
+      _toggleMic();
+      return true;
+    }
+    if (event is KeyUpEvent && _pttActive) {
+      _pttActive = false;
+      if (_micOn) _toggleMic();
+      return true;
+    }
+    return false;
+  }
+
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handlePttKey);
     _evSub?.cancel();
     _clockTimer?.cancel();
     _statsTimer?.cancel();
@@ -302,13 +347,16 @@ class _RoomScreenState extends State<RoomScreen> {
     super.dispose();
   }
 
-  Future<void> _loadDevices() async {
+  Future<List<Map<String, dynamic>>> _loadDevices() async {
+    if (!_bridge.isAvailable) return _devices;
     final res = await _bridge.call('media.list_devices');
-    if (!mounted || res['ok'] != true) return;
+    if (!mounted || res['ok'] != true) return _devices;
     final raw = (res['data']['devices'] as List?) ?? const [];
+    final list = raw.map((e) => (e as Map).cast<String, dynamic>()).toList();
     setState(() {
-      _devices = raw.map((e) => (e as Map).cast<String, dynamic>()).toList();
+      _devices = list;
     });
+    return list;
   }
 
   Future<void> _pollStats() async {
@@ -687,6 +735,8 @@ class _RoomScreenState extends State<RoomScreen> {
       'passphrase': widget.session.roomKey,
       'mic': _micOn,
       'cam': _camOn,
+      'micDeviceId': _selectedMic,
+      'speakerDeviceId': _selectedSpeaker,
     });
     if (!mounted) return;
     if (res['ok'] != true) {
@@ -715,7 +765,8 @@ class _RoomScreenState extends State<RoomScreen> {
         sfxEnabled: _reactSfx,
       ),
       devices: _devices,
-      signedIn: true,
+      onRefreshDevices: _bridge.isAvailable ? _loadDevices : null,
+      signedIn: widget.session.signedIn,
       onSave: (next) async {
         widget.onThemeModeChanged(next.themeMode);
         if (next.screenQuality != _screenQuality) _setScreenQuality(next.screenQuality);
@@ -750,6 +801,122 @@ class _RoomScreenState extends State<RoomScreen> {
         if (next.transportOverride.isNotEmpty && next.transportOverride != widget.session.transportMode) {
           await _switchTransport(next.transportOverride);
         }
+      },
+    );
+  }
+
+  Future<void> _openAddPeopleModal() async {
+    var peers = List<HubPeer>.of(widget.session.availablePeers);
+    if (_bridge.isAvailable && !_isPreviewOnly) {
+      final res = await _bridge.call('dm.peers');
+      if (res['ok'] == true) {
+        final raw = (res['data']['peers'] as List?) ?? const [];
+        peers = raw.map((e) {
+          final m = (e as Map).cast<String, dynamic>();
+          return HubPeer(
+            id: m['id']?.toString() ?? '',
+            username: m['username']?.toString() ?? '',
+            displayName: m['displayName']?.toString() ?? '',
+            online: m['online'] == true,
+            pubKeyJwk: (m['pubKeyJwk'] as Map?)?.cast<String, dynamic>(),
+          );
+        }).toList();
+      }
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierColor: const Color(0xBD05080C),
+      builder: (ctx) {
+        final c = SezarColors.of(ctx);
+        return Center(
+          child: SezarModalShell(
+            title: 'Add Teammate to Call',
+            maxWidth: 420,
+            onClose: () => Navigator.of(ctx).pop(),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Rings the teammate directly on ${widget.session.engine.toUpperCase()} and shares this room\'s E2EE key.',
+                  style: TextStyle(color: c.textMuted, fontSize: 11.2),
+                ),
+                const SizedBox(height: 10),
+                if (peers.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Center(child: Text('No teammates registered.', style: TextStyle(color: c.textDim, fontSize: 11.5))),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 240),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: peers.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 6),
+                      itemBuilder: (_, i) {
+                        final p = peers[i];
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: c.bgElevated,
+                            borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+                            border: Border.all(color: c.borderSubtle),
+                          ),
+                          child: Row(
+                            children: [
+                              SezarAvatar(displayName: p.displayName, size: 28, online: p.online),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(p.displayName, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.text, fontSize: 12.0, fontWeight: FontWeight.w600)),
+                                    Text(
+                                      p.online ? '@${p.username} · online' : '@${p.username} · offline',
+                                      style: TextStyle(color: p.online ? c.onlineRing : c.textDim, fontSize: 10.2),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              SezarButton(
+                                compact: true,
+                                variant: SezarButtonVariant.primary,
+                                onPressed: () async {
+                                  if (_bridge.isAvailable && !_isPreviewOnly) {
+                                    final rr = await _bridge.call('calls.ring', {
+                                      'calleeId': p.id,
+                                      'room': widget.session.roomId,
+                                      'roomKey': widget.session.roomKey,
+                                      'engine': widget.session.engine,
+                                      'transportMode': widget.session.transportMode,
+                                      'video': _camOn,
+                                      if (p.pubKeyJwk != null) 'peerPubJwk': p.pubKeyJwk,
+                                    });
+                                    if (!mounted) return;
+                                    if (rr['ok'] == true) {
+                                      showSezarToast(context, 'Ringing ${p.displayName} into #${widget.session.roomId}…', kind: SezarToastKind.ok);
+                                    } else {
+                                      showSezarToast(context, rr['error']?.toString() ?? 'Could not ring teammate.', kind: SezarToastKind.err);
+                                    }
+                                  } else {
+                                    showSezarToast(context, 'Ringing ${p.displayName}…', kind: SezarToastKind.ok);
+                                  }
+                                  if (ctx.mounted) Navigator.of(ctx).pop();
+                                },
+                                child: const Text('Ring'),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
       },
     );
   }
@@ -1049,6 +1216,14 @@ class _RoomScreenState extends State<RoomScreen> {
                       ),
                     ],
                   ),
+                ),
+              ],
+              if (widget.session.signedIn) ...[
+                const SizedBox(width: 5),
+                _pillBtn(
+                  c,
+                  onTap: _openAddPeopleModal,
+                  child: Text('+ Add', style: TextStyle(color: c.accentText, fontSize: 11.0, fontWeight: FontWeight.w600)),
                 ),
               ],
               const SizedBox(width: 5),
@@ -1669,7 +1844,12 @@ class _RoomScreenState extends State<RoomScreen> {
               active: _micOn,
               off: !_micOn,
               onTap: _toggleMic,
-              onCaretTap: () => setState(() => _openPopover = _openPopover == 'mic' ? null : 'mic'),
+              caretTooltip: 'Audio devices',
+              onCaretTap: () {
+                final opening = _openPopover != 'mic';
+                setState(() => _openPopover = opening ? 'mic' : null);
+                if (opening && _bridge.isAvailable && !_isPreviewOnly) _loadDevices();
+              },
             ),
             const SizedBox(width: 5),
             _dockSplitBtn(
@@ -1679,7 +1859,12 @@ class _RoomScreenState extends State<RoomScreen> {
               active: _camOn,
               off: !_camOn,
               onTap: _toggleCam,
-              onCaretTap: () => setState(() => _openPopover = _openPopover == 'cam' ? null : 'cam'),
+              caretTooltip: 'Camera devices',
+              onCaretTap: () {
+                final opening = _openPopover != 'cam';
+                setState(() => _openPopover = opening ? 'cam' : null);
+                if (opening && _bridge.isAvailable && !_isPreviewOnly) _loadDevices();
+              },
             ),
             const SizedBox(width: 5),
             _dockSplitBtn(
@@ -1689,6 +1874,7 @@ class _RoomScreenState extends State<RoomScreen> {
               active: _screenSharing && _screenShareSelf,
               off: false,
               onTap: _openScreenPickerOrStop,
+              caretTooltip: 'Screen share options',
               onCaretTap: () => setState(() => _openPopover = _openPopover == 'screen' ? null : 'screen'),
             ),
             const SizedBox(width: 5),
@@ -1710,9 +1896,13 @@ class _RoomScreenState extends State<RoomScreen> {
               icon: 'dock_chess',
               label: 'Chess',
               active: _chessOpen,
+              dot: _chessActive && !_chessOpen,
               onTap: () => setState(() {
                 _chessOpen = !_chessOpen;
-                if (_chessOpen) _whiteboardOpen = false;
+                if (_chessOpen) {
+                  _chessActive = true;
+                  _whiteboardOpen = false;
+                }
               }),
             ),
             const SizedBox(width: 5),
@@ -1775,10 +1965,23 @@ class _RoomScreenState extends State<RoomScreen> {
     required bool off,
     required VoidCallback onTap,
     required VoidCallback onCaretTap,
+    String? caretTooltip,
   }) {
     final bg = off ? c.danger : (active ? c.accentSoft : c.bgElevated);
     final br = off ? c.danger : (active ? c.accentBorder : c.border);
     final fg = off ? Colors.white : (active ? c.accentText : c.text);
+    final caret = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onCaretTap,
+        child: SizedBox(
+          width: 24,
+          height: 32,
+          child: Center(child: SezarIcon('ui_20_dock-mic-menu-btn', size: 11, color: fg)),
+        ),
+      ),
+    );
     return Container(
       height: 32,
       decoration: BoxDecoration(
@@ -1808,18 +2011,7 @@ class _RoomScreenState extends State<RoomScreen> {
             ),
           ),
           Container(width: 1, height: 18, color: off ? Colors.white24 : (active ? c.accentBorder : c.border)),
-          MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: onCaretTap,
-              child: SizedBox(
-                width: 24,
-                height: 32,
-                child: Center(child: SezarIcon('ui_20_dock-mic-menu-btn', size: 11, color: fg)),
-              ),
-            ),
-          ),
+          caretTooltip != null ? Tooltip(message: caretTooltip, child: caret) : caret,
         ],
       ),
     );
@@ -1831,6 +2023,7 @@ class _RoomScreenState extends State<RoomScreen> {
     required String label,
     bool active = false,
     bool leave = false,
+    bool dot = false,
     String? badge,
     required VoidCallback onTap,
   }) {
@@ -1864,6 +2057,16 @@ class _RoomScreenState extends State<RoomScreen> {
             ),
           ),
         ),
+        if (dot)
+          Positioned(
+            right: 1,
+            top: 1,
+            child: Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
+            ),
+          ),
         if (badge != null)
           Positioned(
             right: -4,
@@ -1914,28 +2117,36 @@ class _RoomScreenState extends State<RoomScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             for (final e in const ['👍', '👏', '❤️', '😂', '🎉', '🔥', '❓'])
-              GestureDetector(
-                onTap: () => _sendReaction(e),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                  child: Text(e, style: const TextStyle(fontSize: 16)),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _sendReaction(e),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                    child: Text(e, style: const TextStyle(fontSize: 16)),
+                  ),
                 ),
               ),
             const SizedBox(width: 4),
-            GestureDetector(
-              onTap: () => setState(() {
-                _reactSfx = !_reactSfx;
-                SezarSfx.enabled = _reactSfx;
-              }),
-              child: Container(
-                width: 26,
-                height: 26,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: _reactSfx ? c.accentSoft : Colors.transparent,
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() {
+                  _reactSfx = !_reactSfx;
+                  SezarSfx.enabled = _reactSfx;
+                }),
+                child: Container(
+                  width: 26,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _reactSfx ? c.accentSoft : Colors.transparent,
+                  ),
+                  alignment: Alignment.center,
+                  child: SezarIcon('ui_28_react-sfx-toggle', size: 13, color: _reactSfx ? c.accentText : c.textDim),
                 ),
-                alignment: Alignment.center,
-                child: SezarIcon('ui_28_react-sfx-toggle', size: 13, color: _reactSfx ? c.accentText : c.textDim),
               ),
             ),
           ],

@@ -73,6 +73,7 @@ Future<void> showSettingsModal(
   required bool signedIn,
   required ValueChanged<SezarAppSettings> onSave,
   List<Map<String, dynamic>> devices = const [],
+  Future<List<Map<String, dynamic>>> Function()? onRefreshDevices,
   Future<String?> Function(String currentPw, String newPw)? onChangePassword,
   Future<void> Function()? onLogout,
   String? userDisplayName,
@@ -87,6 +88,7 @@ Future<void> showSettingsModal(
       initial: initial,
       signedIn: signedIn,
       devices: devices,
+      onRefreshDevices: onRefreshDevices,
       onSave: onSave,
       onChangePassword: onChangePassword,
       onLogout: onLogout,
@@ -102,6 +104,7 @@ class _SettingsDialog extends StatefulWidget {
   final SezarAppSettings initial;
   final bool signedIn;
   final List<Map<String, dynamic>> devices;
+  final Future<List<Map<String, dynamic>>> Function()? onRefreshDevices;
   final ValueChanged<SezarAppSettings> onSave;
   final Future<String?> Function(String, String)? onChangePassword;
   final Future<void> Function()? onLogout;
@@ -114,6 +117,7 @@ class _SettingsDialog extends StatefulWidget {
     required this.initial,
     required this.signedIn,
     this.devices = const [],
+    this.onRefreshDevices,
     required this.onSave,
     this.onChangePassword,
     this.onLogout,
@@ -132,6 +136,8 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   final TextEditingController _curPwCtrl = TextEditingController();
   final TextEditingController _newPwCtrl = TextEditingController();
   late SezarAppSettings _cfg;
+  late List<Map<String, dynamic>> _devices;
+  bool _refreshingDevices = false;
   String _tab = 'general';
   String? _pwMsg;
   bool _pwErr = false;
@@ -140,6 +146,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   void initState() {
     super.initState();
     _cfg = widget.initial;
+    _devices = List.of(widget.devices);
     _serverCtrl = TextEditingController(text: _cfg.serverUrl);
   }
 
@@ -231,6 +238,38 @@ class _SettingsDialogState extends State<_SettingsDialog> {
               ],
             ),
           ] else if (_tab == 'media') ...[
+            Row(
+              children: [
+                Text(
+                  '${_countKind('audioinput')} mic · ${_countKind('videoinput')} cam · ${_countKind('audiooutput')} spk',
+                  style: TextStyle(color: c.textDim, fontSize: 10.5, fontFamilyFallback: SezarTheme.monoFallback),
+                ),
+                const Spacer(),
+                if (widget.onRefreshDevices != null)
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _refreshingDevices
+                          ? null
+                          : () async {
+                              setState(() => _refreshingDevices = true);
+                              final fresh = await widget.onRefreshDevices!();
+                              if (!mounted) return;
+                              setState(() {
+                                _devices = fresh;
+                                _refreshingDevices = false;
+                              });
+                            },
+                      child: Text(
+                        _refreshingDevices ? 'Scanning…' : 'Refresh devices',
+                        style: TextStyle(color: c.accentText, fontSize: 10.8, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
             _lbl(c, 'Microphone'),
             const SizedBox(height: 4),
             SezarSelect<String>(
@@ -435,8 +474,14 @@ class _SettingsDialogState extends State<_SettingsDialog> {
     );
   }
 
+  int _countKind(String kind) {
+    final matching = _devices.where((d) => d['kind'] == kind).toList();
+    final realCount = matching.where((d) => d['id'] != 'default').length;
+    return realCount > 0 ? realCount : matching.length;
+  }
+
   List<SezarSelectOption<String>> _deviceOptions(String kind, String fallbackLabel) {
-    final matching = widget.devices.where((d) => d['kind'] == kind).toList();
+    final matching = _devices.where((d) => d['kind'] == kind).toList();
     if (matching.isEmpty) {
       return [SezarSelectOption(value: 'default', label: fallbackLabel)];
     }

@@ -579,7 +579,10 @@ fn dispatch(req: Value) -> Result<Value, String> {
             let client = get_client(c)?;
             let tok = get_token(c)?;
             let b64 = req["dataBase64"].as_str().unwrap_or("");
-            let mime = req["mime"].as_str().unwrap_or("image/png");
+            let mime = req["mime"]
+                .as_str()
+                .or_else(|| req["mimeType"].as_str())
+                .unwrap_or("image/png");
             let bytes = B64.decode(b64).map_err(|e| e.to_string())?;
             let res = c
                 .runtime
@@ -782,7 +785,12 @@ fn dispatch(req: Value) -> Result<Value, String> {
             let engine = req["engine"].as_str().unwrap_or("livekit");
             let transport_mode = req["transportMode"].as_str().unwrap_or("auto");
             let video = req["video"].as_bool().unwrap_or(false);
-            let room_key = gen_passphrase();
+            let room_key = req["roomKey"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(gen_passphrase);
             let mut body = json!({
                 "calleeId": callee_id,
                 "engine": engine,
@@ -1053,6 +1061,7 @@ fn dispatch(req: Value) -> Result<Value, String> {
                 .or_else(|| c.room_keys.lock().unwrap().get(&room).cloned())
                 .ok_or_else(|| "Missing E2EE room key.".to_string())?;
             let invite_token = req["inviteToken"].as_str().unwrap_or("");
+            let room_password = req["password"].as_str().unwrap_or("");
             let last_two_enabled = req["lastTwoHangup"].as_bool().unwrap_or(true);
             let want_mic = req["mic"].as_bool().unwrap_or(true);
 
@@ -1071,6 +1080,9 @@ fn dispatch(req: Value) -> Result<Value, String> {
                 });
                 if !invite_token.is_empty() {
                     session_body["inviteToken"] = Value::String(invite_token.to_string());
+                }
+                if !room_password.is_empty() {
+                    session_body["password"] = Value::String(room_password.to_string());
                 }
                 if engine_kind == EngineKind::P2p {
                     session_body["engine"] = Value::String("p2p".into());
@@ -1162,6 +1174,18 @@ fn dispatch(req: Value) -> Result<Value, String> {
                         .map_err(|e| e.to_string())?,
                 )
             };
+
+            // Apply selected audio devices before starting initial capture so Lobby choice takes effect.
+            if let Some(mic_id) = req["micDeviceId"].as_str().map(str::trim).filter(|s| !s.is_empty() && *s != "default") {
+                if let Err(e) = c.runtime.block_on(eng.set_audio_device("input", mic_id)) {
+                    log::warn!("Initial mic device switch failed ({mic_id}): {e}");
+                }
+            }
+            if let Some(spk_id) = req["speakerDeviceId"].as_str().map(str::trim).filter(|s| !s.is_empty() && *s != "default") {
+                if let Err(e) = c.runtime.block_on(eng.set_audio_device("output", spk_id)) {
+                    log::warn!("Initial speaker device switch failed ({spk_id}): {e}");
+                }
+            }
 
             // Apply initial microphone state so real audio publishes immediately on join!
             if want_mic {

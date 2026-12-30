@@ -442,25 +442,28 @@ impl RtcEngine for LiveKitEngine {
 
     async fn set_audio_device(&self, kind: &str, device_id: &str) -> Result<(), MediaError> {
         let clean = device_id.trim();
-        if clean.is_empty() || clean == "default" {
-            return Ok(());
-        }
         let guard = self.platform_audio.lock().await;
         let Some(audio) = guard.as_ref() else {
             return Ok(());
         };
         if kind == "input" || kind == "audioinput" {
-            let res = if let Ok(idx) = clean.parse::<usize>() {
+            let norm = clean.strip_prefix("winmm-in:").unwrap_or(clean);
+            let res = if norm.is_empty() || norm == "default" {
+                audio.switch_recording_device_by_index(0)
+            } else if let Ok(idx) = norm.parse::<usize>() {
                 audio.switch_recording_device_by_index(idx)
             } else {
-                audio.switch_recording_device(&RecordingDeviceId::from_unchecked_guid(clean))
+                audio.switch_recording_device(&RecordingDeviceId::from_unchecked_guid(norm))
             };
             res.map_err(|e| MediaError::InvalidConfig(format!("Microphone switch failed: {e}")))?;
         } else if kind == "output" || kind == "audiooutput" {
-            let res = if let Ok(idx) = clean.parse::<usize>() {
+            let norm = clean.strip_prefix("winmm-out:").unwrap_or(clean);
+            let res = if norm.is_empty() || norm == "default" {
+                audio.switch_playout_device_by_index(0)
+            } else if let Ok(idx) = norm.parse::<usize>() {
                 audio.switch_playout_device_by_index(idx)
             } else {
-                audio.switch_playout_device(&PlayoutDeviceId::from_unchecked_guid(clean))
+                audio.switch_playout_device(&PlayoutDeviceId::from_unchecked_guid(norm))
             };
             res.map_err(|e| MediaError::InvalidConfig(format!("Speaker switch failed: {e}")))?;
         }

@@ -14,6 +14,7 @@ import 'package:sezarmeet_app/core/sezar_sfx.dart';
 import 'package:sezarmeet_app/modals/dm_modal.dart';
 import 'package:sezarmeet_app/modals/room_modals.dart';
 import 'package:sezarmeet_app/modals/screen_picker_modal.dart';
+import 'package:sezarmeet_app/modals/settings_modal.dart';
 import 'package:sezarmeet_app/screens/chat_drawer.dart';
 import 'package:sezarmeet_app/screens/lobby_screen.dart';
 import 'package:sezarmeet_app/screens/room_screen.dart';
@@ -22,6 +23,7 @@ import 'package:sezarmeet_app/whiteboard/inkzero_engine.dart';
 import 'package:sezarmeet_app/whiteboard/inkzero_panel.dart';
 import 'package:sezarmeet_app/widgets/incoming_ring_overlay.dart';
 import 'package:sezarmeet_app/widgets/sezar_icon.dart';
+import 'package:sezarmeet_app/widgets/sezar_select.dart';
 import 'package:sezarmeet_app/widgets/sezar_titlebar.dart';
 
 String? _findCoreLib() {
@@ -219,14 +221,45 @@ void main() {
       expect(find.text('AUDIO & STREAM DEFAULTS'), findsNothing);
       expect(find.text('SESSION & SECURITY'), findsNothing);
 
-      // Switch to Guest tab & verify controls exist
+      // Switch to Guest tab & verify full 1:1 controls exist
+      String clipText = 'https://meet.example/?room=design-sync&invite=inv_tok_42#k=guest-e2ee-key-123456';
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') return {'text': clipText};
+        if (call.method == 'Clipboard.setData') {
+          clipText = (call.arguments as Map)['text']?.toString() ?? '';
+          return null;
+        }
+        return null;
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null));
+
       await tester.tap(find.text('Guest'));
       await tester.pumpAndSettle();
       expect(find.text('Join Webinar'), findsOneWidget);
+      expect(find.text('Copy Invite'), findsOneWidget);
+      expect(find.text('Room password (optional)'), findsOneWidget);
+      expect(find.text('Paste Invite'), findsOneWidget);
+      expect(find.text('Advanced E2EE key'), findsOneWidget);
+
+      // Paste Invite populates room, key & signed invite badge, Clear removes badge
+      await tester.tap(find.text('Paste Invite'));
+      await tester.pumpAndSettle();
+      expect(find.text('Invite loaded · #design-sync'), findsOneWidget);
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+      expect(find.text('Invite loaded · #design-sync'), findsNothing);
+
+      // Expand Advanced E2EE key to verify Rotate & Show/Hide
+      await tester.tap(find.text('Advanced E2EE key'));
+      await tester.pumpAndSettle();
+      expect(find.text('Rotate'), findsOneWidget);
       expect(find.text('Show'), findsOneWidget);
       await tester.tap(find.text('Show'));
       await tester.pump();
       expect(find.text('Hide'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4)); // flush toast timers
     });
 
     testWidgets('Signed-in Hub fills left column cleanly with Quick Controls & Session Summary and opens all modals', (tester) async {
@@ -296,7 +329,7 @@ void main() {
       // Quick Controls interactions (no overflow, updates transport chip & screen quality)
       await tester.tap(find.text('TLS'));
       await tester.pumpAndSettle();
-      expect(find.text('Transport: TLS/DTLS'), findsOneWidget);
+      expect(find.text('TLS/DTLS'), findsOneWidget);
 
       await tester.tap(find.text('Med'));
       await tester.pumpAndSettle();
@@ -621,6 +654,28 @@ void main() {
         final accEv = await aliceAccFut;
         expect(accEv, isNotNull, reason: 'Alice never received call:accepted!');
         expect(accEv!['callId'], callId);
+
+        // G2) + Add into active room MUST preserve explicit roomKey (no silent E2EE desync!)
+        const activeRoomKey = 'e2e-shared-active-room-key-256';
+        final addRingRes = await alice.call('calls.ring', {
+          'calleeId': carolId,
+          'room': 'active-add-room',
+          'roomKey': activeRoomKey,
+          'engine': 'turn',
+          'transportMode': 'auto',
+          'video': true,
+        });
+        expect(addRingRes['ok'], isTrue, reason: addRingRes.toString());
+        expect(addRingRes['data']['roomKey'], activeRoomKey,
+            reason: 'calls.ring must reuse caller roomKey when ringing into an active call!');
+
+        // G3) Real OS device enumeration through Rust FFI returns valid categorized entries
+        final devRes = await alice.call('media.list_devices');
+        expect(devRes['ok'], isTrue, reason: devRes.toString());
+        final devList = (devRes['data']['devices'] as List).cast<Map>();
+        expect(devList.any((d) => d['kind'] == 'audioinput'), isTrue);
+        expect(devList.any((d) => d['kind'] == 'audiooutput'), isTrue);
+        expect(devList.any((d) => d['kind'] == 'videoinput'), isTrue);
 
         // H) Group Call ring to Bob + Carol (video: true, transportMode: 'tcp')
         final bobGrpFut = _waitForEvent(
@@ -1223,6 +1278,216 @@ void main() {
           if (tmpExport.existsSync()) await tmpExport.delete(recursive: true);
         }
       });
+    });
+  });
+
+  group('5) Device Enumeration, Hot-Refresh & 1:1 Parity Controls', () {
+    testWidgets('SettingsModal shows live device counts, marks unplugged devices (unavailable), and hot-refreshes', (tester) async {
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      int refreshCount = 0;
+      final initialDevices = <Map<String, dynamic>>[
+        {'id': 'default', 'label': 'System default mic', 'kind': 'audioinput', 'isDefault': true},
+        {'id': 'default', 'label': 'System default cam', 'kind': 'videoinput', 'isDefault': true},
+        {'id': 'default', 'label': 'System default spk', 'kind': 'audiooutput', 'isDefault': true},
+      ];
+      final pluggedDevices = <Map<String, dynamic>>[
+        ...initialDevices,
+        {'id': 'usb-mic-1', 'label': 'Blue Yeti USB Mic', 'kind': 'audioinput', 'isDefault': false},
+        {'id': 'cam-obs', 'label': 'OBS Virtual Camera', 'kind': 'videoinput', 'isDefault': false},
+        {'id': 'usb-spk-1', 'label': 'Sony WH-1000XM5', 'kind': 'audiooutput', 'isDefault': false},
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SezarTheme.dark(),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Center(
+                child: ElevatedButton(
+                  onPressed: () => showSettingsModal(
+                    ctx,
+                    signedIn: true,
+                    initial: const SezarAppSettings(
+                      serverUrl: 'https://meet.example',
+                      themeMode: SezarThemeMode.dark,
+                      transportOverride: 'auto',
+                      defaultTransport: 'auto',
+                      screenQuality: 'medium',
+                      mirrorShield: 'brand',
+                      selectedMic: 'unplugged-old-mic',
+                      selectedCam: 'default',
+                      selectedSpeaker: 'default',
+                    ),
+                    devices: initialDevices,
+                    onRefreshDevices: () async {
+                      refreshCount += 1;
+                      return pluggedDevices;
+                    },
+                    onSave: (_) {},
+                  ),
+                  child: const Text('OpenSettings'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('OpenSettings'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Audio & Video'));
+      await tester.pumpAndSettle();
+
+      // Saved missing device ID is visibly flagged unavailable (no silent reset)
+      expect(find.text('unplugged-old-mic (unavailable)'), findsOneWidget);
+      expect(find.textContaining('1 mic · 1 cam · 1 spk'), findsOneWidget);
+      expect(find.byType(SezarSelect<String>), findsNWidgets(5));
+
+      // Clicking Refresh devices re-queries hardware & updates dropdowns in-place
+      await tester.tap(find.text('Refresh devices'));
+      await tester.pumpAndSettle();
+      expect(refreshCount, 1);
+      // Real hardware count excludes the synthetic 'default' alias, so 1 real mic/cam/spk -> 1 mic · 1 cam · 1 spk
+      expect(find.textContaining('1 mic · 1 cam · 1 spk'), findsOneWidget);
+      await tester.tap(find.text('unplugged-old-mic (unavailable)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Blue Yeti USB Mic'), findsOneWidget);
+      await tester.tap(find.text('Blue Yeti USB Mic'));
+      await tester.pumpAndSettle();
+      expect(find.text('Blue Yeti USB Mic'), findsOneWidget);
+    });
+
+    testWidgets('LobbyScreen displays device summary chip, Refresh devices, and clickable signed-in avatar menu', (tester) async {
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SezarTheme.dark(),
+          home: LobbyScreen(
+            themeMode: SezarThemeMode.dark,
+            onThemeModeChanged: (_) {},
+            initialServerConnected: true,
+            initialUser: const LobbyUser(id: 'u1', username: 'alice', displayName: 'Alice', role: 'admin'),
+            initialPeers: const [
+              HubPeer(id: 'u2', username: 'bob', displayName: 'Bob', online: true),
+            ],
+            initialRooms: const [],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Device summary chip and Refresh devices button are visible in Preview panel
+      expect(find.text('Refresh devices'), findsOneWidget);
+      expect(find.textContaining('mic ·'), findsOneWidget);
+
+      // Signed-in avatar opens custom themed Profile Photo menu
+      await tester.tap(find.byTooltip('Change profile photo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Profile Photo'), findsOneWidget);
+      expect(find.text('Upload photo (max 4 MB)'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Profile Photo'), findsNothing);
+    });
+
+    testWidgets('RoomScreen supports device popovers, + Add modal, Push-to-Talk Space, and Chess active dot', (tester) async {
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      final devices = <Map<String, dynamic>>[
+        {'id': 'default', 'label': 'System default mic', 'kind': 'audioinput', 'isDefault': true},
+        {'id': 'mic-yeti', 'label': 'Blue Yeti USB Mic', 'kind': 'audioinput', 'isDefault': false},
+        {'id': 'default', 'label': 'System default spk', 'kind': 'audiooutput', 'isDefault': true},
+        {'id': 'spk-sony', 'label': 'Sony WH-1000XM5', 'kind': 'audiooutput', 'isDefault': false},
+        {'id': 'default', 'label': 'System default cam', 'kind': 'videoinput', 'isDefault': true},
+        {'id': 'cam-logi', 'label': 'Logitech Brio 4K', 'kind': 'videoinput', 'isDefault': false},
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SezarTheme.dark(),
+          home: RoomScreen(
+            themeMode: SezarThemeMode.dark,
+            onThemeModeChanged: (_) {},
+            onLeave: () {},
+            session: RoomSessionConfig(
+              roomId: 'parity-room',
+              displayName: 'Alice',
+              serverUrl: 'https://meet.example',
+              engine: 'livekit',
+              transportMode: 'auto',
+              roomKey: 'parity-shared-key-123456',
+              e2eeKeySize: 256,
+              sasCode: 'ABCD-1234-EFGH-5678',
+              localIdentity: 'alice_id',
+              isHost: true,
+              initialMicOn: false,
+              initialCamOn: false,
+              initialMicId: 'mic-yeti',
+              initialCamId: 'cam-logi',
+              initialSpeakerId: 'spk-sony',
+              initialDevices: devices,
+              signedIn: true,
+              availablePeers: const [
+                HubPeer(id: 'bob_id', username: 'bob', displayName: 'Bob Tester', online: true),
+              ],
+            ),
+            initialParticipants: const [
+              RoomParticipant(identity: 'alice_id', name: 'Alice', role: 'host', isLocal: true, micMuted: true),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // A) + Add teammate button opens modal listing online teammate Bob
+      expect(find.text('+ Add'), findsOneWidget);
+      await tester.tap(find.text('+ Add'));
+      await tester.pumpAndSettle();
+      expect(find.text('Bob Tester'), findsOneWidget);
+      expect(find.text('Ring'), findsOneWidget);
+      await tester.tap(find.text('Ring'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4)); // flush toast
+
+      // B) Mic & Cam popovers display real injected hardware devices
+      await tester.tap(find.byTooltip('Audio devices').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Blue Yeti USB Mic'), findsOneWidget);
+      expect(find.text('Sony WH-1000XM5'), findsOneWidget);
+      await tester.tap(find.byTooltip('Audio devices').first);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Camera devices').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Logitech Brio 4K'), findsOneWidget);
+      await tester.tap(find.byTooltip('Camera devices').first);
+      await tester.pumpAndSettle();
+
+      // C) Push-to-Talk: Hold Space turns muted mic on, release turns it back off
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(_findIcon('ui_19_dock-mic-btn'), findsOneWidget, reason: 'Holding Space while muted should activate PTT mic!');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(_findIcon('tile_mic_off'), findsNWidgets(2),
+          reason: 'Releasing Space should mute both dock Mic and participant tile badge again!');
+
+      // D) Open Chess -> close Chess keeps Chess active indicator dot alive on dock
+      await tester.tap(find.text('Chess'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Chess'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ChessBoardPanel), findsNothing);
+      // Verify no overflow or runtime exceptions occurred across all interactions
+      expect(tester.takeException(), isNull);
     });
   });
 }

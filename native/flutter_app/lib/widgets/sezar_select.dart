@@ -143,6 +143,9 @@ class _SezarSelectState<T> extends State<SezarSelect<T>> {
           (o) => o?.value == widget.value,
           orElse: () => null,
         );
+    final missingLabel = (selected == null && widget.value != null && widget.value.toString().isNotEmpty && widget.value.toString() != 'default')
+        ? '${widget.value} (unavailable)'
+        : null;
     return CompositedTransformTarget(
       link: _link,
       child: MouseRegion(
@@ -166,10 +169,10 @@ class _SezarSelectState<T> extends State<SezarSelect<T>> {
               children: [
                 Expanded(
                   child: Text(
-                    selected?.label ?? widget.placeholder ?? 'Select…',
+                    selected?.label ?? missingLabel ?? widget.placeholder ?? 'Select…',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: selected == null ? c.textDim : c.text,
+                      color: selected == null ? (missingLabel != null ? c.warnText : c.textDim) : c.text,
                       fontSize: widget.compact ? 11.0 : 12.0,
                       fontFamily: SezarTheme.uiFont,
                     ),
