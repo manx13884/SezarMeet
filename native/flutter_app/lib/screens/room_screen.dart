@@ -6,6 +6,7 @@ import '../chess/chess_board_panel.dart';
 import '../clock/analog_clock.dart';
 import '../core/sezar_core_bridge.dart';
 import '../core/sezar_sfx.dart';
+import '../core/sezar_window_channel.dart';
 import '../modals/room_diagnostics_modals.dart';
 import '../modals/screen_picker_modal.dart';
 import '../modals/settings_modal.dart';
@@ -474,6 +475,16 @@ class _RoomScreenState extends State<RoomScreen> {
                 final em = msg['emoji']?.toString() ?? '👍';
                 _spawnReaction(em, senderName);
                 SezarSfx.play(em);
+              } else if (kind == 'hand') {
+                final raised = msg['raised'] == true;
+                setState(() {
+                  _participants = _participants
+                      .map((p) => p.identity == sender ? p.copyWith(handRaised: raised) : p)
+                      .toList();
+                });
+                if (raised) {
+                  showSezarToast(context, '$senderName raised their hand.', kind: SezarToastKind.info);
+                }
               } else if (kind.startsWith('wb:')) {
                 _wbKey.currentState?.applyRemote(msg.cast<String, dynamic>(), sender);
               } else if (kind.startsWith('chess:')) {
@@ -501,7 +512,16 @@ class _RoomScreenState extends State<RoomScreen> {
           .toList();
     });
     if (_bridge.isAvailable && !_isPreviewOnly) {
-      await _bridge.call('media.set_mic', {'enabled': next});
+      final res = await _bridge.call('media.set_mic', {'enabled': next});
+      if (mounted && res['ok'] != true) {
+        setState(() {
+          _micOn = !next;
+          _participants = _participants
+              .map((p) => p.isLocal ? p.copyWith(micMuted: next) : p)
+              .toList();
+        });
+        showSezarToast(context, res['error']?.toString() ?? 'Microphone toggle failed.', kind: SezarToastKind.err);
+      }
     }
   }
 
@@ -514,7 +534,16 @@ class _RoomScreenState extends State<RoomScreen> {
           .toList();
     });
     if (_bridge.isAvailable && !_isPreviewOnly) {
-      await _bridge.call('media.set_cam', {'enabled': next});
+      final res = await _bridge.call('media.set_cam', {'enabled': next});
+      if (mounted && res['ok'] != true) {
+        setState(() {
+          _camOn = !next;
+          _participants = _participants
+              .map((p) => p.isLocal ? p.copyWith(camOn: !next) : p)
+              .toList();
+        });
+        showSezarToast(context, res['error']?.toString() ?? 'Camera toggle failed.', kind: SezarToastKind.err);
+      }
     }
   }
 
@@ -648,6 +677,27 @@ class _RoomScreenState extends State<RoomScreen> {
     widget.onLeave();
   }
 
+  Future<void> _switchTransport(String nextTransport) async {
+    if (!_bridge.isAvailable || _isPreviewOnly) return;
+    final res = await _bridge.call('media.connect', {
+      'room': widget.session.roomId,
+      'name': widget.session.displayName,
+      'engine': widget.session.engine,
+      'transportMode': nextTransport,
+      'passphrase': widget.session.roomKey,
+      'mic': _micOn,
+      'cam': _camOn,
+    });
+    if (!mounted) return;
+    if (res['ok'] != true) {
+      showSezarToast(context, res['error']?.toString() ?? 'Protocol switch failed.', kind: SezarToastKind.err);
+      return;
+    }
+    setState(() => _networkAlert = null);
+    showSezarToast(context, 'Reconnected via ${nextTransport.toUpperCase()}.', kind: SezarToastKind.ok);
+    _pollStats();
+  }
+
   void _openSettings() {
     showSettingsModal(
       context,
@@ -664,11 +714,18 @@ class _RoomScreenState extends State<RoomScreen> {
         osExcludeCapture: _osExclude,
         sfxEnabled: _reactSfx,
       ),
+      devices: _devices,
       signedIn: true,
-      onSave: (next) {
+      onSave: (next) async {
         widget.onThemeModeChanged(next.themeMode);
         if (next.screenQuality != _screenQuality) _setScreenQuality(next.screenQuality);
         if (next.mirrorShield != _mirrorShield) _setMirrorShield(next.mirrorShield);
+        if (next.selectedMic != _selectedMic && _bridge.isAvailable && !_isPreviewOnly) {
+          await _bridge.call('media.set_audio_device', {'kind': 'input', 'deviceId': next.selectedMic});
+        }
+        if (next.selectedSpeaker != _selectedSpeaker && _bridge.isAvailable && !_isPreviewOnly) {
+          await _bridge.call('media.set_audio_device', {'kind': 'output', 'deviceId': next.selectedSpeaker});
+        }
         setState(() {
           _selectedMic = next.selectedMic;
           _selectedCam = next.selectedCam;
@@ -677,6 +734,22 @@ class _RoomScreenState extends State<RoomScreen> {
           _reactSfx = next.sfxEnabled;
         });
         SezarSfx.enabled = next.sfxEnabled;
+        if (_bridge.isAvailable && !_isPreviewOnly) {
+          await _bridge.call('prefs.set', {
+            'prefs': {
+              'screenQuality': next.screenQuality,
+              'mirrorShield': next.mirrorShield,
+              'selectedMic': next.selectedMic,
+              'selectedCam': next.selectedCam,
+              'selectedSpeaker': next.selectedSpeaker,
+              'sfxEnabled': next.sfxEnabled,
+              'osExcludeCapture': next.osExcludeCapture,
+            },
+          });
+        }
+        if (next.transportOverride.isNotEmpty && next.transportOverride != widget.session.transportMode) {
+          await _switchTransport(next.transportOverride);
+        }
       },
     );
   }
@@ -692,7 +765,15 @@ class _RoomScreenState extends State<RoomScreen> {
         children: [
           Column(
             children: [
-              const SezarTitleBar(),
+              SezarTitleBar(
+                brand: '${widget.session.roomId} · SezarMeet',
+                onClose: () async {
+                  if (_bridge.isAvailable && !_isPreviewOnly) {
+                    await _bridge.call('media.disconnect');
+                  }
+                  await SezarWindowChannel.close();
+                },
+              ),
               _buildTopBar(c),
               if (_e2eeAlert != null)
                 _buildAlertStrip(
@@ -1019,6 +1100,7 @@ class _RoomScreenState extends State<RoomScreen> {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Container(
           height: 25,
@@ -1409,25 +1491,51 @@ class _RoomScreenState extends State<RoomScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border))),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('Participants (${_participants.length})', style: TextStyle(color: c.text, fontSize: 11.5, fontWeight: FontWeight.w600)),
+                Expanded(
+                  child: Text(
+                    'Participants (${_participants.length})',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: c.text, fontSize: 11.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const SizedBox(width: 6),
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     if (widget.session.isHost)
-                      GestureDetector(
-                        onTap: () async {
-                          if (_bridge.isAvailable && !_isPreviewOnly) {
-                            await _bridge.call('host.mute_all');
-                          }
-                          if (mounted) showSezarToast(context, 'Mute all sent.', kind: SezarToastKind.ok);
-                        },
-                        child: Text('Mute all', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () async {
+                            if (_bridge.isAvailable && !_isPreviewOnly) {
+                              final r = await _bridge.call('host.mute_all');
+                              if (!mounted) return;
+                              if (r['ok'] != true) {
+                                showSezarToast(context, r['error']?.toString() ?? 'Mute all failed.', kind: SezarToastKind.err);
+                                return;
+                              }
+                            }
+                            if (mounted) showSezarToast(context, 'Mute all sent.', kind: SezarToastKind.ok);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            child: Text('Mute all', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                          ),
+                        ),
                       ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () => setState(() => _participantsDrawerOpen = false),
-                      child: Text('×', style: TextStyle(color: c.textMuted, fontSize: 16)),
+                    const SizedBox(width: 6),
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() => _participantsDrawerOpen = false),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                          child: Text('×', style: TextStyle(color: c.textMuted, fontSize: 16)),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -1489,7 +1597,13 @@ class _RoomScreenState extends State<RoomScreen> {
                               ? null
                               : () async {
                                   if (_bridge.isAvailable && !_isPreviewOnly) {
-                                    await _bridge.call('host.mute', {'identity': p.identity, 'muted': true});
+                                    final r = await _bridge.call('host.mute', {'identity': p.identity, 'muted': true});
+                                    if (!mounted) return;
+                                    if (r['ok'] != true) {
+                                      showSezarToast(context, r['error']?.toString() ?? 'Mute failed.', kind: SezarToastKind.err);
+                                    } else {
+                                      showSezarToast(context, 'Muted ${p.name}.', kind: SezarToastKind.ok);
+                                    }
                                   }
                                 },
                           child: Text(p.micMuted ? 'Muted' : 'Mute', style: const TextStyle(fontSize: 10.0)),
@@ -1508,7 +1622,13 @@ class _RoomScreenState extends State<RoomScreen> {
                             );
                             if (!ok) return;
                             if (_bridge.isAvailable && !_isPreviewOnly) {
-                              await _bridge.call('host.kick', {'identity': p.identity});
+                              final r = await _bridge.call('host.kick', {'identity': p.identity});
+                              if (!mounted) return;
+                              if (r['ok'] != true) {
+                                showSezarToast(context, r['error']?.toString() ?? 'Remove failed.', kind: SezarToastKind.err);
+                              } else {
+                                showSezarToast(context, 'Removed ${p.name}.', kind: SezarToastKind.ok);
+                              }
                             }
                           },
                           child: const Text('Kick', style: TextStyle(fontSize: 10.0)),
@@ -1598,12 +1718,20 @@ class _RoomScreenState extends State<RoomScreen> {
               c,
               icon: 'dock_hand',
               active: _handRaised,
-              onTap: () => setState(() {
-                _handRaised = !_handRaised;
-                _participants = _participants
-                    .map((p) => p.isLocal ? p.copyWith(handRaised: _handRaised) : p)
-                    .toList();
-              }),
+              onTap: () {
+                final next = !_handRaised;
+                setState(() {
+                  _handRaised = next;
+                  _participants = _participants
+                      .map((p) => p.isLocal ? p.copyWith(handRaised: next) : p)
+                      .toList();
+                });
+                _sendRoomWire({
+                  'type': 'hand',
+                  'raised': next,
+                  'sender': widget.session.displayName,
+                });
+              },
             ),
             const SizedBox(width: 5),
             _dockIconBtn(
@@ -1660,6 +1788,7 @@ class _RoomScreenState extends State<RoomScreen> {
           MouseRegion(
             cursor: SystemMouseCursors.click,
             child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onTap: onTap,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1678,6 +1807,7 @@ class _RoomScreenState extends State<RoomScreen> {
           MouseRegion(
             cursor: SystemMouseCursors.click,
             child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onTap: onCaretTap,
               child: SizedBox(
                 width: 24,
@@ -1709,6 +1839,7 @@ class _RoomScreenState extends State<RoomScreen> {
         MouseRegion(
           cursor: SystemMouseCursors.click,
           child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: onTap,
             child: Container(
               height: 32,
@@ -1747,6 +1878,7 @@ class _RoomScreenState extends State<RoomScreen> {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Container(
           height: 32,
@@ -1857,10 +1989,16 @@ class _RoomScreenState extends State<RoomScreen> {
                 c,
                 d['label']?.toString() ?? 'Microphone',
                 selected: _selectedMic == d['id']?.toString(),
-                onTap: () => setState(() {
-                  _selectedMic = d['id']?.toString() ?? 'default';
-                  _openPopover = null;
-                }),
+                onTap: () {
+                  final id = d['id']?.toString() ?? 'default';
+                  setState(() {
+                    _selectedMic = id;
+                    _openPopover = null;
+                  });
+                  if (_bridge.isAvailable && !_isPreviewOnly) {
+                    _bridge.call('media.set_audio_device', {'kind': 'input', 'deviceId': id});
+                  }
+                },
               ),
           Divider(height: 10, color: c.borderSubtle),
           _popoverHeader(c, 'SPEAKER'),
@@ -1872,10 +2010,16 @@ class _RoomScreenState extends State<RoomScreen> {
                 c,
                 d['label']?.toString() ?? 'Speaker',
                 selected: _selectedSpeaker == d['id']?.toString(),
-                onTap: () => setState(() {
-                  _selectedSpeaker = d['id']?.toString() ?? 'default';
-                  _openPopover = null;
-                }),
+                onTap: () {
+                  final id = d['id']?.toString() ?? 'default';
+                  setState(() {
+                    _selectedSpeaker = id;
+                    _openPopover = null;
+                  });
+                  if (_bridge.isAvailable && !_isPreviewOnly) {
+                    _bridge.call('media.set_audio_device', {'kind': 'output', 'deviceId': id});
+                  }
+                },
               ),
         ],
       );
@@ -1935,6 +2079,7 @@ class _RoomScreenState extends State<RoomScreen> {
       MouseRegion(
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: onTap,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),

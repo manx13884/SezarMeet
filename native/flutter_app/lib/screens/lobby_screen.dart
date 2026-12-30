@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../core/sezar_core_bridge.dart';
+import '../core/sezar_sfx.dart';
+import '../core/sezar_window_channel.dart';
 import '../modals/admin_modal.dart';
 import '../modals/dm_modal.dart';
 import '../modals/room_modals.dart';
@@ -118,16 +120,25 @@ class _LobbyScreenState extends State<LobbyScreen> {
   bool _minimizeToTray = false;
   String _selectedMic = 'default';
   String _selectedCam = 'default';
+  String _selectedSpeaker = 'default';
+  bool _osExcludeCapture = false;
+  bool _sfxEnabled = true;
+  List<Map<String, dynamic>> _devices = const [];
   bool _micOn = true;
   bool _camOn = false;
   bool _hideGuestKey = true;
   bool _busy = false;
+  bool _answeringCall = false;
   String? _errorMsg;
+  Timer? _outgoingTimer;
+  String? _outgoingStatus;
 
   LobbyUser? _user;
   List<HubPeer> _peers = [];
   List<HubRoom> _rooms = [];
   Set<String> _onlineIds = {};
+  final Map<String, String> _avatarCache = {};
+  final Map<String, String> _roomKeysCache = {};
   IncomingCallData? _incomingCall;
   String? _outgoingCallId;
   String? _outgoingTargetName;
@@ -164,6 +175,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
   @override
   void dispose() {
     _evSub?.cancel();
+    _outgoingTimer?.cancel();
     _serverCtrl.dispose();
     _pairCtrl.dispose();
     _setupUserCtrl.dispose();
@@ -177,7 +189,69 @@ class _LobbyScreenState extends State<LobbyScreen> {
     super.dispose();
   }
 
+  void _applyPrefs(Map<String, dynamic> prefs) {
+    final tm = prefs['themeMode']?.toString();
+    if (tm == 'light') {
+      widget.onThemeModeChanged(SezarThemeMode.light);
+    } else if (tm == 'system') {
+      widget.onThemeModeChanged(SezarThemeMode.system);
+    } else if (tm == 'dark') {
+      widget.onThemeModeChanged(SezarThemeMode.dark);
+    }
+    setState(() {
+      final url = prefs['serverUrl']?.toString().trim() ?? '';
+      if (url.isNotEmpty) _serverCtrl.text = url;
+      _transportOverride = prefs['transportOverride']?.toString() ?? _transportOverride;
+      _screenQuality = prefs['screenQuality']?.toString() ?? _screenQuality;
+      _mirrorShield = prefs['mirrorShield']?.toString() ?? _mirrorShield;
+      if (prefs['minimizeToTray'] is bool) _minimizeToTray = prefs['minimizeToTray'] == true;
+      if (prefs['sfxEnabled'] is bool) {
+        _sfxEnabled = prefs['sfxEnabled'] == true;
+        SezarSfx.enabled = _sfxEnabled;
+      }
+      if (prefs['osExcludeCapture'] is bool) _osExcludeCapture = prefs['osExcludeCapture'] == true;
+      if (prefs['selectedMic'] is String) _selectedMic = prefs['selectedMic'] as String;
+      if (prefs['selectedCam'] is String) _selectedCam = prefs['selectedCam'] as String;
+      if (prefs['selectedSpeaker'] is String) _selectedSpeaker = prefs['selectedSpeaker'] as String;
+    });
+  }
+
+  Future<void> _persistPrefs() async {
+    if (!_bridge.isAvailable) return;
+    final tm = switch (widget.themeMode) {
+      SezarThemeMode.light => 'light',
+      SezarThemeMode.system => 'system',
+      SezarThemeMode.dark => 'dark',
+    };
+    await _bridge.call('prefs.set', {
+      'prefs': {
+        'serverUrl': _serverCtrl.text.trim(),
+        'themeMode': tm,
+        'transportOverride': _transportOverride,
+        'screenQuality': _screenQuality,
+        'mirrorShield': _mirrorShield,
+        'minimizeToTray': _minimizeToTray,
+        'sfxEnabled': _sfxEnabled,
+        'osExcludeCapture': _osExcludeCapture,
+        'selectedMic': _selectedMic,
+        'selectedCam': _selectedCam,
+        'selectedSpeaker': _selectedSpeaker,
+      },
+    });
+  }
+
+  Future<void> _loadDevices() async {
+    if (!_bridge.isAvailable) return;
+    final res = await _bridge.call('media.list_devices');
+    if (!mounted || res['ok'] != true) return;
+    final raw = (res['data']['devices'] as List?) ?? const [];
+    setState(() {
+      _devices = raw.map((e) => (e as Map).cast<String, dynamic>()).toList();
+    });
+  }
+
   Future<void> _bootstrap() async {
+    _loadDevices();
     final keyRes = await _bridge.call('crypto.gen_passphrase');
     if (mounted && keyRes['ok'] == true) {
       _guestKeyCtrl.text = keyRes['data']['passphrase']?.toString() ?? '';
@@ -185,14 +259,29 @@ class _LobbyScreenState extends State<LobbyScreen> {
     final res = await _bridge.call('auth.restore');
     if (!mounted || res['ok'] != true) return;
     final data = (res['data'] as Map?)?.cast<String, dynamic>() ?? const {};
+    if (data['prefs'] is Map) {
+      _applyPrefs((data['prefs'] as Map).cast<String, dynamic>());
+    }
+    final savedUrl = data['serverUrl']?.toString() ?? '';
+    if (savedUrl.isNotEmpty) {
+      _serverCtrl.text = savedUrl;
+    }
+    if (data['offline'] == true) {
+      setState(() {
+        _errorMsg = 'Could not reach $savedUrl (${data['error'] ?? 'offline'}). Check URL and click Connect.';
+      });
+      return;
+    }
     if (data['restored'] == true) {
-      _serverCtrl.text = data['serverUrl']?.toString() ?? _serverCtrl.text;
       _applyConfig((data['config'] as Map?)?.cast<String, dynamic>() ?? const {});
       if (data['signedIn'] == true && data['user'] is Map) {
         setState(() {
           _user = LobbyUser.fromJson((data['user'] as Map).cast<String, dynamic>());
         });
         await _bridge.startEventLoop();
+        if (mounted && data['eventsError'] is String && (data['eventsError'] as String).isNotEmpty) {
+          showSezarToast(context, 'Realtime call link issue: ${data['eventsError']}', kind: SezarToastKind.err);
+        }
         await _refreshHub();
       }
     }
@@ -278,47 +367,77 @@ class _LobbyScreenState extends State<LobbyScreen> {
       case 'peers:changed':
       case 'room:updated':
       case 'room:deleted':
+      case 'room:member_removed':
+      case 'events:reconnected':
         _refreshHub();
+      case 'dm:new':
+        final fromId = ev['from']?.toString() ?? '';
+        final fromPeer = _peers.where((p) => p.id == fromId).firstOrNull;
+        showSezarToast(
+          context,
+          'New encrypted message from ${fromPeer?.displayName ?? 'teammate'}.',
+          kind: SezarToastKind.ok,
+        );
+        SezarSfx.play('chatPop');
       case 'call:ring':
-        setState(() => _incomingCall = IncomingCallData.fromEvent(ev));
+        setState(() {
+          _answeringCall = false;
+          _incomingCall = IncomingCallData.fromEvent(ev);
+        });
       case 'call:cancel':
       case 'call:missed':
         if (_incomingCall?.callId == ev['callId']) {
-          setState(() => _incomingCall = null);
+          setState(() {
+            _incomingCall = null;
+            _answeringCall = false;
+          });
         }
         if (_outgoingCallId == ev['callId']) {
+          _outgoingTimer?.cancel();
           setState(() {
             _outgoingCallId = null;
             _outgoingTargetName = null;
+            _outgoingStatus = null;
           });
+          if (t == 'call:missed') {
+            showSezarToast(context, 'No answer.', kind: SezarToastKind.info);
+          }
         }
       case 'call:declined':
         if (_outgoingCallId == ev['callId']) {
+          _outgoingTimer?.cancel();
           showSezarToast(context, '${ev['byName'] ?? 'User'} declined the call.', kind: SezarToastKind.info);
           setState(() {
             _outgoingCallId = null;
             _outgoingTargetName = null;
+            _outgoingStatus = null;
           });
         }
       case 'call:accepted':
         if (_outgoingCallId == ev['callId']) {
+          _outgoingTimer?.cancel();
           final room = _outgoingRoom ?? ev['room']?.toString() ?? 'team-room';
           final eng = ev['engine']?.toString() ?? _outgoingEngine;
           final tmode = ev['transportMode']?.toString() ?? _outgoingTransportMode;
           final key = _outgoingRoomKey ?? '';
           final vid = _outgoingVideo;
+          final alreadyInThisRoom = _activeRoom?.roomId == room;
           setState(() {
             _outgoingCallId = null;
             _outgoingTargetName = null;
+            _outgoingStatus = null;
             _outgoingRoom = null;
           });
-          _enterRoom(
-            roomId: room,
-            engine: eng,
-            transportMode: tmode,
-            roomKey: key,
-            video: vid,
-          );
+          // Do NOT disconnect/re-enter if already inside this group room when a 2nd peer answers!
+          if (!alreadyInThisRoom) {
+            _enterRoom(
+              roomId: room,
+              engine: eng,
+              transportMode: tmode,
+              roomKey: key,
+              video: vid,
+            );
+          }
         }
     }
   }
@@ -367,6 +486,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
     });
     showSezarToast(context, 'Admin account @${user.username} created!', kind: SezarToastKind.ok);
     await _bridge.startEventLoop();
+    if (mounted && res['data']['eventsError'] is String && (res['data']['eventsError'] as String).isNotEmpty) {
+      showSezarToast(context, 'Realtime call link issue: ${res['data']['eventsError']}', kind: SezarToastKind.err);
+    }
     await _refreshHub();
   }
 
@@ -390,10 +512,14 @@ class _LobbyScreenState extends State<LobbyScreen> {
     _loginPwCtrl.clear();
     showSezarToast(context, 'Signed in as ${user.displayName}.', kind: SezarToastKind.ok);
     await _bridge.startEventLoop();
+    if (mounted && res['data']['eventsError'] is String && (res['data']['eventsError'] as String).isNotEmpty) {
+      showSezarToast(context, 'Realtime call link issue: ${res['data']['eventsError']}', kind: SezarToastKind.err);
+    }
     await _refreshHub();
   }
 
   Future<void> _logout() async {
+    _outgoingTimer?.cancel();
     await _bridge.call('auth.logout');
     if (!mounted) return;
     setState(() {
@@ -401,8 +527,38 @@ class _LobbyScreenState extends State<LobbyScreen> {
       _peers = [];
       _rooms = [];
       _onlineIds = {};
+      _avatarCache.clear();
+      _roomKeysCache.clear();
       _incomingCall = null;
+      _answeringCall = false;
       _outgoingCallId = null;
+      _outgoingTargetName = null;
+      _outgoingStatus = null;
+    });
+  }
+
+  Future<void> _fetchPeerAvatar(String uid, int updatedAt) async {
+    if (updatedAt <= 0) return;
+    final key = '$uid:$updatedAt';
+    if (_avatarCache.containsKey(key)) return;
+    final res = await _bridge.call('users.avatar', {'userId': uid});
+    if (!mounted || res['ok'] != true) return;
+    final b64 = res['data']['dataBase64']?.toString() ?? '';
+    if (b64.isEmpty) return;
+    _avatarCache[key] = b64;
+    setState(() {
+      _peers = _peers
+          .map((p) => p.id == uid
+              ? HubPeer(
+                  id: p.id,
+                  username: p.username,
+                  displayName: p.displayName,
+                  online: p.online,
+                  avatarBase64: b64,
+                  pubKeyJwk: p.pubKeyJwk,
+                )
+              : p)
+          .toList();
     });
   }
 
@@ -411,17 +567,25 @@ class _LobbyScreenState extends State<LobbyScreen> {
     final peersRes = await _bridge.call('dm.peers');
     final roomsRes = await _bridge.call('rooms.list');
     if (!mounted) return;
+    final toFetchAvatars = <(String, int)>[];
     setState(() {
       if (peersRes['ok'] == true) {
         final raw = (peersRes['data']['peers'] as List?) ?? const [];
         _peers = raw.map((e) {
           final m = (e as Map).cast<String, dynamic>();
           final id = m['id']?.toString() ?? '';
+          final avTs = (m['avatarUpdatedAt'] as num?)?.toInt() ?? 0;
+          final avKey = '$id:$avTs';
+          final cachedAv = avTs > 0 ? _avatarCache[avKey] : null;
+          if (avTs > 0 && cachedAv == null) {
+            toFetchAvatars.add((id, avTs));
+          }
           return HubPeer(
             id: id,
             username: m['username']?.toString() ?? '',
             displayName: m['displayName']?.toString() ?? '',
             online: m['online'] == true || _onlineIds.contains(id),
+            avatarBase64: cachedAv,
             pubKeyJwk: (m['pubKeyJwk'] as Map?)?.cast<String, dynamic>(),
           );
         }).toList();
@@ -430,6 +594,24 @@ class _LobbyScreenState extends State<LobbyScreen> {
         final raw = (roomsRes['data']['rooms'] as List?) ?? const [];
         _rooms = raw.map((e) => HubRoom.fromJson((e as Map).cast<String, dynamic>())).toList();
       }
+    });
+    for (final item in toFetchAvatars) {
+      unawaited(_fetchPeerAvatar(item.$1, item.$2));
+    }
+  }
+
+  void _startOutgoingTimer(String callId) {
+    _outgoingTimer?.cancel();
+    _outgoingTimer = Timer(const Duration(seconds: 45), () {
+      if (!mounted || _outgoingCallId != callId) return;
+      final cid = _outgoingCallId;
+      setState(() {
+        _outgoingCallId = null;
+        _outgoingTargetName = null;
+        _outgoingStatus = null;
+      });
+      if (cid != null) _bridge.call('calls.cancel', {'callId': cid});
+      showSezarToast(context, 'Call timed out — no answer.', kind: SezarToastKind.info);
     });
   }
 
@@ -446,18 +628,32 @@ class _LobbyScreenState extends State<LobbyScreen> {
       showSezarToast(context, res['error']?.toString() ?? 'Call failed.', kind: SezarToastKind.err);
       return;
     }
+    final callId = res['data']['call']['id']?.toString();
+    final room = res['data']['call']['room']?.toString();
+    final roomKey = res['data']['roomKey']?.toString() ?? '';
+    if (room != null && roomKey.isNotEmpty) _roomKeysCache[room] = roomKey;
+    final delivered = res['data']['delivered'] == true;
+    final online = res['data']['online'] == true;
     setState(() {
-      _outgoingCallId = res['data']['call']['id']?.toString();
+      _outgoingCallId = callId;
       _outgoingTargetName = peer.displayName;
-      _outgoingRoom = res['data']['call']['room']?.toString();
-      _outgoingRoomKey = res['data']['roomKey']?.toString();
+      _outgoingRoom = room;
+      _outgoingRoomKey = roomKey;
       _outgoingEngine = _engine;
       _outgoingTransportMode = _effectiveTransport;
       _outgoingVideo = video;
+      _outgoingStatus = (!delivered && !online)
+          ? '${peer.displayName} appears offline · Waiting for answer…'
+          : (video ? 'Ringing (Video call · E2EE)…' : 'Ringing (Audio call · E2EE)…');
     });
+    if (callId != null) _startOutgoingTimer(callId);
   }
 
   Future<void> _ringGroup(HubRoom group, bool video) async {
+    if (group.members.isEmpty) {
+      showSezarToast(context, 'Add at least one member to "${group.name}" first.', kind: SezarToastKind.err);
+      return;
+    }
     final pubMap = <String, dynamic>{};
     for (final p in _peers) {
       if (group.members.contains(p.id) && p.pubKeyJwk != null) {
@@ -479,17 +675,76 @@ class _LobbyScreenState extends State<LobbyScreen> {
     }
     final calls = (res['data']['calls'] as List?) ?? const [];
     if (calls.isNotEmpty) {
+      final firstId = (calls.first as Map)['callId']?.toString();
+      final room = res['data']['room']?.toString();
+      final roomKey = res['data']['roomKey']?.toString() ?? '';
+      if (room != null && roomKey.isNotEmpty) _roomKeysCache[room] = roomKey;
+      final onlineCount = calls.where((c) => c is Map && c['delivered'] == true).length;
       setState(() {
-        _outgoingCallId = (calls.first as Map)['callId']?.toString();
+        _outgoingCallId = firstId;
         _outgoingTargetName = group.name;
-        _outgoingRoom = res['data']['room']?.toString();
-        _outgoingRoomKey = res['data']['roomKey']?.toString();
+        _outgoingRoom = room;
+        _outgoingRoomKey = roomKey;
         _outgoingEngine = res['data']['engine']?.toString() ?? group.engine;
         _outgoingTransportMode = res['data']['transportMode']?.toString() ?? group.transportMode;
         _outgoingVideo = video;
+        _outgoingStatus = onlineCount == 0
+            ? 'Members appear offline · Waiting…'
+            : 'Ringing $onlineCount/${calls.length} online member(s)…';
       });
+      if (firstId != null) _startOutgoingTimer(firstId);
     }
     showSezarToast(context, 'Ringing ${calls.length} member(s)…', kind: SezarToastKind.ok);
+  }
+
+  Future<void> _acceptIncomingCall(IncomingCallData ic, {required bool acceptVideo}) async {
+    if (_answeringCall) return;
+    setState(() => _answeringCall = true);
+    final ansRes = await _bridge.call('calls.answer', {'callId': ic.callId});
+    if (!mounted) return;
+    if (ansRes['ok'] != true) {
+      setState(() {
+        _answeringCall = false;
+        _incomingCall = null;
+      });
+      showSezarToast(
+        context,
+        ansRes['error']?.toString() ?? 'Call expired or could not be answered.',
+        kind: SezarToastKind.err,
+      );
+      return;
+    }
+    final serverCall = (ansRes['data']['call'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final roomId = serverCall['room']?.toString() ?? ic.room;
+    final eng = serverCall['engine']?.toString() ?? ic.engine;
+    final tmode = serverCall['transportMode']?.toString() ?? ic.transportMode;
+    String roomKey = _roomKeysCache[roomId] ?? '';
+    if (ic.keyEnvelope != null) {
+      final kRes = await _bridge.call('crypto.unwrap_room_key', {
+        'roomId': roomId,
+        'keyEnvelope': ic.keyEnvelope,
+      });
+      if (kRes['ok'] == true) {
+        roomKey = kRes['data']['roomKey']?.toString() ?? roomKey;
+        if (roomKey.isNotEmpty) _roomKeysCache[roomId] = roomKey;
+      } else {
+        if (!mounted) return;
+        showSezarToast(context, 'Could not unwrap room E2EE key: ${kRes['error']}', kind: SezarToastKind.err);
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _incomingCall = null;
+      _answeringCall = false;
+      _engine = eng;
+    });
+    await _enterRoom(
+      roomId: roomId,
+      engine: eng,
+      transportMode: tmode,
+      roomKey: roomKey,
+      video: acceptVideo,
+    );
   }
 
   Future<void> _enterRoom({
@@ -500,11 +755,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
     bool video = false,
   }) async {
     final displayName = _user?.displayName ?? (_guestNameCtrl.text.trim().isNotEmpty ? _guestNameCtrl.text.trim() : 'Guest');
-    var effectiveKey = roomKey;
+    var effectiveKey = roomKey.isNotEmpty ? roomKey : (_roomKeysCache[roomId] ?? '');
     if (effectiveKey.isEmpty) {
       final kRes = await _bridge.call('crypto.gen_passphrase');
       if (kRes['ok'] == true) effectiveKey = kRes['data']['passphrase']?.toString() ?? '';
     }
+    if (effectiveKey.isNotEmpty) _roomKeysCache[roomId] = effectiveKey;
     final res = await _bridge.call('media.connect', {
       'room': roomId,
       'name': displayName,
@@ -679,18 +935,31 @@ class _LobbyScreenState extends State<LobbyScreen> {
         minimizeToTray: _minimizeToTray,
         forceTransport: _transportForced,
         defaultTransport: _transportDefault,
+        selectedMic: _selectedMic,
+        selectedCam: _selectedCam,
+        selectedSpeaker: _selectedSpeaker,
+        osExcludeCapture: _osExcludeCapture,
+        sfxEnabled: _sfxEnabled,
       ),
+      devices: _devices,
       signedIn: _user != null,
       userDisplayName: _user?.displayName,
       userAvatarBase64: _user?.avatarBase64,
       onSave: (next) async {
         widget.onThemeModeChanged(next.themeMode);
+        SezarSfx.enabled = next.sfxEnabled;
         setState(() {
           _transportOverride = next.transportOverride;
           _screenQuality = next.screenQuality;
           _mirrorShield = next.mirrorShield;
           _minimizeToTray = next.minimizeToTray;
+          _selectedMic = next.selectedMic;
+          _selectedCam = next.selectedCam;
+          _selectedSpeaker = next.selectedSpeaker;
+          _osExcludeCapture = next.osExcludeCapture;
+          _sfxEnabled = next.sfxEnabled;
         });
+        await _persistPrefs();
         if (next.serverUrl.isNotEmpty && next.serverUrl != _serverCtrl.text.trim()) {
           _serverCtrl.text = next.serverUrl;
           await _connectServer();
@@ -737,7 +1006,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
         children: [
           Column(
             children: [
-              SezarTitleBar(brand: _serverName),
+              SezarTitleBar(
+                brand: _serverName,
+                onClose: _minimizeToTray ? SezarWindowChannel.hide : SezarWindowChannel.close,
+              ),
               Expanded(
                 child: Center(
                   child: SingleChildScrollView(
@@ -779,48 +1051,32 @@ class _LobbyScreenState extends State<LobbyScreen> {
           if (_incomingCall != null)
             IncomingRingOverlay(
               call: _incomingCall!,
+              busy: _answeringCall,
               onDecline: () async {
                 final cid = _incomingCall!.callId;
-                setState(() => _incomingCall = null);
-                await _bridge.call('calls.decline', {'callId': cid});
-              },
-              onAccept: () async {
-                final ic = _incomingCall!;
                 setState(() {
                   _incomingCall = null;
-                  // Auto-sync receiver protocol & transport to caller's room!
-                  _engine = ic.engine;
+                  _answeringCall = false;
                 });
-                await _bridge.call('calls.answer', {'callId': ic.callId});
-                String roomKey = '';
-                if (ic.keyEnvelope != null) {
-                  final kRes = await _bridge.call('crypto.unwrap_room_key', {
-                    'roomId': ic.room,
-                    'keyEnvelope': ic.keyEnvelope,
-                  });
-                  if (kRes['ok'] == true) {
-                    roomKey = kRes['data']['roomKey']?.toString() ?? '';
-                  }
-                }
-                if (!mounted) return;
-                await _enterRoom(
-                  roomId: ic.room,
-                  engine: ic.engine,
-                  transportMode: ic.transportMode,
-                  roomKey: roomKey,
-                  video: ic.video,
-                );
+                await _bridge.call('calls.decline', {'callId': cid});
               },
+              onAcceptAudio: _incomingCall!.video
+                  ? () => _acceptIncomingCall(_incomingCall!, acceptVideo: false)
+                  : null,
+              onAccept: () => _acceptIncomingCall(_incomingCall!, acceptVideo: _incomingCall!.video),
             ),
           if (_outgoingTargetName != null)
             OutgoingRingOverlay(
               targetName: _outgoingTargetName!,
               video: _outgoingVideo,
+              statusText: _outgoingStatus,
               onCancel: () async {
+                _outgoingTimer?.cancel();
                 final cid = _outgoingCallId;
                 setState(() {
                   _outgoingCallId = null;
                   _outgoingTargetName = null;
+                  _outgoingStatus = null;
                 });
                 if (cid != null) await _bridge.call('calls.cancel', {'callId': cid});
               },
@@ -976,8 +1232,11 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     SezarSelect<String>(
                       compact: true,
                       value: _selectedMic,
-                      options: const [SezarSelectOption(value: 'default', label: 'Default microphone')],
-                      onChanged: (v) => setState(() => _selectedMic = v),
+                      options: _deviceOptions('audioinput', 'Default microphone'),
+                      onChanged: (v) {
+                        setState(() => _selectedMic = v);
+                        _persistPrefs();
+                      },
                     ),
                   ],
                 ),
@@ -992,8 +1251,11 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     SezarSelect<String>(
                       compact: true,
                       value: _selectedCam,
-                      options: const [SezarSelectOption(value: 'default', label: 'Default camera')],
-                      onChanged: (v) => setState(() => _selectedCam = v),
+                      options: _deviceOptions('videoinput', 'Default camera'),
+                      onChanged: (v) {
+                        setState(() => _selectedCam = v);
+                        _persistPrefs();
+                      },
                     ),
                   ],
                 ),
@@ -1019,10 +1281,25 @@ class _LobbyScreenState extends State<LobbyScreen> {
     );
   }
 
+  List<SezarSelectOption<String>> _deviceOptions(String kind, String fallbackLabel) {
+    final matching = _devices.where((d) => d['kind'] == kind).toList();
+    if (matching.isEmpty) {
+      return [SezarSelectOption(value: 'default', label: fallbackLabel)];
+    }
+    return [
+      for (final d in matching)
+        SezarSelectOption(
+          value: d['id']?.toString() ?? 'default',
+          label: d['label']?.toString() ?? fallbackLabel,
+        ),
+    ];
+  }
+
   Widget _roundMediaBtn(SezarColors c, String icon, bool active, VoidCallback onTap) {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Container(
           width: 34,
@@ -1322,15 +1599,29 @@ class _LobbyScreenState extends State<LobbyScreen> {
                 ),
               ),
               if (u.role == 'admin') ...[
-                GestureDetector(
-                  onTap: _openAdminModal,
-                  child: Text('Users', style: TextStyle(color: c.accentText, fontSize: 11.0, fontWeight: FontWeight.w600)),
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _openAdminModal,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                      child: Text('Users', style: TextStyle(color: c.accentText, fontSize: 11.0, fontWeight: FontWeight.w600)),
+                    ),
+                  ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 4),
               ],
-              GestureDetector(
-                onTap: _logout,
-                child: Text('Sign out', style: TextStyle(color: c.dangerText, fontSize: 11.0, fontWeight: FontWeight.w600)),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _logout,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Text('Sign out', style: TextStyle(color: c.dangerText, fontSize: 11.0, fontWeight: FontWeight.w600)),
+                  ),
+                ),
               ),
             ],
           ),
@@ -1442,8 +1733,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
               MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
                   onTap: onAction,
-                  child: Text(actionLabel, style: TextStyle(color: c.accentText, fontSize: 11.0, fontWeight: FontWeight.w700)),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                    child: Text(actionLabel, style: TextStyle(color: c.accentText, fontSize: 11.0, fontWeight: FontWeight.w700)),
+                  ),
                 ),
               ),
             ],
@@ -1498,6 +1793,14 @@ class _LobbyScreenState extends State<LobbyScreen> {
   Widget _groupCallRow(SezarColors c, HubRoom g) {
     final canEdit = g.createdBy == _user?.id;
     final canDelete = canEdit || _user?.role == 'admin';
+    final memberPeers = g.members
+        .map((id) => _peers.where((p) => p.id == id).firstOrNull)
+        .whereType<HubPeer>()
+        .take(3)
+        .toList();
+    final avatarItems = memberPeers.isNotEmpty
+        ? memberPeers.map((p) => (p.displayName, p.avatarBase64)).toList()
+        : [(g.name.isNotEmpty ? g.name : 'G', null)];
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
       decoration: BoxDecoration(
@@ -1507,33 +1810,24 @@ class _LobbyScreenState extends State<LobbyScreen> {
       ),
       child: Row(
         children: [
-          // Clean overlapping mini avatars (~30% overlap + panel border ring for legibility)
           SizedBox(
-            width: 62,
+            width: 26.0 + (avatarItems.length - 1) * 17.0,
             height: 26,
             child: Stack(
               children: [
-                Positioned(
-                  left: 0,
-                  child: Container(
-                    decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: c.bgPanel, width: 2)),
-                    child: const SezarAvatar(displayName: 'A', size: 22, fallbackTint: Color(0xFF991B1B)),
+                for (int i = 0; i < avatarItems.length; i++)
+                  Positioned(
+                    left: i * 17.0,
+                    child: Container(
+                      decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: c.bgPanel, width: 2)),
+                      child: SezarAvatar(
+                        displayName: avatarItems[i].$1,
+                        size: 22,
+                        base64Data: avatarItems[i].$2,
+                        fallbackTint: i == 0 ? const Color(0xFF991B1B) : c.bgElevated,
+                      ),
+                    ),
                   ),
-                ),
-                Positioned(
-                  left: 17,
-                  child: Container(
-                    decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: c.bgPanel, width: 2)),
-                    child: SezarAvatar(displayName: 'B', size: 22, fallbackTint: c.bgElevated),
-                  ),
-                ),
-                Positioned(
-                  left: 34,
-                  child: Container(
-                    decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: c.bgPanel, width: 2)),
-                    child: SezarAvatar(displayName: 'C', size: 22, fallbackTint: c.bgElevated),
-                  ),
-                ),
               ],
             ),
           ),
@@ -1655,6 +1949,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Container(
           width: 28,
@@ -1675,6 +1970,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Container(
           width: 26,
@@ -1695,9 +1991,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
           child: SezarIcon('hub_close', size: 11, color: c.dangerText),
         ),
       ),

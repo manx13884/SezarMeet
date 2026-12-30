@@ -5,6 +5,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "stylus_hook.h"
 #include "video_texture.h"
+#include "window_channel.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -29,7 +30,11 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   sezarmeet::RegisterVideoTextureChannel(flutter_controller_->engine(), GetHandle());
   sezarmeet::RegisterStylusHistoryChannel(flutter_controller_->engine());
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  sezarmeet::RegisterWindowChannel(flutter_controller_->engine(), GetHandle());
+  HWND child_hwnd = flutter_controller_->view()->GetNativeWindow();
+  SetChildContent(child_hwnd);
+  sezarmeet::AttachChildResizeHook(child_hwnd, GetHandle());
+  sezarmeet::EnableFramelessChrome(GetHandle());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -55,6 +60,26 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_NCCALCSIZE) {
+    LRESULT nc_result = 0;
+    if (sezarmeet::HandleFramelessNcCalcSize(hwnd, wparam, lparam, &nc_result)) {
+      return nc_result;
+    }
+  }
+  if (message == WM_NCHITTEST) {
+    LRESULT hit_result = 0;
+    if (sezarmeet::HandleFramelessNcHitTest(hwnd, lparam, &hit_result)) {
+      return hit_result;
+    }
+  }
+  if (message == WM_GETMINMAXINFO) {
+    auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
+    UINT dpi = ::GetDpiForWindow(hwnd);
+    if (dpi == 0) dpi = 96;
+    mmi->ptMinTrackSize.x = ::MulDiv(640, static_cast<int>(dpi), 96);
+    mmi->ptMinTrackSize.y = ::MulDiv(480, static_cast<int>(dpi), 96);
+    return 0;
+  }
   if (sezarmeet::HandlePointerUpdateForStylus(hwnd, message, wparam, lparam)) {
     return 0;
   }
@@ -69,6 +94,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_SIZE:
+      sezarmeet::NotifyWindowMaximizeState(hwnd);
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

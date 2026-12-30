@@ -19,12 +19,14 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use livekit::e2ee::key_provider::{KeyDerivationAlgorithm, KeyProvider, KeyProviderOptions};
 use livekit::e2ee::{E2eeOptions, EncryptionType};
-use livekit::track::{TrackSource};
+use livekit::options::TrackPublishOptions;
+use livekit::prelude::{PlatformAudio, PlayoutDeviceId, RecordingDeviceId};
+use livekit::track::{LocalAudioTrack, LocalTrack, TrackSource};
 use livekit::webrtc::peer_connection_factory::{
     ContinualGatheringPolicy, IceServer, IceTransportsType, RtcConfiguration,
 };
 use livekit::{DataPacket, Room, RoomEvent, RoomOptions};
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
 
@@ -98,6 +100,8 @@ fn source_label(src: TrackSource) -> &'static str {
 pub struct LiveKitEngine {
     room: Arc<Room>,
     guard: Arc<LiveKitLifecycleGuard>,
+    platform_audio: Mutex<Option<PlatformAudio>>,
+    mic_published: AtomicBool,
     transport_mode: TransportMode,
     key_size: E2eeKeySize,
     active_key_index: AtomicI32,
@@ -299,9 +303,18 @@ impl LiveKitEngine {
             }
         });
 
+        let platform_audio = PlatformAudio::new().ok().map(|audio| {
+            let _ = audio.set_echo_cancellation(true, true);
+            let _ = audio.set_noise_suppression(true, true);
+            let _ = audio.set_auto_gain_control(true, true);
+            audio
+        });
+
         Ok(Self {
             room: Arc::new(room),
             guard: Arc::new(LiveKitLifecycleGuard::new()),
+            platform_audio: Mutex::new(platform_audio),
+            mic_published: AtomicBool::new(false),
             transport_mode: params.transport_mode,
             key_size: params.e2ee_key_size,
             active_key_index: AtomicI32::new(0),
@@ -332,6 +345,43 @@ impl RtcEngine for LiveKitEngine {
 
     async fn set_mic(&self, enabled: bool) -> Result<(), MediaError> {
         let room = self.room.clone();
+        if enabled && !self.mic_published.load(Ordering::SeqCst) {
+            let source_opt = {
+                let guard = self.platform_audio.lock().await;
+                if let Some(audio) = guard.as_ref() {
+                    let _ = audio.start_recording();
+                    Some(audio.rtc_source())
+                } else {
+                    None
+                }
+            };
+            if let Some(rtc_source) = source_opt {
+                let publish_res = self
+                    .guard
+                    .run_serialized(|| async move {
+                        let track = LocalAudioTrack::create_audio_track("mic", rtc_source);
+                        let opts = TrackPublishOptions {
+                            source: TrackSource::Microphone,
+                            dtx: true,
+                            red: true,
+                            ..Default::default()
+                        };
+                        room.local_participant()
+                            .publish_track(LocalTrack::Audio(track), opts)
+                            .await
+                            .map_err(|e| MediaError::ConnectFailed(format!("Failed to publish microphone: {e}")))
+                    })
+                    .await;
+                if let Err(e) = publish_res {
+                    log::warn!("Microphone publish error: {e}");
+                    return Err(e);
+                }
+                self.mic_published.store(true, Ordering::SeqCst);
+            }
+            *self.mic_enabled.lock().await = true;
+            return Ok(());
+        }
+
         self.guard
             .run_serialized(|| async move {
                 for (_sid, pub_track) in room.local_participant().track_publications() {
@@ -387,6 +437,33 @@ impl RtcEngine for LiveKitEngine {
 
     async fn set_screen_quality(&self, quality: ScreenQuality) -> Result<(), MediaError> {
         *self.screen_quality.lock().await = quality;
+        Ok(())
+    }
+
+    async fn set_audio_device(&self, kind: &str, device_id: &str) -> Result<(), MediaError> {
+        let clean = device_id.trim();
+        if clean.is_empty() || clean == "default" {
+            return Ok(());
+        }
+        let guard = self.platform_audio.lock().await;
+        let Some(audio) = guard.as_ref() else {
+            return Ok(());
+        };
+        if kind == "input" || kind == "audioinput" {
+            let res = if let Ok(idx) = clean.parse::<usize>() {
+                audio.switch_recording_device_by_index(idx)
+            } else {
+                audio.switch_recording_device(&RecordingDeviceId::from_unchecked_guid(clean))
+            };
+            res.map_err(|e| MediaError::InvalidConfig(format!("Microphone switch failed: {e}")))?;
+        } else if kind == "output" || kind == "audiooutput" {
+            let res = if let Ok(idx) = clean.parse::<usize>() {
+                audio.switch_playout_device_by_index(idx)
+            } else {
+                audio.switch_playout_device(&PlayoutDeviceId::from_unchecked_guid(clean))
+            };
+            res.map_err(|e| MediaError::InvalidConfig(format!("Speaker switch failed: {e}")))?;
+        }
         Ok(())
     }
 
@@ -452,6 +529,9 @@ impl RtcEngine for LiveKitEngine {
     }
 
     async fn disconnect(&self) -> Result<(), MediaError> {
+        if let Some(audio) = self.platform_audio.lock().await.take() {
+            let _ = audio.stop_recording();
+        }
         let room = self.room.clone();
         self.guard
             .run_serialized(|| async move {

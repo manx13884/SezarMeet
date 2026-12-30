@@ -572,6 +572,28 @@ impl ApiClient {
         Ok((val, E2eeKeySize::from_bits(ks_bits)?))
     }
 
+    /// Posts to `/api/token` or `/api/turn/session` and returns `(status, json)` so callers
+    /// can inspect `409 { engineConflict | escalateTo, activeEngine, activeTransportMode }`.
+    pub async fn post_media_session_raw(
+        &self,
+        path: &str,
+        bearer: Option<&str>,
+        body: Value,
+    ) -> Result<(u16, Value), NetError> {
+        assert_zero_knowledge_payload(&body)?;
+        let url = format!("{}{}", self.base_url, path);
+        let mut req = self.http.request(Method::POST, url).json(&body);
+        if let Some(tok) = bearer {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req.send().await?;
+        let status = resp.status().as_u16();
+        let text = resp.text().await?;
+        let val = serde_json::from_str::<Value>(&text)
+            .unwrap_or_else(|_| json!({ "error": text }));
+        Ok((status, val))
+    }
+
     // ==================== HOST MODERATION ====================
     pub async fn host_lock(&self, host_token: &str, locked: bool) -> Result<Value, NetError> {
         self.request_json(

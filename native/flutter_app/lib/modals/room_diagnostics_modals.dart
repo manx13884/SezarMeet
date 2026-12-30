@@ -180,7 +180,7 @@ Future<void> showStatsModal(
                 crossAxisCount: 2,
                 mainAxisSpacing: 6,
                 crossAxisSpacing: 6,
-                childAspectRatio: 2.8,
+                childAspectRatio: 2.4,
                 physics: const NeverScrollableScrollPhysics(),
                 children: [
                   statTile('Round-Trip Time', stats.rttMs != null ? '${stats.rttMs} ms' : '-- ms'),

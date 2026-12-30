@@ -184,6 +184,9 @@ pub trait RtcEngine: Send + Sync {
     ) -> Result<(), MediaError>;
     async fn set_desktop_audio(&self, enabled: bool, volume: f32) -> Result<(), MediaError>;
     async fn set_screen_quality(&self, quality: crate::capture::ScreenQuality) -> Result<(), MediaError>;
+    async fn set_audio_device(&self, _kind: &str, _device_id: &str) -> Result<(), MediaError> {
+        Ok(())
+    }
     async fn publish_data(&self, payload: Vec<u8>) -> Result<(), MediaError>;
     async fn rotate_key(&self, new_passphrase: &str) -> Result<(), MediaError>;
     async fn get_stats(&self) -> Result<MediaStatsSnapshot, MediaError>;

@@ -283,8 +283,11 @@ Prebuilt, checksum-verified installers for **both clients** are automatically bu
 | **Electron** | 🪟 Windows (Portable) | `SezarMeet-4.1.0-x64-Portable.exe` | Standalone `.exe`, no install |
 | **Electron** | 🐧 Linux (AppImage) | `SezarMeet-4.1.0-x86_64.AppImage` | `chmod +x` and run |
 | **Electron** | 🐧 Linux (Debian/Ubuntu) | `SezarMeet-4.1.0-amd64.deb` | `sudo apt install ./SezarMeet-4.1.0-amd64.deb` |
-| **Native (Rust+Flutter)** | 🪟 Windows (x64) | `SezarMeet-native-windows-x64.zip` | Extract & run `sezarmeet_app.exe` |
-| **Native (Rust+Flutter)** | 🐧 Linux (x86_64) | `SezarMeet-native-linux-x86_64.tar.gz` | Extract & run `./sezarmeet_app` |
+| **Native (Rust+Flutter)** | 🪟 Windows (Installer) | `SezarMeet-native-4.1.0-x64-Setup.exe` | Inno Setup installer + `sezarmeet://` handler |
+| **Native (Rust+Flutter)** | 🪟 Windows (Portable) | `SezarMeet-native-windows-x64.zip` | Extract & run `sezarmeet_app.exe` |
+| **Native (Rust+Flutter)** | 🐧 Linux (AppImage) | `SezarMeet-native-4.1.0-x86_64.AppImage` | `chmod +x` and run |
+| **Native (Rust+Flutter)** | 🐧 Linux (Debian/Ubuntu) | `SezarMeet-native-4.1.0-amd64.deb` | `sudo apt install ./SezarMeet-native-4.1.0-amd64.deb` |
+| **Native (Rust+Flutter)** | 🐧 Linux (Tarball) | `SezarMeet-native-linux-x86_64.tar.gz` | Extract & run `./sezarmeet_app` |
 | **Verification** | 🔍 Checksums | `SHA256SUMS.txt` / `SHA256SUMS-native.txt` | Verify download integrity |
 
 **Desktop Features & Shortcuts:**

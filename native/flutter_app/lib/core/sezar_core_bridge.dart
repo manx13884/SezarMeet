@@ -13,7 +13,8 @@ typedef _FreeNative = Void Function(Pointer<Utf8>);
 typedef _FreeDart = void Function(Pointer<Utf8>);
 
 /// Upgrade-friendly Dart facade over `libsezarmeet_core.so` / `sezarmeet_core.dll`.
-/// All calls run in a background worker isolate so the Flutter UI / InkZero hot path never blocks.
+/// Uses ONE persistent background worker isolate for commands (zero per-click isolate
+/// spawn lag!) and ONE dedicated event polling isolate for `/events` + media callbacks.
 class SezarCoreBridge {
   static SezarCoreBridge? _instance;
   final DynamicLibrary? _lib;
@@ -23,6 +24,13 @@ class SezarCoreBridge {
       StreamController<Map<String, dynamic>>.broadcast();
   Isolate? _eventIsolate;
   ReceivePort? _eventPort;
+  Isolate? _workerIsolate;
+  ReceivePort? _workerReadyPort;
+  ReceivePort? _workerReplyPort;
+  SendPort? _workerSendPort;
+  Completer<void>? _workerInitCompleter;
+  int _nextReqId = 1;
+  final Map<int, Completer<Map<String, dynamic>>> _pending = {};
   final String? _libPath;
 
   SezarCoreBridge._ready(this._lib, this._libPath)
@@ -76,33 +84,104 @@ class SezarCoreBridge {
 
   Stream<Map<String, dynamic>> get events => _eventsCtrl.stream;
 
-  /// Invokes one JSON command off the UI thread.
+  Future<void> _ensureWorker() async {
+    if (_workerSendPort != null) return;
+    if (_workerInitCompleter != null) return _workerInitCompleter!.future;
+    final init = Completer<void>();
+    _workerInitCompleter = init;
+    _workerReadyPort = ReceivePort();
+    _workerReplyPort = ReceivePort();
+    _workerReplyPort!.listen((msg) {
+      if (msg is List && msg.length == 2 && msg[0] is int && msg[1] is String) {
+        final id = msg[0] as int;
+        final raw = msg[1] as String;
+        final comp = _pending.remove(id);
+        if (comp != null && !comp.isCompleted) {
+          try {
+            final decoded = jsonDecode(raw);
+            if (decoded is Map<String, dynamic>) {
+              comp.complete(decoded);
+            } else {
+              comp.complete({'ok': false, 'error': 'Invalid response envelope from Rust core.'});
+            }
+          } catch (e) {
+            comp.complete({'ok': false, 'error': 'JSON decode error: $e'});
+          }
+        }
+      }
+    });
+    _workerReadyPort!.listen((msg) {
+      if (msg is SendPort) {
+        _workerSendPort = msg;
+        if (!init.isCompleted) init.complete();
+      }
+    });
+    try {
+      _workerIsolate = await Isolate.spawn(
+        _workerLoop,
+        (_workerReadyPort!.sendPort, _workerReplyPort!.sendPort, _libPath),
+      );
+      await init.future;
+    } catch (e) {
+      if (!init.isCompleted) init.completeError(e);
+      _workerInitCompleter = null;
+      rethrow;
+    }
+  }
+
+  static void _workerLoop((SendPort, SendPort, String?) cfg) {
+    final ready = cfg.$1;
+    final reply = cfg.$2;
+    final path = cfg.$3;
+    final lib = path != null ? DynamicLibrary.open(path) : _openDefault();
+    final callFn = lib?.lookupFunction<_CallNative, _CallDart>('sezar_core_call');
+    final freeFn = lib?.lookupFunction<_FreeNative, _FreeDart>('sezar_core_free_string');
+    final inbox = ReceivePort();
+    ready.send(inbox.sendPort);
+
+    inbox.listen((msg) {
+      if (msg is List && msg.length == 2 && msg[0] is int && msg[1] is String) {
+        final id = msg[0] as int;
+        final payload = msg[1] as String;
+        if (callFn == null || freeFn == null) {
+          reply.send([id, '{"ok":false,"error":"Native Rust core library is not loaded."}']);
+          return;
+        }
+        final inPtr = payload.toNativeUtf8();
+        try {
+          final outPtr = callFn(inPtr);
+          if (outPtr == nullptr) {
+            reply.send([id, '{"ok":false,"error":"Null response from Rust core."}']);
+          } else {
+            try {
+              reply.send([id, outPtr.toDartString()]);
+            } finally {
+              freeFn(outPtr);
+            }
+          }
+        } finally {
+          calloc.free(inPtr);
+        }
+      }
+    });
+  }
+
+  /// Invokes one JSON command on the persistent off-UI worker isolate.
   Future<Map<String, dynamic>> call(String cmd, [Map<String, dynamic>? args]) async {
     if (!isAvailable) {
       return {'ok': false, 'error': 'Native Rust core library is not loaded.'};
     }
+    try {
+      await _ensureWorker();
+    } catch (e) {
+      return {'ok': false, 'error': 'Failed to start native worker: $e'};
+    }
+    final id = _nextReqId++;
+    final comp = Completer<Map<String, dynamic>>();
+    _pending[id] = comp;
     final payload = jsonEncode({'cmd': cmd, ...?args});
-    final path = _libPath;
-    return Isolate.run(() {
-      final lib = path != null ? DynamicLibrary.open(path) : _openDefault()!;
-      final callFn = lib.lookupFunction<_CallNative, _CallDart>('sezar_core_call');
-      final freeFn = lib.lookupFunction<_FreeNative, _FreeDart>('sezar_core_free_string');
-      final inPtr = payload.toNativeUtf8();
-      try {
-        final outPtr = callFn(inPtr);
-        if (outPtr == nullptr) {
-          return {'ok': false, 'error': 'Null response from Rust core.'};
-        }
-        try {
-          final raw = outPtr.toDartString();
-          return jsonDecode(raw) as Map<String, dynamic>;
-        } finally {
-          freeFn(outPtr);
-        }
-      } finally {
-        calloc.free(inPtr);
-      }
-    });
+    _workerSendPort!.send([id, payload]);
+    return comp.future;
   }
 
   /// Starts a dedicated background isolate blocking on `sezar_core_poll_event(250)`.
@@ -142,6 +221,20 @@ class SezarCoreBridge {
   }
 
   void dispose() {
+    for (final c in _pending.values) {
+      if (!c.isCompleted) {
+        c.complete({'ok': false, 'error': 'Bridge disposed.'});
+      }
+    }
+    _pending.clear();
+    _workerIsolate?.kill(priority: Isolate.immediate);
+    _workerIsolate = null;
+    _workerReadyPort?.close();
+    _workerReadyPort = null;
+    _workerReplyPort?.close();
+    _workerReplyPort = null;
+    _workerSendPort = null;
+    _workerInitCompleter = null;
     _eventIsolate?.kill(priority: Isolate.immediate);
     _eventIsolate = null;
     _eventPort?.close();

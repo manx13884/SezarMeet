@@ -142,6 +142,7 @@ class _StepBtnState extends State<_StepBtn> {
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: widget.enabled ? widget.onTap : null,
           child: Container(
             width: 32,
@@ -172,6 +173,7 @@ class SezarCheckbox extends StatelessWidget {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: () => onChanged(!value),
         child: Container(
           width: 17,

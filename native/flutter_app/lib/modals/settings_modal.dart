@@ -72,6 +72,7 @@ Future<void> showSettingsModal(
   required SezarAppSettings initial,
   required bool signedIn,
   required ValueChanged<SezarAppSettings> onSave,
+  List<Map<String, dynamic>> devices = const [],
   Future<String?> Function(String currentPw, String newPw)? onChangePassword,
   Future<void> Function()? onLogout,
   String? userDisplayName,
@@ -85,6 +86,7 @@ Future<void> showSettingsModal(
     builder: (_) => _SettingsDialog(
       initial: initial,
       signedIn: signedIn,
+      devices: devices,
       onSave: onSave,
       onChangePassword: onChangePassword,
       onLogout: onLogout,
@@ -99,6 +101,7 @@ Future<void> showSettingsModal(
 class _SettingsDialog extends StatefulWidget {
   final SezarAppSettings initial;
   final bool signedIn;
+  final List<Map<String, dynamic>> devices;
   final ValueChanged<SezarAppSettings> onSave;
   final Future<String?> Function(String, String)? onChangePassword;
   final Future<void> Function()? onLogout;
@@ -110,6 +113,7 @@ class _SettingsDialog extends StatefulWidget {
   const _SettingsDialog({
     required this.initial,
     required this.signedIn,
+    this.devices = const [],
     required this.onSave,
     this.onChangePassword,
     this.onLogout,
@@ -232,9 +236,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             SezarSelect<String>(
               compact: true,
               value: _cfg.selectedMic,
-              options: const [
-                SezarSelectOption(value: 'default', label: 'System Default Microphone'),
-              ],
+              options: _deviceOptions('audioinput', 'System Default Microphone'),
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(selectedMic: v)),
             ),
             const SizedBox(height: 10),
@@ -243,9 +245,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             SezarSelect<String>(
               compact: true,
               value: _cfg.selectedCam,
-              options: const [
-                SezarSelectOption(value: 'default', label: 'System Default Camera'),
-              ],
+              options: _deviceOptions('videoinput', 'System Default Camera'),
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(selectedCam: v)),
             ),
             const SizedBox(height: 10),
@@ -254,9 +254,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             SezarSelect<String>(
               compact: true,
               value: _cfg.selectedSpeaker,
-              options: const [
-                SezarSelectOption(value: 'default', label: 'System Default Output'),
-              ],
+              options: _deviceOptions('audiooutput', 'System Default Output'),
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(selectedSpeaker: v)),
             ),
             const SizedBox(height: 12),
@@ -435,6 +433,20 @@ class _SettingsDialogState extends State<_SettingsDialog> {
         ],
       ),
     );
+  }
+
+  List<SezarSelectOption<String>> _deviceOptions(String kind, String fallbackLabel) {
+    final matching = widget.devices.where((d) => d['kind'] == kind).toList();
+    if (matching.isEmpty) {
+      return [SezarSelectOption(value: 'default', label: fallbackLabel)];
+    }
+    return [
+      for (final d in matching)
+        SezarSelectOption(
+          value: d['id']?.toString() ?? 'default',
+          label: d['label']?.toString() ?? fallbackLabel,
+        ),
+    ];
   }
 
   Widget _lbl(SezarColors c, String text) => Text(

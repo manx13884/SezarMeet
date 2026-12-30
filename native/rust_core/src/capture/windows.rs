@@ -88,11 +88,54 @@ pub fn discover_loopback_exclusion(own_pid: u32) -> AudioLoopbackExclusionPlan {
 
 #[cfg(target_os = "windows")]
 pub fn list_media_devices() -> Vec<MediaDeviceInfo> {
-    vec![
-        MediaDeviceInfo { id: "default".into(), label: "System default microphone".into(), kind: "audioinput".into(), is_default: true },
-        MediaDeviceInfo { id: "default".into(), label: "System default speaker".into(), kind: "audiooutput".into(), is_default: true },
-        MediaDeviceInfo { id: "default".into(), label: "System default camera".into(), kind: "videoinput".into(), is_default: true },
-    ]
+    let mut out = vec![MediaDeviceInfo {
+        id: "default".into(),
+        label: "System default microphone".into(),
+        kind: "audioinput".into(),
+        is_default: true,
+    }];
+    let mut outputs = vec![MediaDeviceInfo {
+        id: "default".into(),
+        label: "System default speaker".into(),
+        kind: "audiooutput".into(),
+        is_default: true,
+    }];
+
+    if let Ok(audio) = livekit::prelude::PlatformAudio::new() {
+        for dev in audio.recording_devices() {
+            let id = dev.id.as_str().trim().to_string();
+            let name = dev.name.trim().to_string();
+            if !name.is_empty() {
+                out.push(MediaDeviceInfo {
+                    id: if id.is_empty() { dev.index.to_string() } else { id },
+                    label: name,
+                    kind: "audioinput".into(),
+                    is_default: false,
+                });
+            }
+        }
+        for dev in audio.playout_devices() {
+            let id = dev.id.as_str().trim().to_string();
+            let name = dev.name.trim().to_string();
+            if !name.is_empty() {
+                outputs.push(MediaDeviceInfo {
+                    id: if id.is_empty() { dev.index.to_string() } else { id },
+                    label: name,
+                    kind: "audiooutput".into(),
+                    is_default: false,
+                });
+            }
+        }
+    }
+
+    out.extend(outputs);
+    out.push(MediaDeviceInfo {
+        id: "default".into(),
+        label: "System default camera".into(),
+        kind: "videoinput".into(),
+        is_default: true,
+    });
+    out
 }
 
 #[cfg(target_os = "windows")]

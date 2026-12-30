@@ -31,6 +31,8 @@ use rand::RngCore;
 use serde_json::{json, Value};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -111,7 +113,8 @@ struct CoreState {
     host_token: Mutex<Option<String>>,
     user: Mutex<Option<UserProfile>>,
     identity: Mutex<Option<(PrivateJwk, PublicJwk)>>,
-    events_ws: Mutex<Option<EventsWsHandle>>,
+    events_stop: Mutex<Option<Arc<AtomicBool>>>,
+    events_handle: Mutex<Option<EventsWsHandle>>,
     events_tx: mpsc::Sender<String>,
     events_rx: Mutex<mpsc::Receiver<String>>,
     room_keys: Mutex<std::collections::HashMap<String, String>>,
@@ -138,7 +141,8 @@ fn core() -> &'static CoreState {
             host_token: Mutex::new(None),
             user: Mutex::new(None),
             identity: Mutex::new(None),
-            events_ws: Mutex::new(None),
+            events_stop: Mutex::new(None),
+            events_handle: Mutex::new(None),
             events_tx,
             events_rx: Mutex::new(events_rx),
             room_keys: Mutex::new(std::collections::HashMap::new()),
@@ -148,6 +152,55 @@ fn core() -> &'static CoreState {
             last_two: Arc::new(Mutex::new(LastTwoTracker::new(true))),
         }
     })
+}
+
+fn prefs_file_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("SezarMeet").join("prefs.json"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            return Some(PathBuf::from(xdg).join("sezarmeet").join("prefs.json"));
+        }
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").join("sezarmeet").join("prefs.json"))
+    }
+}
+
+fn load_prefs_json() -> Value {
+    let Some(path) = prefs_file_path() else {
+        return json!({});
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}))
+}
+
+fn save_prefs_json(partial: &Value) -> Result<Value, String> {
+    let mut current = load_prefs_json();
+    // Never allow secrets/passwords/E2EE keys in prefs.json
+    const BLOCKED: &[&str] = &[
+        "password", "newPassword", "currentPassword", "sessionToken", "deviceToken",
+        "e2eeKey", "roomKey", "passphrase", "privateKey", "privKey",
+    ];
+    if let (Some(dst), Some(src)) = (current.as_object_mut(), partial.as_object()) {
+        for (k, v) in src {
+            if BLOCKED.contains(&k.as_str()) {
+                continue;
+            }
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    let path = prefs_file_path().ok_or_else(|| "Unable to resolve config directory.".to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&current).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    Ok(current)
 }
 
 fn parse_engine_kind(s: &str) -> EngineKind {
@@ -228,7 +281,10 @@ fn ensure_identity(c: &CoreState, client: &ApiClient, token: &str, uid: &str) ->
 }
 
 fn stop_events(c: &CoreState) {
-    if let Some(h) = c.events_ws.lock().unwrap().take() {
+    if let Some(flag) = c.events_stop.lock().unwrap().take() {
+        flag.store(true, Ordering::SeqCst);
+    }
+    if let Some(h) = c.events_handle.lock().unwrap().take() {
         h.stop();
     }
 }
@@ -240,17 +296,52 @@ fn start_events(c: &CoreState, ws_url: &str, token: &str) -> Result<(), String> 
         .runtime
         .block_on(client.connect_events_ws_managed(ws_url, token))
         .map_err(|e| e.to_string())?;
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    *c.events_stop.lock().unwrap() = Some(stop_flag.clone());
+    *c.events_handle.lock().unwrap() = Some(handle);
     let tx = c.events_tx.clone();
+    let ws_owned = ws_url.to_string();
+    let tok_owned = token.to_string();
     c.runtime.spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            if let Ok(s) = serde_json::to_string(&ev) {
-                if tx.send(s).is_err() {
+        let mut backoff_ms: u64 = 1000;
+        loop {
+            while let Some(ev) = rx.recv().await {
+                if stop_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                if ev["t"].as_str() == Some("events:closed") {
                     break;
+                }
+                backoff_ms = 1000;
+                if let Ok(s) = serde_json::to_string(&ev) {
+                    if tx.send(s).is_err() {
+                        return;
+                    }
+                }
+            }
+            if stop_flag.load(Ordering::SeqCst) {
+                return;
+            }
+            let _ = tx.send(r#"{"t":"events:closed"}"#.to_string());
+            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+            if stop_flag.load(Ordering::SeqCst) {
+                return;
+            }
+            match client.connect_events_ws_managed(&ws_owned, &tok_owned).await {
+                Ok((new_rx, new_handle)) => {
+                    rx = new_rx;
+                    backoff_ms = 1000;
+                    if let Some(prev) = core().events_handle.lock().unwrap().replace(new_handle) {
+                        prev.stop();
+                    }
+                    let _ = tx.send(r#"{"t":"events:reconnected"}"#.to_string());
+                }
+                Err(_) => {
+                    backoff_ms = (backoff_ms * 2).min(8000);
                 }
             }
         }
     });
-    *c.events_ws.lock().unwrap() = Some(handle);
     Ok(())
 }
 
@@ -261,6 +352,12 @@ fn dispatch(req: Value) -> Result<Value, String> {
         "core.use_memory_keystore" => {
             *c.store.lock().unwrap() = StoreBackend::Memory(AuthStore::new(MemoryKeystore::default()));
             Ok(json!({ "ok": true }))
+        }
+        "prefs.get" => Ok(json!({ "prefs": load_prefs_json() })),
+        "prefs.set" => {
+            let patch = req.get("prefs").cloned().unwrap_or_else(|| req.clone());
+            let saved = save_prefs_json(&patch)?;
+            Ok(json!({ "prefs": saved }))
         }
         "auth.state" => {
             let server_url = c.store.lock().unwrap().server_url().ok().flatten();
@@ -279,17 +376,41 @@ fn dispatch(req: Value) -> Result<Value, String> {
             let client = ApiClient::new(&url).map_err(|e| e.to_string())?;
             let cfg = c.runtime.block_on(client.fetch_config()).map_err(|e| e.to_string())?;
             let _ = c.store.lock().unwrap().set_server_url(client.base_url());
+            let _ = save_prefs_json(&json!({ "serverUrl": client.base_url() }));
             *c.client.lock().unwrap() = Some(client.clone());
             *c.config.lock().unwrap() = Some(cfg.clone());
             Ok(json!({ "serverUrl": client.base_url(), "config": cfg }))
         }
         "auth.restore" => {
-            let saved_url = c.store.lock().unwrap().server_url().ok().flatten();
+            let prefs = load_prefs_json();
+            let saved_url = c
+                .store
+                .lock()
+                .unwrap()
+                .server_url()
+                .ok()
+                .flatten()
+                .or_else(|| prefs["serverUrl"].as_str().map(str::to_string))
+                .filter(|s| !s.trim().is_empty());
             let Some(url) = saved_url else {
-                return Ok(json!({ "restored": false }));
+                return Ok(json!({ "restored": false, "prefs": prefs }));
             };
-            let client = ApiClient::new(&url).map_err(|e| e.to_string())?;
-            let cfg = c.runtime.block_on(client.fetch_config()).map_err(|e| e.to_string())?;
+            let client = match ApiClient::new(&url) {
+                Ok(cl) => cl,
+                Err(_) => return Ok(json!({ "restored": false, "serverUrl": url, "prefs": prefs })),
+            };
+            let cfg = match c.runtime.block_on(client.fetch_config()) {
+                Ok(cf) => cf,
+                Err(e) => {
+                    return Ok(json!({
+                        "restored": false,
+                        "offline": true,
+                        "serverUrl": url,
+                        "error": e.to_string(),
+                        "prefs": prefs,
+                    }));
+                }
+            };
             *c.client.lock().unwrap() = Some(client.clone());
             *c.config.lock().unwrap() = Some(cfg.clone());
 
@@ -305,15 +426,17 @@ fn dispatch(req: Value) -> Result<Value, String> {
                             *c.session_token.lock().unwrap() = Some(tok.clone());
                             *c.user.lock().unwrap() = Some(user.clone());
                             let _ = ensure_identity(c, &client, &tok, &user.id);
-                            if let Some(ws) = ws_url.as_deref() {
-                                let _ = start_events(c, ws, &tok);
-                            }
+                            let events_err = ws_url
+                                .as_deref()
+                                .and_then(|ws| start_events(c, ws, &tok).err());
                             return Ok(json!({
                                 "restored": true,
                                 "serverUrl": url,
                                 "config": cfg,
                                 "user": user,
                                 "signedIn": true,
+                                "prefs": prefs,
+                                "eventsError": events_err,
                             }));
                         }
                     }
@@ -325,6 +448,7 @@ fn dispatch(req: Value) -> Result<Value, String> {
                 "serverUrl": url,
                 "config": cfg,
                 "signedIn": false,
+                "prefs": prefs,
             }))
         }
         "auth.pair" => {
@@ -358,14 +482,22 @@ fn dispatch(req: Value) -> Result<Value, String> {
             if let Some(ref cf) = cfg {
                 *c.config.lock().unwrap() = Some(cf.clone());
             }
-            if let Some(ws) = session
+            let ws_url = session
                 .events_ws_url
-                .as_deref()
-                .or_else(|| cfg.as_ref().and_then(|x| x.events_ws_url.as_deref()))
-            {
-                let _ = start_events(c, ws, &session.session_token);
-            }
-            Ok(json!({ "user": session.user, "config": cfg }))
+                .clone()
+                .or_else(|| cfg.as_ref().and_then(|x| x.events_ws_url.clone()))
+                .unwrap_or_else(|| {
+                    let b = client.base_url();
+                    if let Some(rest) = b.strip_prefix("https://") {
+                        format!("wss://{rest}/events")
+                    } else if let Some(rest) = b.strip_prefix("http://") {
+                        format!("ws://{rest}/events")
+                    } else {
+                        format!("{b}/events")
+                    }
+                });
+            let events_err = start_events(c, &ws_url, &session.session_token).err();
+            Ok(json!({ "user": session.user, "config": cfg, "eventsError": events_err }))
         }
         "auth.login" => {
             let client = get_client(c)?;
@@ -380,13 +512,22 @@ fn dispatch(req: Value) -> Result<Value, String> {
             *c.session_token.lock().unwrap() = Some(session.session_token.clone());
             *c.user.lock().unwrap() = Some(session.user.clone());
             let _ = ensure_identity(c, &client, &session.session_token, &session.user.id);
-            let ws_url = session.events_ws_url.clone().or_else(|| {
-                c.config.lock().unwrap().as_ref().and_then(|cf| cf.events_ws_url.clone())
-            });
-            if let Some(ws) = ws_url.as_deref() {
-                let _ = start_events(c, ws, &session.session_token);
-            }
-            Ok(json!({ "user": session.user }))
+            let ws_url = session
+                .events_ws_url
+                .clone()
+                .or_else(|| c.config.lock().unwrap().as_ref().and_then(|cf| cf.events_ws_url.clone()))
+                .unwrap_or_else(|| {
+                    let b = client.base_url();
+                    if let Some(rest) = b.strip_prefix("https://") {
+                        format!("wss://{rest}/events")
+                    } else if let Some(rest) = b.strip_prefix("http://") {
+                        format!("ws://{rest}/events")
+                    } else {
+                        format!("{b}/events")
+                    }
+                });
+            let events_err = start_events(c, &ws_url, &session.session_token).err();
+            Ok(json!({ "user": session.user, "eventsError": events_err }))
         }
         "auth.change_password" => {
             let client = get_client(c)?;
@@ -891,8 +1032,8 @@ fn dispatch(req: Value) -> Result<Value, String> {
                 .map(str::to_string)
                 .or_else(|| c.user.lock().unwrap().as_ref().map(|u| u.display_name.clone()))
                 .unwrap_or_else(|| "Participant".into());
-            let engine_kind = parse_engine_kind(req["engine"].as_str().unwrap_or("livekit"));
-            let transport_mode = parse_transport_mode(req["transportMode"].as_str().unwrap_or("auto"));
+            let mut engine_kind = parse_engine_kind(req["engine"].as_str().unwrap_or("livekit"));
+            let mut transport_mode = parse_transport_mode(req["transportMode"].as_str().unwrap_or("auto"));
             let passphrase = req["passphrase"]
                 .as_str()
                 .map(str::to_string)
@@ -900,32 +1041,64 @@ fn dispatch(req: Value) -> Result<Value, String> {
                 .ok_or_else(|| "Missing E2EE room key.".to_string())?;
             let invite_token = req["inviteToken"].as_str().unwrap_or("");
             let last_two_enabled = req["lastTwoHangup"].as_bool().unwrap_or(true);
+            let want_mic = req["mic"].as_bool().unwrap_or(true);
 
-            let mut session_body = json!({
-                "room": room,
-                "name": display_name,
-                "transportMode": match transport_mode {
-                    TransportMode::Auto => "auto",
-                    TransportMode::Tcp => "tcp",
-                    TransportMode::Tls => "tls",
-                },
-            });
-            if !invite_token.is_empty() {
-                session_body["inviteToken"] = Value::String(invite_token.to_string());
-            }
-            if engine_kind == EngineKind::P2p {
-                session_body["engine"] = Value::String("p2p".into());
-            }
+            // Auto-sync protocol & transport if server reports 409 engineConflict / escalateTo
+            let mut session_val = Value::Null;
+            let mut key_size = E2eeKeySize::Aes256;
+            for attempt in 0..3 {
+                let mut session_body = json!({
+                    "room": room,
+                    "name": display_name,
+                    "transportMode": match transport_mode {
+                        TransportMode::Auto => "auto",
+                        TransportMode::Tcp => "tcp",
+                        TransportMode::Tls => "tls",
+                    },
+                });
+                if !invite_token.is_empty() {
+                    session_body["inviteToken"] = Value::String(invite_token.to_string());
+                }
+                if engine_kind == EngineKind::P2p {
+                    session_body["engine"] = Value::String("p2p".into());
+                }
+                let path = if engine_kind == EngineKind::Livekit {
+                    "/api/token"
+                } else {
+                    "/api/turn/session"
+                };
+                let (status, val) = c
+                    .runtime
+                    .block_on(client.post_media_session_raw(path, tok.as_deref(), session_body))
+                    .map_err(|e| e.to_string())?;
 
-            let (session_val, key_size) = if engine_kind == EngineKind::Livekit {
-                c.runtime
-                    .block_on(client.request_livekit_token(tok.as_deref(), session_body))
-                    .map_err(|e| e.to_string())?
-            } else {
-                c.runtime
-                    .block_on(client.request_turn_session(tok.as_deref(), session_body))
-                    .map_err(|e| e.to_string())?
-            };
+                if status == 409 && attempt < 2 {
+                    let target_eng = val["escalateTo"]
+                        .as_str()
+                        .or_else(|| val["activeEngine"].as_str());
+                    if let Some(te) = target_eng {
+                        engine_kind = parse_engine_kind(te);
+                        if let Some(tm) = val["activeTransportMode"].as_str() {
+                            transport_mode = parse_transport_mode(tm);
+                        }
+                        continue;
+                    }
+                }
+                if !(200..300).contains(&status) {
+                    let msg = val["error"].as_str().unwrap_or("Failed to acquire room session.");
+                    return Err(msg.to_string());
+                }
+                let ks_bits = val["roomSettings"]["e2eeKeySize"]
+                    .as_u64()
+                    .or_else(|| val["e2eeKeySize"].as_u64())
+                    .unwrap_or(256) as u32;
+                key_size = E2eeKeySize::from_bits(ks_bits).map_err(|e| e.to_string())?;
+                session_val = val;
+                break;
+            }
+            if session_val.is_null() {
+                return Err("Could not negotiate media session with server.".into());
+            }
 
             let server_url = if engine_kind == EngineKind::Livekit {
                 session_val["url"].as_str().unwrap_or("").to_string()
@@ -977,6 +1150,11 @@ fn dispatch(req: Value) -> Result<Value, String> {
                 )
             };
 
+            // Apply initial microphone state so real audio publishes immediately on join!
+            if want_mic {
+                let _ = c.runtime.block_on(eng.set_mic(true));
+            }
+
             c.last_two
                 .lock()
                 .unwrap()
@@ -987,7 +1165,7 @@ fn dispatch(req: Value) -> Result<Value, String> {
                 transport_mode,
                 e2ee_passphrase: passphrase.clone(),
                 e2ee_key_size: key_size,
-                mic_enabled: req["mic"].as_bool().unwrap_or(true),
+                mic_enabled: want_mic,
                 cam_enabled: req["cam"].as_bool().unwrap_or(false),
                 screen_sharing: false,
                 desktop_audio_enabled: false,
@@ -1077,6 +1255,16 @@ fn dispatch(req: Value) -> Result<Value, String> {
             *c.host_token.lock().unwrap() = None;
             *c.escalation_ctx.lock().unwrap() = None;
             Ok(json!({ "ok": true }))
+        }
+        "media.set_audio_device" => {
+            let kind = req["kind"].as_str().unwrap_or("input");
+            let dev_id = req["deviceId"].as_str().unwrap_or("default");
+            if let Some(eng) = c.media_engine.lock().unwrap().clone() {
+                c.runtime
+                    .block_on(eng.set_audio_device(kind, dev_id))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(json!({ "ok": true, "kind": kind, "deviceId": dev_id }))
         }
         "media.set_mic" => {
             let enabled = req["enabled"].as_bool().unwrap_or(true);

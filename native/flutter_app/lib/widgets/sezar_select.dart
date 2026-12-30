@@ -150,6 +150,7 @@ class _SezarSelectState<T> extends State<SezarSelect<T>> {
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: _toggle,
           child: Container(
             padding: EdgeInsets.symmetric(
@@ -220,6 +221,7 @@ class _SelectMenuItemState extends State<_SelectMenuItem> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),

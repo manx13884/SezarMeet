@@ -60,12 +60,14 @@ jobs:
           flutter test
           flutter build linux --release
 
-      - name: Package Linux bundle & checksums
+      - name: Package Linux installers (.deb, .AppImage, .tar.gz) & checksums
         run: |
-          mkdir -p dist
-          tar -czf dist/SezarMeet-native-linux-x86_64.tar.gz \
-            -C native/flutter_app/build/linux/x64/release/bundle .
-          (cd dist && sha256sum * > SHA256SUMS.txt)
+          chmod +x native/packaging/linux/build-linux-packages.sh
+          VERSION="$(node -p "require('./app/package.json').version")"
+          ./native/packaging/linux/build-linux-packages.sh \
+            "$VERSION" \
+            "native/flutter_app/build/linux/x64/release/bundle" \
+            "dist"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -103,15 +105,39 @@ jobs:
           flutter test
           flutter build windows --release
 
-      - name: Package Windows bundle & checksums
+      - name: Package Windows Setup installer (.exe) & portable (.zip)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path native/flutter_app/build/windows/x64/runner/Release/* `
-            -DestinationPath dist/SezarMeet-native-windows-x64.zip -Force
-          Get-FileHash dist/SezarMeet-native-windows-x64.zip -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash.ToLower())  SezarMeet-native-windows-x64.zip" } |
-            Out-File -Encoding ascii dist/SHA256SUMS.txt
+          $ver = (Get-Content app/package.json | ConvertFrom-Json).version
+          $srcDir = (Resolve-Path "native/flutter_app/build/windows/x64/runner/Release").Path
+          $outDir = (Resolve-Path "dist").Path
+          $iconPath = (Resolve-Path "desktop/build/icon.ico").Path
+
+          # 1. Portable ZIP
+          Compress-Archive -Path "$srcDir\*" `
+            -DestinationPath "$outDir\SezarMeet-native-windows-x64.zip" -Force
+
+          # 2. Setup installer via Inno Setup 6
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $fallback = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $fallback) { $iscc = $fallback }
+            else {
+              choco install innosetup -y --no-progress
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          } else {
+            $iscc = $iscc.Source
+          }
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$srcDir" "/DOutputDir=$outDir" "/DIconPath=$iconPath" "native\packaging\windows\sezarmeet_native.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE" }
+
+          Get-ChildItem "$outDir\SezarMeet-native-*" | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Out-File -Encoding ascii "$outDir\SHA256SUMS.txt"
+          Get-ChildItem "$outDir"
 
       - uses: actions/upload-artifact@v4
         with:

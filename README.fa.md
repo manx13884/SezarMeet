@@ -362,8 +362,11 @@ docker exec -it webinar-lk-web node scripts/admin.js revoke-invite <INVITE_ID>
 | **Electron** | 🪟 ویندوز (پرتابل) | `SezarMeet-4.1.0-x64-Portable.exe` | تک‌فایل بدون نیاز به نصب |
 | **Electron** | 🐧 لینوکس (‏AppImage)‏ | `SezarMeet-4.1.0-x86_64.AppImage` | اجرای مستقیم با `chmod +x` |
 | **Electron** | 🐧 لینوکس (‏Debian/Ubuntu)‏ | `SezarMeet-4.1.0-amd64.deb` | نصب با `sudo apt install ./SezarMeet-4.1.0-amd64.deb` |
-| **بومی (‏Rust + Flutter)‏** | 🪟 ویندوز (‏x64)‏ | `SezarMeet-native-windows-x64.zip` | اکسترکت و اجرای `sezarmeet_app.exe` |
-| **بومی (‏Rust + Flutter)‏** | 🐧 لینوکس (‏x86_64)‏ | `SezarMeet-native-linux-x86_64.tar.gz` | اکسترکت و اجرای `./sezarmeet_app` |
+| **بومی (‏Rust + Flutter)‏** | 🪟 ویندوز (نصاب) | `SezarMeet-native-4.1.0-x64-Setup.exe` | نصاب Inno Setup با ثبت `sezarmeet://` |
+| **بومی (‏Rust + Flutter)‏** | 🪟 ویندوز (پرتابل) | `SezarMeet-native-windows-x64.zip` | اکسترکت و اجرای `sezarmeet_app.exe` |
+| **بومی (‏Rust + Flutter)‏** | 🐧 لینوکس (‏AppImage)‏ | `SezarMeet-native-4.1.0-x86_64.AppImage` | اجرای مستقیم با `chmod +x` |
+| **بومی (‏Rust + Flutter)‏** | 🐧 لینوکس (‏Debian/Ubuntu)‏ | `SezarMeet-native-4.1.0-amd64.deb` | نصب با `sudo apt install ./SezarMeet-native-4.1.0-amd64.deb` |
+| **بومی (‏Rust + Flutter)‏** | 🐧 لینوکس (‏Tarball)‏ | `SezarMeet-native-linux-x86_64.tar.gz` | اکسترکت و اجرای `./sezarmeet_app` |
 | **راستی‌آزمایی** | 🔍 چک‌سام | `SHA256SUMS.txt` / `SHA256SUMS-native.txt` | بررسی سلامت فایل‌ها |
 
 **میانبرهای سریع دسکتاپ:** `Ctrl+Shift+M` (میوت میکروفون) ‏· `Ctrl+Shift+V` (قطع/وصل دوربین) · نگه‌داشتن `Space` (‏Push-to-Talk هنگام میوت).

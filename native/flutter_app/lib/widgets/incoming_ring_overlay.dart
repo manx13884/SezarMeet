@@ -50,6 +50,7 @@ class IncomingCallData {
 /// - Video call: `Decline` + optional `Audio Only` + `Accept Video`
 class IncomingRingOverlay extends StatelessWidget {
   final IncomingCallData call;
+  final bool busy;
   final VoidCallback onAccept;
   final VoidCallback? onAcceptAudio;
   final VoidCallback onDecline;
@@ -57,6 +58,7 @@ class IncomingRingOverlay extends StatelessWidget {
   const IncomingRingOverlay({
     super.key,
     required this.call,
+    this.busy = false,
     required this.onAccept,
     this.onAcceptAudio,
     required this.onDecline,
@@ -80,7 +82,7 @@ class IncomingRingOverlay extends StatelessWidget {
         color: c.overlayBg,
         child: Center(
           child: Container(
-            width: call.video && onAcceptAudio != null ? 430 : 390,
+            width: call.video && onAcceptAudio != null ? 440 : 390,
             padding: const EdgeInsets.all(22),
             decoration: BoxDecoration(
               color: c.bgPanel,
@@ -105,7 +107,9 @@ class IncomingRingOverlay extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '$callType ($_engineLabel · ${call.transportMode.toUpperCase()})',
+                  busy
+                      ? 'Connecting…'
+                      : '$callType ($_engineLabel · ${call.transportMode.toUpperCase()})',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: c.textMuted, fontSize: 11.5),
                 ),
@@ -116,7 +120,7 @@ class IncomingRingOverlay extends StatelessWidget {
                       flex: 2,
                       child: SezarButton(
                         variant: SezarButtonVariant.danger,
-                        onPressed: onDecline,
+                        onPressed: busy ? null : onDecline,
                         child: const Center(child: Text('Decline', overflow: TextOverflow.ellipsis)),
                       ),
                     ),
@@ -126,7 +130,7 @@ class IncomingRingOverlay extends StatelessWidget {
                         flex: 2,
                         child: SezarButton(
                           variant: SezarButtonVariant.secondary,
-                          onPressed: onAcceptAudio,
+                          onPressed: busy ? null : onAcceptAudio,
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
@@ -143,7 +147,7 @@ class IncomingRingOverlay extends StatelessWidget {
                       flex: 3,
                       child: SezarButton(
                         variant: SezarButtonVariant.primary,
-                        onPressed: onAccept,
+                        onPressed: busy ? null : onAccept,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -151,7 +155,7 @@ class IncomingRingOverlay extends StatelessWidget {
                             const SizedBox(width: 6),
                             Flexible(
                               child: Text(
-                                call.video ? 'Accept Video' : 'Accept Audio',
+                                busy ? 'Joining…' : (call.video ? 'Accept Video' : 'Accept Audio'),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -173,12 +177,14 @@ class IncomingRingOverlay extends StatelessWidget {
 class OutgoingRingOverlay extends StatelessWidget {
   final String targetName;
   final bool video;
+  final String? statusText;
   final VoidCallback onCancel;
 
   const OutgoingRingOverlay({
     super.key,
     required this.targetName,
     required this.video,
+    this.statusText,
     required this.onCancel,
   });
 
@@ -190,7 +196,7 @@ class OutgoingRingOverlay extends StatelessWidget {
         color: c.overlayBg,
         child: Center(
           child: Container(
-            width: 320,
+            width: 340,
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               color: c.bgPanel,
@@ -205,7 +211,11 @@ class OutgoingRingOverlay extends StatelessWidget {
                 const SizedBox(height: 10),
                 Text('Calling $targetName…', style: TextStyle(color: c.text, fontSize: 14.0, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 4),
-                Text(video ? 'Video call · E2EE' : 'Audio call · E2EE', style: TextStyle(color: c.textMuted, fontSize: 11.5)),
+                Text(
+                  statusText ?? (video ? 'Video call · E2EE' : 'Audio call · E2EE'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: c.textMuted, fontSize: 11.5),
+                ),
                 const SizedBox(height: 16),
                 SezarButton(
                   variant: SezarButtonVariant.danger,
