@@ -52,6 +52,13 @@ jobs:
           cargo test --lib
           cargo build --release --lib
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Node server dependencies for live E2E tests
+        working-directory: app
+        run: npm ci --omit=dev
+
       - name: Analyze, test, and build Flutter Linux release
         working-directory: native/flutter_app
         run: |
@@ -97,9 +104,18 @@ jobs:
           cargo test --lib
           cargo build --release --lib
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Node server dependencies for live E2E tests
+        working-directory: app
+        run: npm ci --omit=dev
+
       - name: Analyze, test, and build Flutter Windows release
         working-directory: native/flutter_app
+        shell: bash
         run: |
+          set -euo pipefail
           flutter pub get
           flutter analyze
           flutter test

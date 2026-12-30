@@ -216,9 +216,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
     });
   }
 
-  Future<void> _persistPrefs() async {
+  Future<void> _persistPrefs({SezarThemeMode? themeMode}) async {
     if (!_bridge.isAvailable) return;
-    final tm = switch (widget.themeMode) {
+    final effectiveMode = themeMode ?? widget.themeMode;
+    final tm = switch (effectiveMode) {
       SezarThemeMode.light => 'light',
       SezarThemeMode.system => 'system',
       SezarThemeMode.dark => 'dark',
@@ -1026,14 +1027,36 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             builder: (ctx, box) {
                               final wide = box.maxWidth >= 700;
                               final preview = _buildPreviewPanel(c);
+                              final leftCol = _user == null
+                                  ? preview
+                                  : Column(
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        preview,
+                                        const SizedBox(height: 12),
+                                        _buildQuickControlsPanel(c),
+                                        const SizedBox(height: 12),
+                                        _buildSessionSummaryPanel(c),
+                                      ],
+                                    );
                               final right = _buildRightPanel(c);
                               if (!wide) {
-                                return Column(children: [preview, const SizedBox(height: 12), right]);
+                                return Column(children: [
+                                  preview,
+                                  const SizedBox(height: 12),
+                                  right,
+                                  if (_user != null) ...[
+                                    const SizedBox(height: 12),
+                                    _buildQuickControlsPanel(c),
+                                    const SizedBox(height: 12),
+                                    _buildSessionSummaryPanel(c),
+                                  ],
+                                ]);
                               }
                               return Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Expanded(flex: 108, child: preview),
+                                  Expanded(flex: 108, child: leftCol),
                                   const SizedBox(width: 12),
                                   Expanded(flex: 92, child: right),
                                 ],
@@ -1111,6 +1134,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
               onPressed: () {
                 final next = c.isDark ? SezarThemeMode.light : SezarThemeMode.dark;
                 widget.onThemeModeChanged(next);
+                _persistPrefs(themeMode: next);
               },
               child: SezarIcon(c.isDark ? 'wb_sun' : 'wb_moon', size: 13, color: c.textMuted),
             ),
@@ -1275,6 +1299,208 @@ class _LobbyScreenState extends State<LobbyScreen> {
                 const SezarStatusChip(label: 'Desktop-only', variant: SezarChipVariant.ok, tiny: true),
               SezarStatusChip(label: _cipherLabel, tiny: true),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuickControlsPanel(SezarColors c) {
+    final activeTransport = _effectiveTransport;
+    return SezarPanel(
+      padding: const EdgeInsets.all(11),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text('AUDIO & STREAM DEFAULTS', style: TextStyle(color: c.textMuted, fontSize: 10.2, fontWeight: FontWeight.w700, letterSpacing: 0.4)),
+              const Spacer(),
+              Text('Auto-saved', style: TextStyle(color: c.textDim, fontSize: 9.8)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text('Speaker', style: TextStyle(color: c.textMuted, fontSize: 10.8)),
+          const SizedBox(height: 3),
+          SezarSelect<String>(
+            compact: true,
+            value: _selectedSpeaker,
+            options: _deviceOptions('audiooutput', 'Default speaker'),
+            onChanged: (v) {
+              setState(() => _selectedSpeaker = v);
+              _persistPrefs();
+            },
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Text('Transport', style: TextStyle(color: c.textMuted, fontSize: 10.8)),
+              const Spacer(),
+              if (_transportForced)
+                Text('Locked by server', style: TextStyle(color: c.textDim, fontSize: 9.8)),
+            ],
+          ),
+          const SizedBox(height: 3),
+          SezarSegTabs<String>(
+            value: activeTransport,
+            items: [
+              ('auto', 'Auto', !_transportForced || activeTransport == 'auto'),
+              ('tcp', 'TCP', !_transportForced || activeTransport == 'tcp'),
+              ('tls', 'TLS', !_transportForced || activeTransport == 'tls'),
+            ],
+            onChanged: (v) {
+              if (_transportForced) return;
+              setState(() => _transportOverride = v);
+              _persistPrefs();
+            },
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Screen quality', style: TextStyle(color: c.textMuted, fontSize: 10.8)),
+                    const SizedBox(height: 3),
+                    SezarSegTabs<String>(
+                      value: _screenQuality == 'med' ? 'medium' : _screenQuality,
+                      items: const [
+                        ('low', 'Low', true),
+                        ('medium', 'Med', true),
+                        ('high', 'High', true),
+                      ],
+                      onChanged: (v) {
+                        setState(() => _screenQuality = v);
+                        _persistPrefs();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Mirror shield', style: TextStyle(color: c.textMuted, fontSize: 10.8)),
+                    const SizedBox(height: 3),
+                    SezarSegTabs<String>(
+                      value: _mirrorShield,
+                      items: const [
+                        ('off', 'Off', true),
+                        ('blur', 'Blur', true),
+                        ('brand', 'Brand', true),
+                      ],
+                      onChanged: (v) {
+                        setState(() => _mirrorShield = v);
+                        _persistPrefs();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            decoration: BoxDecoration(
+              color: c.bgElevated.withValues(alpha: 0.55),
+              borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+              border: Border.all(color: c.borderSubtle),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text('Sound effects (ring & reactions)', style: TextStyle(color: c.text, fontSize: 10.8)),
+                ),
+                SezarSwitch(
+                  value: _sfxEnabled,
+                  onChanged: (v) {
+                    SezarSfx.enabled = v;
+                    setState(() => _sfxEnabled = v);
+                    _persistPrefs();
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSessionSummaryPanel(SezarColors c) {
+    final onlineCount = _peers.where((p) => p.online).length;
+    final hostLabel = _serverCtrl.text.trim().replaceFirst(RegExp(r'^https?://'), '');
+    final u = _user;
+    return SezarPanel(
+      padding: const EdgeInsets.all(11),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text('SESSION & SECURITY', style: TextStyle(color: c.textMuted, fontSize: 10.2, fontWeight: FontWeight.w700, letterSpacing: 0.4)),
+              const Spacer(),
+              if (u?.role == 'admin')
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _openAdminModal,
+                    child: Text('Manage Users', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w700)),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: _summaryStatTile(c, 'Server', hostLabel.isEmpty ? 'Not set' : hostLabel, mono: true),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 2,
+                child: _summaryStatTile(c, 'Online', '$onlineCount / ${_peers.length}'),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 2,
+                child: _summaryStatTile(c, 'Capacity', '$_maxParticipants peers', accent: true),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryStatTile(SezarColors c, String label, String value, {bool mono = false, bool accent = false}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+      decoration: BoxDecoration(
+        color: c.bgElevated.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: TextStyle(color: c.textDim, fontSize: 9.8)),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: accent ? c.accentText : c.text,
+              fontSize: 11.2,
+              fontWeight: FontWeight.w600,
+              fontFamilyFallback: mono ? SezarTheme.monoFallback : null,
+            ),
           ),
         ],
       ),
@@ -1811,13 +2037,13 @@ class _LobbyScreenState extends State<LobbyScreen> {
       child: Row(
         children: [
           SizedBox(
-            width: 26.0 + (avatarItems.length - 1) * 17.0,
+            width: 26.0 + (avatarItems.length - 1) * 19.0,
             height: 26,
             child: Stack(
               children: [
-                for (int i = 0; i < avatarItems.length; i++)
+                for (int i = avatarItems.length - 1; i >= 0; i--)
                   Positioned(
-                    left: i * 17.0,
+                    left: i * 19.0,
                     child: Container(
                       decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: c.bgPanel, width: 2)),
                       child: SezarAvatar(

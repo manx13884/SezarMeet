@@ -887,112 +887,116 @@ class _RoomScreenState extends State<RoomScreen> {
       ),
       child: Row(
         children: [
-          Flexible(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    widget.session.roomId,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 180),
+                    child: Text(
+                      widget.session.roomId,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  _formattedTimer,
-                  style: TextStyle(
-                    color: c.textDim,
-                    fontSize: 10.5,
-                    fontFamilyFallback: SezarTheme.monoFallback,
+                  const SizedBox(width: 8),
+                  Text(
+                    _formattedTimer,
+                    style: TextStyle(
+                      color: c.textDim,
+                      fontSize: 10.5,
+                      fontFamilyFallback: SezarTheme.monoFallback,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                _pillBtn(
-                  c,
-                  onTap: () => setState(() {
-                    _participantsDrawerOpen = !_participantsDrawerOpen;
-                    if (_participantsDrawerOpen) _chatDrawerOpen = false;
-                  }),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SezarIcon('ui_15_participants-btn', size: 11, color: c.text),
-                      const SizedBox(width: 4),
-                      Text(
-                        '${_participants.length} / ${widget.session.maxParticipants}',
-                        style: TextStyle(color: c.text, fontSize: 11.0, fontWeight: FontWeight.w500),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 5),
-                _pillBtn(
-                  c,
-                  secure: true,
-                  onTap: () => showSecurityModal(
-                    context,
-                    sasCode: widget.session.sasCode,
-                    keySize: widget.session.e2eeKeySize,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SezarIcon('ui_16_e2ee-badge-btn', size: 11, color: c.accentText),
-                      const SizedBox(width: 4),
-                      Text('E2EE', style: TextStyle(color: c.accentText, fontSize: 11.0, fontWeight: FontWeight.w600)),
-                      const SizedBox(width: 4),
-                      Text(
-                        _shortSas,
-                        style: TextStyle(
-                          color: c.accentText,
-                          fontSize: 10.0,
-                          fontFamilyFallback: SezarTheme.monoFallback,
+                  const SizedBox(width: 6),
+                  _pillBtn(
+                    c,
+                    onTap: () => setState(() {
+                      _participantsDrawerOpen = !_participantsDrawerOpen;
+                      if (_participantsDrawerOpen) _chatDrawerOpen = false;
+                    }),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SezarIcon('ui_15_participants-btn', size: 11, color: c.text),
+                        const SizedBox(width: 4),
+                        Text(
+                          '${_participants.length} / ${widget.session.maxParticipants}',
+                          style: TextStyle(color: c.text, fontSize: 11.0, fontWeight: FontWeight.w500),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                if (_desktopAudioOn) ...[
                   const SizedBox(width: 5),
-                  Container(
-                    height: 25,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    decoration: BoxDecoration(
-                      color: c.accentSoft,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: c.accentBorder),
+                  _pillBtn(
+                    c,
+                    secure: true,
+                    onTap: () => showSecurityModal(
+                      context,
+                      sasCode: widget.session.sasCode,
+                      keySize: widget.session.e2eeKeySize,
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text('Audio', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w600)),
-                        const SizedBox(width: 6),
-                        SizedBox(
-                          width: 56,
-                          child: SezarRange(
-                            value: _desktopAudioVol * 100,
-                            min: 0,
-                            max: 100,
-                            onChanged: (v) async {
-                              setState(() => _desktopAudioVol = v / 100.0);
-                              if (_bridge.isAvailable && !_isPreviewOnly) {
-                                await _bridge.call('media.set_desktop_audio', {
-                                  'enabled': true,
-                                  'volume': _desktopAudioVol,
-                                });
-                              }
-                            },
+                        SezarIcon('ui_16_e2ee-badge-btn', size: 11, color: c.accentText),
+                        const SizedBox(width: 4),
+                        Text('E2EE', style: TextStyle(color: c.accentText, fontSize: 11.0, fontWeight: FontWeight.w600)),
+                        const SizedBox(width: 4),
+                        Text(
+                          _shortSas,
+                          style: TextStyle(
+                            color: c.accentText,
+                            fontSize: 10.0,
+                            fontFamilyFallback: SezarTheme.monoFallback,
                           ),
                         ),
                       ],
                     ),
                   ),
+                  if (_desktopAudioOn) ...[
+                    const SizedBox(width: 5),
+                    Container(
+                      height: 25,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      decoration: BoxDecoration(
+                        color: c.accentSoft,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: c.accentBorder),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('Audio', style: TextStyle(color: c.accentText, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            width: 56,
+                            child: SezarRange(
+                              value: _desktopAudioVol * 100,
+                              min: 0,
+                              max: 100,
+                              onChanged: (v) async {
+                                setState(() => _desktopAudioVol = v / 100.0);
+                                if (_bridge.isAvailable && !_isPreviewOnly) {
+                                  await _bridge.call('media.set_desktop_audio', {
+                                    'enabled': true,
+                                    'volume': _desktopAudioVol,
+                                  });
+                                }
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [

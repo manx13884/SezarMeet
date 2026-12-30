@@ -225,63 +225,107 @@ Future<String?> showSezarPrompt(
   String initialValue = '',
   bool obscureText = false,
   String confirmLabel = 'Save',
-}) async {
-  final ctrl = TextEditingController(text: initialValue);
-  final res = await showDialog<String>(
+}) {
+  return showDialog<String>(
     context: context,
     barrierColor: SezarColors.of(context).overlayBg,
-    builder: (ctx) {
-      final c = SezarColors.of(ctx);
-      return Dialog(
-        backgroundColor: c.bgPanel,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(SezarColors.radiusLg),
-          side: BorderSide(color: c.border),
-        ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(title, style: Theme.of(ctx).textTheme.titleMedium),
-                if (message != null) ...[
-                  const SizedBox(height: 6),
-                  Text(message, style: TextStyle(color: c.textMuted, fontSize: 11.5)),
-                ],
-                const SizedBox(height: 10),
-                TextField(
-                  controller: ctrl,
-                  obscureText: obscureText,
-                  autofocus: true,
-                  onSubmitted: (v) => Navigator.of(ctx).pop(v),
-                  style: TextStyle(color: c.text, fontSize: 12.5),
-                  cursorColor: c.accent,
-                  decoration: InputDecoration(
-                    hintText: hint,
-                    hintStyle: TextStyle(color: c.textDim, fontSize: 12.0),
-                    filled: true,
-                    fillColor: c.bgElevated,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(SezarColors.radiusSm),
-                      borderSide: BorderSide(color: c.border),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(SezarColors.radiusSm),
-                      borderSide: BorderSide(color: c.accent),
-                    ),
+    builder: (_) => _SezarPromptDialog(
+      title: title,
+      message: message,
+      hint: hint,
+      initialValue: initialValue,
+      obscureText: obscureText,
+      confirmLabel: confirmLabel,
+    ),
+  );
+}
+
+class _SezarPromptDialog extends StatefulWidget {
+  final String title;
+  final String? message;
+  final String? hint;
+  final String initialValue;
+  final bool obscureText;
+  final String confirmLabel;
+
+  const _SezarPromptDialog({
+    required this.title,
+    this.message,
+    this.hint,
+    required this.initialValue,
+    required this.obscureText,
+    required this.confirmLabel,
+  });
+
+  @override
+  State<_SezarPromptDialog> createState() => _SezarPromptDialogState();
+}
+
+class _SezarPromptDialogState extends State<_SezarPromptDialog> {
+  late final TextEditingController _ctrl = TextEditingController(text: widget.initialValue);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SezarColors.of(context);
+    return Dialog(
+      backgroundColor: c.bgPanel,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(SezarColors.radiusLg),
+        side: BorderSide(color: c.border),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 380),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(widget.title, style: Theme.of(context).textTheme.titleMedium),
+              if (widget.message != null) ...[
+                const SizedBox(height: 6),
+                Text(widget.message!, style: TextStyle(color: c.textMuted, fontSize: 11.5)),
+              ],
+              const SizedBox(height: 10),
+              TextField(
+                controller: _ctrl,
+                obscureText: widget.obscureText,
+                autofocus: true,
+                onSubmitted: (v) => Navigator.of(context).pop(v),
+                style: TextStyle(color: c.text, fontSize: 12.5),
+                cursorColor: c.accent,
+                decoration: InputDecoration(
+                  hintText: widget.hint,
+                  hintStyle: TextStyle(color: c.textDim, fontSize: 12.0),
+                  filled: true,
+                  fillColor: c.bgElevated,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+                    borderSide: BorderSide(color: c.border),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(SezarColors.radiusSm),
+                    borderSide: BorderSide(color: c.accent),
                   ),
                 ),
-                const SizedBox(height: 14),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    GestureDetector(
-                      onTap: () => Navigator.of(ctx).pop(null),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => Navigator.of(context).pop(null),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(
@@ -292,29 +336,31 @@ Future<String?> showSezarPrompt(
                         child: Text('Cancel', style: TextStyle(color: c.text, fontSize: 11.5, fontWeight: FontWeight.w600)),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () => Navigator.of(ctx).pop(ctrl.text),
+                  ),
+                  const SizedBox(width: 8),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => Navigator.of(context).pop(_ctrl.text),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                         decoration: BoxDecoration(
                           color: c.accent,
                           borderRadius: BorderRadius.circular(SezarColors.radiusSm),
                         ),
-                        child: Text(confirmLabel, style: TextStyle(color: c.accentOn, fontSize: 11.5, fontWeight: FontWeight.w600)),
+                        child: Text(widget.confirmLabel, style: TextStyle(color: c.accentOn, fontSize: 11.5, fontWeight: FontWeight.w600)),
                       ),
                     ),
-                  ],
-                ),
-              ],
-            ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
-      );
-    },
-  );
-  ctrl.dispose();
-  return res;
+      ),
+    );
+  }
 }
 
 /// Custom 1:1 modal shell matching `.modal` (`v40_webinar_modal.png` & `v30_admin_modal.png`).

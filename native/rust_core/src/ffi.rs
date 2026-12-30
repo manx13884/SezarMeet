@@ -168,27 +168,40 @@ fn prefs_file_path() -> Option<PathBuf> {
     }
 }
 
+fn is_blocked_pref_key(k: &str) -> bool {
+    let lower = k.to_ascii_lowercase();
+    lower.contains("password")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("passphrase")
+        || lower.contains("privkey")
+        || lower.contains("privatekey")
+        || lower == "e2eekey"
+        || lower == "roomkey"
+        || lower == "apikey"
+}
+
 fn load_prefs_json() -> Value {
     let Some(path) = prefs_file_path() else {
         return json!({});
     };
-    std::fs::read_to_string(path)
+    let mut val = std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .filter(|v| v.is_object())
-        .unwrap_or_else(|| json!({}))
+        .unwrap_or_else(|| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.retain(|k, _| !is_blocked_pref_key(k));
+    }
+    val
 }
 
 fn save_prefs_json(partial: &Value) -> Result<Value, String> {
     let mut current = load_prefs_json();
-    // Never allow secrets/passwords/E2EE keys in prefs.json
-    const BLOCKED: &[&str] = &[
-        "password", "newPassword", "currentPassword", "sessionToken", "deviceToken",
-        "e2eeKey", "roomKey", "passphrase", "privateKey", "privKey",
-    ];
+    // Never allow secrets/tokens/passwords/E2EE keys in prefs.json
     if let (Some(dst), Some(src)) = (current.as_object_mut(), partial.as_object()) {
         for (k, v) in src {
-            if BLOCKED.contains(&k.as_str()) {
+            if is_blocked_pref_key(k) {
                 continue;
             }
             dst.insert(k.clone(), v.clone());
